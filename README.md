@@ -12,8 +12,8 @@ rollback) and accessible by design (keyboard, voice, screen reader, controller).
 > ⚠️ **Status: early development (milestone M0)** — workspace scaffold with
 > bootloader/kernel logic that builds and tests on the host. First bootable
 > UEFI image in QEMU is the M0 goal.
-> Architecture spec: [`docs/00-zielbild.md`](docs/00-zielbild.md)
-> (currently German — translation planned).
+> Architecture spec: [`docs/00-zielbild-en.md`](docs/00-zielbild-en.md)
+> (also available [in German](docs/00-zielbild-de.md)).
 
 ## What makes Ross different
 
@@ -47,7 +47,7 @@ rollback) and accessible by design (keyboard, voice, screen reader, controller).
 | **M4** | AI module (`ai.inference`) + voice control / screen reader |
 | **M5–M7** | GPU compute (Vulkan, multihead) → guests via passthrough → gaming module |
 
-Details and all architectural decisions: [`docs/00-zielbild.md`](docs/00-zielbild.md).
+Details and all architectural decisions: [`docs/00-zielbild-en.md`](docs/00-zielbild-en.md).
 
 ## Repository layout
 
@@ -75,10 +75,9 @@ Building the real bootable UEFI image requires the isolated toolchain under
 ## Contributing
 
 The architecture is settled (v12) and documented in
-[`docs/00-zielbild.md`](docs/00-zielbild.md) (currently German, translation
-planned); issues and discussion are welcome in English or German. Before
-proposing changes to core decisions (module format, trust chain, protection
-classes), read the spec.
+[`docs/00-zielbild-en.md`](docs/00-zielbild-en.md); issues and discussion are
+welcome in English or German. Before proposing changes to core decisions
+(module format, trust chain, protection classes), read the spec.
 
 ## License
 

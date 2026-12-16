@@ -14,7 +14,8 @@ Controller).
 > ⚠️ **Status: frühe Entwicklung (Meilenstein M0)** — Workspace-Gerüst mit
 > Bootloader-/Kernel-Logik, die auf dem Host baut und testet. Erstes bootbares
 > UEFI-Image in QEMU ist das M0-Ziel.
-> Architektur-Spezifikation: [`docs/00-zielbild.md`](docs/00-zielbild.md).
+> Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
+> (auch [auf Englisch](docs/00-zielbild-en.md)).
 
 ## Was Ross anders macht
 
@@ -49,7 +50,7 @@ Controller).
 | **M4** | KI-Modul (`ai.inference`) + Sprachsteuerung / Screenreader |
 | **M5–M7** | GPU-Compute (Vulkan, Multihead) → Gäste per Passthrough → Gaming-Modul |
 
-Details und alle Architektur-Entscheidungen: [`docs/00-zielbild.md`](docs/00-zielbild.md).
+Details und alle Architektur-Entscheidungen: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md).
 
 ## Repository-Aufbau
 
@@ -78,7 +79,7 @@ siehe [`docs/TOOLCHAIN.md`](docs/TOOLCHAIN.md).
 ## Mitwirken
 
 Die Architektur ist entschieden (v12) und in
-[`docs/00-zielbild.md`](docs/00-zielbild.md) dokumentiert; Issues und
+[`docs/00-zielbild-de.md`](docs/00-zielbild-de.md) dokumentiert; Issues und
 Diskussionen sind auf Englisch oder Deutsch willkommen. Bevor Änderungen an
 Kern-Entscheidungen (Modulformat, Vertrauenskette, Schutzklassen) vorgeschlagen
 werden, bitte die Spezifikation lesen.

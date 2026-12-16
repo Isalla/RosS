@@ -1,5 +1,7 @@
 # Ross — Zielbild & Architektur (Entwurf v12)
 
+*[English](00-zielbild-en.md)*
+
 Ziel: Ein **GPL Open-Source**, stabiles, sicheres, modulares OS in Rust, das sich
 nach dem Boot wie ein normales Betriebssystem anfühlt, aber aus austauschbaren
 Modulen besteht — **stärker aufs Spielen optimiert als Linux, nicht erst Jahre
@@ -239,7 +241,7 @@ Ersteinrichtung mit Nutzeranlage · **Rescue = eigenes signiertes Ross-Image** �
 **Gaming V1=Gast / V2=nativ** · **Zielhardware AMD jetzt, Intel später; Konsole nur für
 vom Besitzer selbst entsperrte Geräte (Hobby, kein Lock-Bypass durch Ross)** ·
 **Session-Targets Desktop/Headless getrennt + CLI-Parität (§18)** ·
-**Barrierefreiheit + Sprachneutralität von Anfang an (§21): a11y-Baum und
+Barrierefreiheit + Sprachneutralität von Anfang an (§21): a11y-Baum und
 Übersetzungs-Schlüssel sind Pflicht im Toolkit, Sprachsteuerung als Modul ab M4;
 **vier gleichwertige Bedienwege: Tastatur+Maus / Sprache / Screenreader / Controller**.
 
