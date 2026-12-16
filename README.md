@@ -1,39 +1,85 @@
-# Ross
+# Ross — a modular, gaming-optimized operating system in Rust
 
-Ein **GPL Open-Source**, modulares, stabiles und sicheres OS in Rust — stark aufs
-Spielen optimiert, mit austauschbaren Modulen. Die vollstaendige Architektur steht
-in [`docs/00-zielbild.md`](docs/00-zielbild.md).
+*[Deutsch](README.de.md)*
 
-## Status: M0 (Grundgeruest)
+**Ross** is a free, GPL-licensed operating system written from scratch in Rust —
+not a Linux distribution, not a fork. A small **microkernel** provides scheduling,
+memory and IPC; everything users actually touch (file manager, browser, gaming,
+AI assistant) is a **signed, installable module** (`.rpp`). Built for **x86_64 +
+UEFI**, secure by design (Secure Boot, ed25519 signatures, A/B updates with
+rollback) and accessible by design (keyboard, voice, screen reader, controller).
 
-Dieses Geruest ist ein Cargo-Workspace mit der **portablen Kernlogik**, die schon
-auf dem **Host-Target ohne Fremd-Crates und ohne Toolchain-Eingriff** baut und
-testet. Das echte bootbare UEFI-Image braucht das `x86_64-unknown-uefi`-Target —
-dafuer liegt eine **isolierte Toolchain unter `.tools/`** (siehe
-[`docs/TOOLCHAIN.md`](docs/TOOLCHAIN.md)); die geteilte Toolchain bleibt unberuehrt.
+> ⚠️ **Status: early development (milestone M0)** — workspace scaffold with
+> bootloader/kernel logic that builds and tests on the host. First bootable
+> UEFI image in QEMU is the M0 goal.
+> Architecture spec: [`docs/00-zielbild.md`](docs/00-zielbild.md)
+> (currently German — translation planned).
 
-## Workspace
+## What makes Ross different
 
-- `rosslib/` — Schutzklassen, Install-Scope, A/B-Slots (`no_std`, getestet).
-- `kernel/`  — Kernel-Skelett (M0): Logik host-baubar; `#![no_main]`-UEFI-Einstieg folgt.
-- `boot/`    — Bootloader: OS-Erkennung per Signatur + Slot-Wahl; EFI-Exit folgt.
-- `docs/`    — Zielbild (`00-zielbild.md`) + Toolchain/Build (`TOOLCHAIN.md`).
+- **Modules, not distro packages.** Every feature ships as a signed `.rpp`
+  package with declared capabilities; uninstalling a module never breaks boot
+  (protected classes: `core`/`system` cannot be removed).
+- **Security as a chain, not a patch.** UEFI Secure Boot → bootloader verifies
+  kernel → kernel verifies modules (ed25519 + BLAKE3), anti-rollback, A/B
+  slots with automatic rollback to the last known-good state.
+- **Gaming first-class.** Dedicated gaming module (Vulkan, launcher); full-screen
+  Windows/Linux guests via GPU passthrough in V1, native game runtime planned
+  for V2. 64-bit only (x64+) — no legacy 32-bit kernel.
+- **Integrated AI assistant.** Local inference (llama.cpp) by default, cloud
+  optional; window access only through explicit per-window consent, every
+  system change is a previewed, rollback-able transaction.
+- **Accessible by design.** Four equivalent input methods from day one:
+  keyboard+mouse, voice control, screen reader, and gamepad — all routed
+  through the same action space. UI strings are translation keys from the
+  start (German + English at V1).
+- **Kind to hardware.** Read-only system image, Btrfs with snapshots,
+  zRAM-first memory strategy, SSD/NVMe-friendly minimal writes.
 
-## Bauen & Testen (Host, offline, keine Abhaengigkeiten)
+## Roadmap (summary)
+
+| Milestone | Deliverable |
+|---|---|
+| **M0** | Bootloader (UEFI+CSM, A/B slots, OS detection) + minimal UEFI kernel, bootable in QEMU |
+| **M1** | Module mechanism (`.rpp`, signatures, lifecycle, IPC, rollback) + identities |
+| **M2** | Btrfs + read-only root + zRAM + audio/network + signed A/B updates |
+| **M3** | Desktop shell, Explorer, settings, installer, rescue system |
+| **M4** | AI module (`ai.inference`) + voice control / screen reader |
+| **M5–M7** | GPU compute (Vulkan, multihead) → guests via passthrough → gaming module |
+
+Details and all architectural decisions: [`docs/00-zielbild.md`](docs/00-zielbild.md).
+
+## Repository layout
+
+```
+rosslib/   protected classes, install scopes, A/B slot logic (no_std, tested)
+kernel/    kernel skeleton (host-testable logic; UEFI entry to follow)
+boot/      bootloader logic: OS detection by signature, slot selection
+docs/      goal/spec document, toolchain notes, references
+```
+
+## Build & test (host, offline, zero dependencies)
 
 ```sh
-source /home/artak/Projekt/.share/toolchain/rust/env.sh
-cd /home/artak/Projekt/os/ross
 cargo test --workspace --offline
 ```
 
-Das laeuft mit der geteilten, eingefrorenen Toolchain (rustc 1.98.1) — es wird
-nichts heruntergeladen und kein Toolchain-Zustand veraendert.
+Requires Rust 1.98+; no network access needed. (On the maintainer's build
+machine the pinned shared toolchain is activated via its own `env.sh` — that
+step is environment-specific, any standard Rust install works identically.)
 
-## Bootbares UEFI-Image (nach Freigabe des uefi-Targets)
+Building the real bootable UEFI image requires the isolated toolchain under
+`.tools/` (kept separate so the shared system toolchain is never touched) — see
+[`docs/TOOLCHAIN.md`](docs/TOOLCHAIN.md).
 
-siehe `docs/TOOLCHAIN.md` (isolierte `.tools`-Toolchain + `x86_64-unknown-uefi`).
+## Contributing
 
-## Lizenz
+The architecture is settled (v12) and documented in
+[`docs/00-zielbild.md`](docs/00-zielbild.md) (currently German, translation
+planned); issues and discussion are welcome in English or German. Before
+proposing changes to core decisions (module format, trust chain, protection
+classes), read the spec.
 
-GPL-3.0-only.
+## License
+
+GPL-3.0-only. See [LICENSE](LICENSE).

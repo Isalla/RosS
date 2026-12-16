@@ -1,0 +1,88 @@
+# Ross — ein modulares, gaming-optimiertes Betriebssystem in Rust
+
+*[English](README.md)*
+
+**Ross** ist ein freies, unter GPL lizenziertes Betriebssystem, das von Grund
+auf in Rust geschrieben ist — keine Linux-Distribution, kein Fork. Ein kleiner
+**Mikrokernel** stellt Scheduling, Speicher und IPC bereit; alles, was Nutzer
+tatsächlich anfassen (Dateimanager, Browser, Gaming, KI-Assistent), ist ein
+**signiertes, installierbares Modul** (`.rpp`). Gebaut für **x86_64 + UEFI**,
+sicher per Design (Secure Boot, ed25519-Signaturen, A/B-Updates mit
+Rückrollen) und barrierefrei per Design (Tastatur, Sprache, Screenreader,
+Controller).
+
+> ⚠️ **Status: frühe Entwicklung (Meilenstein M0)** — Workspace-Gerüst mit
+> Bootloader-/Kernel-Logik, die auf dem Host baut und testet. Erstes bootbares
+> UEFI-Image in QEMU ist das M0-Ziel.
+> Architektur-Spezifikation: [`docs/00-zielbild.md`](docs/00-zielbild.md).
+
+## Was Ross anders macht
+
+- **Module, keine Distro-Pakete.** Jede Funktion kommt als signiertes
+  `.rpp`-Paket mit deklarierten Capabilities; das Deinstallieren eines Moduls
+  kann den Boot nie beschädigen (geschützte Klassen: `core`/`system` sind
+  nicht entfernbar).
+- **Sicherheit als Kette, nicht als Patch.** UEFI Secure Boot → Bootloader
+  prüft Kernel → Kernel prüft Module (ed25519 + BLAKE3), Anti-Rollback,
+  A/B-Slots mit automatischer Rückkehr auf den letzten funktionierenden Stand.
+- **Gaming gleichberechtigt.** Dediziertes Gaming-Modul (Vulkan, Launcher);
+  Vollbild-Windows/Linux-Gäste per GPU-Passthrough in V1, native
+  Spiele-Laufzeit für V2 geplant. Nur 64-Bit (x64+) — kein Alt-32-Bit-Kernel.
+- **Integrierter KI-Assistent.** Lokale Inferenz (llama.cpp) als Standard,
+  Cloud optional; Fensterzugriff nur per ausdrücklichem Consent pro Fenster,
+  jede Systemänderung ist eine Vorschau-Transaktion mit Rückrollrecht.
+- **Barrierefreiheit ab Tag 1.** Vier gleichwertige Bedienwege:
+  Tastatur+Maus, Sprachsteuerung, Screenreader und Controller — alle laufen
+  auf denselben Aktionsraum. UI-Texte sind von Anfang an Übersetzungs-Schlüssel
+  (Deutsch + Englisch zu V1).
+- **Schonend zur Hardware.** Read-only-Systembild, Btrfs mit Snapshots,
+  zRAM-zuerst-Speicherstrategie, SSD-/NVMe-freundliche Minimal-Schreiblast.
+
+## Roadmap (Kurzfassung)
+
+| Meilenstein | Ergebnis |
+|---|---|
+| **M0** | Bootloader (UEFI+CSM, A/B-Slots, OS-Erkennung) + Minimal-UEFI-Kernel, bootbar in QEMU |
+| **M1** | Modul-Mechanismus (`.rpp`, Signaturen, Lifecycle, IPC, Rollback) + Identitäten |
+| **M2** | Btrfs + Read-only-Root + zRAM + Audio/Netzwerk + signierte A/B-Updates |
+| **M3** | Desktop-Shell, Explorer, Einstellungen, Installer, Rescue-System |
+| **M4** | KI-Modul (`ai.inference`) + Sprachsteuerung / Screenreader |
+| **M5–M7** | GPU-Compute (Vulkan, Multihead) → Gäste per Passthrough → Gaming-Modul |
+
+Details und alle Architektur-Entscheidungen: [`docs/00-zielbild.md`](docs/00-zielbild.md).
+
+## Repository-Aufbau
+
+```
+rosslib/   Schutzklassen, Install-Scope, A/B-Slot-Logik (no_std, getestet)
+kernel/    Kernel-Skelett (host-testbare Logik; UEFI-Einstieg folgt)
+boot/      Bootloader-Logik: OS-Erkennung per Signatur, Slot-Wahl
+docs/      Zielbild/Spec, Toolchain-Notizen, Referenzen
+```
+
+## Bauen & Testen (Host, offline, ohne Abhängigkeiten)
+
+```sh
+cargo test --workspace --offline
+```
+
+Benötigt Rust 1.98+; kein Netzwerkzugriff nötig. (Auf der Build-Maschine des
+Maintainers wird die gepinnte geteilte Toolchain über ein eigenes `env.sh`
+aktiviert — dieser Schritt ist umgebungsspezifisch, jede Standard-Rust-
+Installation funktioniert identisch.)
+
+Für das echte bootbare UEFI-Image ist die isolierte Toolchain unter `.tools/`
+zuständig (getrennt, damit die geteilte System-Toolchain nie angefasst wird) —
+siehe [`docs/TOOLCHAIN.md`](docs/TOOLCHAIN.md).
+
+## Mitwirken
+
+Die Architektur ist entschieden (v12) und in
+[`docs/00-zielbild.md`](docs/00-zielbild.md) dokumentiert; Issues und
+Diskussionen sind auf Englisch oder Deutsch willkommen. Bevor Änderungen an
+Kern-Entscheidungen (Modulformat, Vertrauenskette, Schutzklassen) vorgeschlagen
+werden, bitte die Spezifikation lesen.
+
+## Lizenz
+
+GPL-3.0-only. Siehe [LICENSE](LICENSE).
