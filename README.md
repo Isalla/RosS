@@ -13,8 +13,8 @@ UEFI**, secure by design (Secure Boot, ed25519 signatures, A/B updates with
 rollback) and accessible by design (keyboard, voice, screen reader, controller).
 
 > ⚠️ **Status: early development (milestone M0)** — bootloader/kernel logic
-> builds and tests on the host, and the first `ross-kernel.efi` compiles for
-> `x86_64-unknown-uefi` (PE32+ EFI app). Booting it in QEMU is the M0 goal.
+> builds and tests on the host; the first `ross-kernel.efi` (PE32+ EFI app)
+> **boots in QEMU/UEFI** and reports from long mode via the EFI fallback path.
 > Architecture spec: [`docs/00-zielbild-en.md`](docs/00-zielbild-en.md)
 > (also available [in German](docs/00-zielbild-de.md)).
 

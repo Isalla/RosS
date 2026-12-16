@@ -15,8 +15,9 @@ Rückrollen) und barrierefrei per Design (Tastatur, Sprache, Screenreader,
 Controller).
 
 > ⚠️ **Status: frühe Entwicklung (Meilenstein M0)** — Bootloader-/Kernel-Logik
-> baut und testet auf dem Host; das erste `ross-kernel.efi` kompiliert für
-> `x86_64-unknown-uefi` (PE32+ EFI-App). Das Booten in QEMU ist das M0-Ziel.
+> baut und testet auf dem Host; das erste `ross-kernel.efi` (PE32+ EFI-App)
+> **bootet in QEMU/UEFI** und meldet sich im Long Mode über den
+> EFI-Fallback-Pfad.
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
 > (auch [auf Englisch](docs/00-zielbild-en.md)).
 
