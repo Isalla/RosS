@@ -567,3 +567,20 @@ Programme, und der Nutzer hat **eine** Stelle für Einstellungen & Datenschutz.
   Programm vorbehalten: Der Nutzer kann ein Programm zwingen, wieder auf
   `system` zu gehen.
 
+### 22.3 Die Bedienwege aus §21 sind ebenfalls Andockfunktionen
+
+- **STT/TTS stellt das System als Capability bereit** (ein Whisper-/piper-
+  artiges Modell für alle): Ein Programm kann diktieren und vorlassen, ohne
+  selbst ein Modell mitzubringen — Sprachbefehle im Programm mappern dabei
+  auf dessen **eigene Aktionsliste** (dieselbe, die Maus/Tastatur/Controller
+  nutzen, §21). „Sprache = Klick" gilt auch andockt.
+- **Wer seinen a11y-Baum veröffentlicht (AccessKit), erntet doppelt:** auf
+  Ross den System-Screenreader, auf Linux **Orca/AT-SPI** praktisch geschenkt
+  — dieselbe einmalige Arbeit, zwei Systeme. (Ehrlich: „geschenkt" ab dem
+  Tag, an dem der Baum live ist — Custom-Renderer veröffentlichen ihn nicht
+  von selbst.)
+- Umgekehrte Richtung: Programme, die das heute schon richtig machen (z. B.
+  RustEngine mit Capability-Registry als Aktionsraum), sind später
+  **Referenz-Andock-Beispiele** für Ross-Module — Engine und OS testen
+  dieselben Regeln, nur aus verschiedenen Sitzen.
+

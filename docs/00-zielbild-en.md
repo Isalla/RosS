@@ -614,3 +614,19 @@ place for settings & privacy.
   grant, clearly separated from the system model in the log.
 - The choice is a **user setting per program**, not the program's call: the
   user can force a program back to `system`.
+
+### 22.3 The input methods from §21 are docking functions too
+
+- **The system provides STT/TTS as a capability** (one whisper/piper-style
+  model for everyone): a program can dictate and have things read aloud
+  without shipping its own model — voice commands inside the program map to
+  its **own action list** (the same one mouse/keyboard/controller use, §21).
+  "Voice = click" also holds when docked.
+- **Whoever publishes their a11y tree (AccessKit) harvests twice:** the
+  system screen reader on Ross, and on Linux **Orca/AT-SPI** practically for
+  free — the same one-time work, two systems. (Honest: "free" from the day
+  the tree is live — custom renderers do not publish it on their own.)
+- Reverse direction: programs that already do this right today (e.g.
+  RustEngine with its capability registry as the action space) become
+  **reference docking examples** for Ross modules later — engine and OS test
+  the same rules, just from different seats.
