@@ -1,0 +1,10 @@
+# Build-Artefakte
+/target
+**/*.rs.bk
+
+# Isolierte Toolchain + lokale Caches (gross; nicht ins Repo)
+/.tools/
+/.cargo-home-local/
+
+# temporäres
+*.tmp

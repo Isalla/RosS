@@ -1,0 +1,10 @@
+[package]
+name = "ross-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ross-Kernel (M0, UEFI-only, freestanding) - Kernlogik host-baubar; echtes .efi-Image braucht das uefi-Target (docs/TOOLCHAIN.md)"
+
+[lib]
+name = "ross_kernel"
+path = "src/lib.rs"

@@ -1,0 +1,8 @@
+[package]
+name = "rosslib"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ross-Kernlogik (Schutzklassen, A/B-Slots, Install-Scope) — portabel, no_std, keine Fremd-Crates"
+
+# Absichtlich KEINE [dependencies]: baut und testet rein mit core/std, offline.
