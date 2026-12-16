@@ -21,7 +21,11 @@ Ross can freely add `x86_64-unknown-uefi` (and later `aarch64-unknown-uefi`).
 Ross is **64-bit only (x64+)**: never install a 32-bit target
 (`i586`/`i686`/`armv7`) — it contradicts the architecture spec (§14).
 
-### One-time setup (requires network)
+### One-time setup (requires network) — DONE on the maintainer machine
+
+The isolated toolchain under `.tools/` (rustup 1.98.1 + `x86_64-unknown-uefi`)
+is already set up on the build machine; `.tools/` is gitignored. For a fresh
+machine, run:
 
 ```sh
 export RUSTUP_HOME="$PWD/.tools/rustup"

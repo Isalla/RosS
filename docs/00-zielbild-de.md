@@ -1,4 +1,4 @@
-# Ross — Zielbild & Architektur (Entwurf v14)
+# Ross — Zielbild & Architektur (Entwurf v15)
 
 *[English](00-zielbild-en.md)*
 
@@ -128,6 +128,28 @@ rollback → deinstallieren (nur wenn nicht `protected`, §5).
 `standard`/`user`-App → erlaubt. **Nie bricken:** Update = Transaktion mit **Rettungsstand**
 (= A/B-Slot, §8); Notfall → **Rescue-System** (§9).
 
+**Nutzer-Apps teilen („ein Spiel, viele Spieler, ein Datengrab"):**
+- Der Besitzer einer `scope=user`-App kann sie **gezielt** einzelnen (oder allen)
+  lokalen Nutzern freigeben — wie Family-Sharing, nur auf OS-Ebene.
+- **Binaries bleiben ein Mal vorhanden** (im Ordner des Besitzers, read-only für
+  Freigeberechtigter via ACL **pro App-Ordner** — niemals fürs ganze Home).
+  Wer die App nutzt, **kopiert nichts**; gespart wird der große Teil (Spiele!).
+- **Spielstand & Einstellungen bleiben strikt pro Nutzer:** Die App erhält
+  Schreibzugriff nur auf den Profil-Ordner des **jeweils laufenden** Nutzers —
+  derselbe Spiel-Code, getrennte Speicherstände, keine Mischung.
+- **Identität & Rechte bleiben beim Laufenden:** Freigabe verleiht keine Rechte
+  des Besitzers. Wer die App startet, tut das als **eigene** Identität (§6) mit
+  **eigenem** Erststart-Consent (§17) und **eigener** Quota (RAM/CPU) — der
+  Besitzer stellt nur die Dateien.
+- **Vertrauen ändert sich nicht:** Signatur + Hash (§15/§17) bleiben maßgeblich —
+  Anker ist der **Herausgeber** (Entwickler-Signatur), nicht der Teilende. Ein
+  geteiltes Spiel kann vom Besitzer weder nachträglich manipuliert noch umsigniert
+  werden, ohne dass die Prüfung es verwirft.
+- **Besitzer-Ausstieg:** löscht sich A oder deinstalliert die App, werden
+  Nutzende **vorab gewarnt** und dürfen sich eine **eigene Kopie** anlegen
+  (oder ein Admin hebt sie auf `system`-Scope um); deren Spielstände bleiben
+  in jedem Fall erhalten.
+
 ## 6. Identitäten — System-Accounts & Nutzer (Privilegientrennung)
 
 Wie Windows (`SYSTEM`) und Linux (eigene UID je Dienst).
@@ -249,7 +271,9 @@ Barrierefreiheit + Sprachneutralität von Anfang an (§21): a11y-Baum und
 **Andocken per Ports-API: Programme/Spiele nutzen `ai.inference` konfigurationsfrei
 (OpenAI-kompatibler Endpunkt + Broker-Socket), RustEngine dockt als `re-agent`-Provider an (§22)** ·
 **Ökosystem-Regel: Andocken an Einzel-Funktionen ist das Prinzip; Rechte vergibt nur der
-Broker pro Capability — Andocken ≠ Hochprivilegierung; KI-Standard = `system` (§22.1/§22.2)**.
+Broker pro Capability — Andocken ≠ Hochprivilegierung; KI-Standard = `system` (§22.1/§22.2)** ·
+**Nutzer-Apps teilbar: Binaries einmal, ACL read-only pro App-Ordner; Spielstand/Identität/
+Quota immer beim laufenden Nutzer; Vertrauen bleibt bei der Herausgeber-Signatur (§5)**.
 
 **Keine offenen Architektur-Entscheidungen mehr** — Rest = Detail/Feinschliff. Offene
 *Umsetzungs*-Punkte für M0: konkretes Crate-Set (siehe Toolchain-Plan im Gespräch).

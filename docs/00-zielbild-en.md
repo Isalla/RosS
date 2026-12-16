@@ -1,4 +1,4 @@
-# Ross — Vision & Architecture (draft v14)
+# Ross — Vision & Architecture (draft v15)
 
 *[Deutsch](00-zielbild-de.md)*
 
@@ -139,6 +139,27 @@ uninstall (only if not `protected`, §5).
 update is a transaction with a **saved state** (= A/B slot, §8); emergency →
 **rescue system** (§9).
 
+**Sharing user apps ("one game, many players, one data hog"):**
+- The owner of a `scope=user` app may share it with **specific** (or all) local
+  users — like family sharing, but at the OS level.
+- **Binaries exist once** (in the owner's folder, read-only for grantees via
+  ACL **per app folder** — never for the whole home). Users of the app
+  **copy nothing**; the big part (games!) is what gets saved.
+- **Saves and settings stay strictly per user:** the app gets write access
+  only to the profile folder of the **currently running** user — same game
+  code, separate save games, no mixing.
+- **Identity and rights stay with the runner:** sharing grants none of the
+  owner's rights. Whoever launches does so as their **own** identity (§6)
+  with their **own** first-run consent (§17) and their **own** quota
+  (RAM/CPU) — the owner only provides the files.
+- **Trust does not change:** signature + hash (§15/§17) remain decisive — the
+  anchor is the **publisher** (developer signature), not the sharer. A shared
+  game cannot be tampered with or re-signed by the owner without the check
+  rejecting it.
+- **Owner exit:** if A deletes themselves or uninstalls the app, users are
+  **warned in advance** and may create **their own copy** (or an admin lifts
+  it to `system` scope); their save games survive in every case.
+
 ## 6. Identities — system accounts & users (privilege separation)
 
 Like Windows (`SYSTEM`) and Linux (own UID per daemon).
@@ -276,7 +297,10 @@ without configuration (OpenAI-compatible endpoint + broker socket), RustEngine
 docks as a `re-agent` provider (§22)** ·
 **ecosystem rule: docking to individual functions is the principle; only the
 broker grants rights per capability — docking ≠ escalation; AI default =
-`system` (§22.1/§22.2)**.
+`system` (§22.1/§22.2)** ·
+**user apps shareable: binaries once, read-only ACL per app folder; save
+state/identity/quota always with the running user; trust stays with the
+publisher signature (§5)**.
 
 **No open architecture decisions left** — the rest is detail/polish. Open
 *implementation* points for M0: the concrete crate set (see toolchain plan).

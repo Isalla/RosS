@@ -3,8 +3,27 @@ name = "ross-kernel"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Ross-Kernel (M0, UEFI-only, freestanding) - Kernlogik host-baubar; echtes .efi-Image braucht das uefi-Target (docs/TOOLCHAIN.md)"
+description = "Ross-Kernel (M0, UEFI-only, freestanding) - Kernlogik host-baubar; .efi-Build mit Feature `efi` auf Target x86_64-unknown-uefi"
 
 [lib]
 name = "ross_kernel"
 path = "src/lib.rs"
+
+[[bin]]
+name = "ross-kernel"
+path = "src/main.rs"
+# Der .efi-Einstieg wird nur gebaut, wenn das efi-Feature gewaehlt ist —
+# damit `cargo test --workspace` auf dem Host unveraendert laeuft.
+required-features = ["efi"]
+
+[features]
+default = []
+efi = ["dep:uefi"]
+
+[dependencies]
+
+# uefi wird nur auf dem UEFI-Target benoetigt (isolierte .tools-Toolchain).
+# panic_handler: das Crate uebernimmt Panics (Meldung + Shutdown) — Ross
+# schreibt keinen eigenen, bis der Scheduler (M1) eine bessere Politik hat.
+[target.'cfg(target_os = "uefi")'.dependencies]
+uefi = { version = "0.30", optional = true, features = ["panic_handler"] }

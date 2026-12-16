@@ -14,9 +14,9 @@ sicher per Design (Secure Boot, ed25519-Signaturen, A/B-Updates mit
 Rückrollen) und barrierefrei per Design (Tastatur, Sprache, Screenreader,
 Controller).
 
-> ⚠️ **Status: frühe Entwicklung (Meilenstein M0)** — Workspace-Gerüst mit
-> Bootloader-/Kernel-Logik, die auf dem Host baut und testet. Erstes bootbares
-> UEFI-Image in QEMU ist das M0-Ziel.
+> ⚠️ **Status: frühe Entwicklung (Meilenstein M0)** — Bootloader-/Kernel-Logik
+> baut und testet auf dem Host; das erste `ross-kernel.efi` kompiliert für
+> `x86_64-unknown-uefi` (PE32+ EFI-App). Das Booten in QEMU ist das M0-Ziel.
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
 > (auch [auf Englisch](docs/00-zielbild-en.md)).
 
@@ -26,6 +26,10 @@ Controller).
   `.rpp`-Paket mit deklarierten Capabilities; das Deinstallieren eines Moduls
   kann den Boot nie beschädigen (geschützte Klassen: `core`/`system` sind
   nicht entfernbar).
+- **Installation pro Nutzer, Teilbarkeit auf Wunsch.** Nutzer installieren
+  Spiele ohne Admin-Rechte in ihren eigenen Ordner; Spiele können read-only
+  mit anderen Nutzern geteilt werden — Binaries einmal gespeichert,
+  Spielstände und Einstellungen strikt pro Nutzer.
 - **Sicherheit als Kette, nicht als Patch.** UEFI Secure Boot → Bootloader
   prüft Kernel → Kernel prüft Module (ed25519 + BLAKE3), Anti-Rollback,
   A/B-Slots mit automatischer Rückkehr auf den letzten funktionierenden Stand.
@@ -81,7 +85,7 @@ siehe [`docs/TOOLCHAIN.md`](docs/TOOLCHAIN.md).
 
 ## Mitwirken
 
-Die Architektur ist entschieden (v14) und in
+Die Architektur ist entschieden (v15) und in
 [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md) dokumentiert; Issues und
 Diskussionen sind auf Englisch oder Deutsch willkommen. Bevor Änderungen an
 Kern-Entscheidungen (Modulformat, Vertrauenskette, Schutzklassen) vorgeschlagen

@@ -12,9 +12,9 @@ AI assistant) is a **signed, installable module** (`.rpp`). Built for **x86_64 +
 UEFI**, secure by design (Secure Boot, ed25519 signatures, A/B updates with
 rollback) and accessible by design (keyboard, voice, screen reader, controller).
 
-> ⚠️ **Status: early development (milestone M0)** — workspace scaffold with
-> bootloader/kernel logic that builds and tests on the host. First bootable
-> UEFI image in QEMU is the M0 goal.
+> ⚠️ **Status: early development (milestone M0)** — bootloader/kernel logic
+> builds and tests on the host, and the first `ross-kernel.efi` compiles for
+> `x86_64-unknown-uefi` (PE32+ EFI app). Booting it in QEMU is the M0 goal.
 > Architecture spec: [`docs/00-zielbild-en.md`](docs/00-zielbild-en.md)
 > (also available [in German](docs/00-zielbild-de.md)).
 
@@ -23,6 +23,9 @@ rollback) and accessible by design (keyboard, voice, screen reader, controller).
 - **Modules, not distro packages.** Every feature ships as a signed `.rpp`
   package with declared capabilities; uninstalling a module never breaks boot
   (protected classes: `core`/`system` cannot be removed).
+- **Per-user installs, shared on demand.** Users install games into their own
+  folder without admin rights; a game can then be shared read-only with other
+  users — binaries stored once, saves and settings strictly per user.
 - **Security as a chain, not a patch.** UEFI Secure Boot → bootloader verifies
   kernel → kernel verifies modules (ed25519 + BLAKE3), anti-rollback, A/B
   slots with automatic rollback to the last known-good state.
@@ -77,7 +80,7 @@ Building the real bootable UEFI image requires the isolated toolchain under
 
 ## Contributing
 
-The architecture is settled (v14) and documented in
+The architecture is settled (v15) and documented in
 [`docs/00-zielbild-en.md`](docs/00-zielbild-en.md); issues and discussion are
 welcome in English or German. Before proposing changes to core decisions
 (module format, trust chain, protection classes), read the spec.
