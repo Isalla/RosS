@@ -77,7 +77,7 @@ Building the real bootable UEFI image requires the isolated toolchain under
 
 ## Contributing
 
-The architecture is settled (v12) and documented in
+The architecture is settled (v13) and documented in
 [`docs/00-zielbild-en.md`](docs/00-zielbild-en.md); issues and discussion are
 welcome in English or German. Before proposing changes to core decisions
 (module format, trust chain, protection classes), read the spec.

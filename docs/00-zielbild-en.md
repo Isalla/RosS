@@ -1,4 +1,4 @@
-# Ross — Vision & Architecture (draft v12)
+# Ross — Vision & Architecture (draft v13)
 
 *[Deutsch](00-zielbild-de.md)*
 
@@ -271,7 +271,9 @@ bypass by Ross)** · **session targets desktop/headless separated + CLI parity
 (§18)** · accessibility + language neutrality from day one (§21): a11y tree and
 translation keys are mandatory in the toolkit, voice control as a module from
 M4; **four equivalent input methods: keyboard+mouse / voice / screen reader /
-controller**.
+controller** · **docking via the ports API: programs/games use `ai.inference`
+without configuration (OpenAI-compatible endpoint + broker socket), RustEngine
+docks as a `re-agent` provider (§22)**.
 
 **No open architecture decisions left** — the rest is detail/polish. Open
 *implementation* points for M0: the concrete crate set (see toolchain plan).
@@ -520,3 +522,57 @@ space stays the same.
 **screen reader and voice control** arrive from **M4**, because they need the
 local AI infrastructure (`ai.inference`) — before that they deliberately do not
 exist.
+
+## 22. Docking to the system — ports as an API for apps & games
+
+**Principle:** the ports from §3 are not only the language *between* modules,
+they are also the **official docking API for programs**. A game or engine
+simply requests the port at startup — **no configuration, no model download,
+no API key**: the service broker resolves `ai.inference`, checks the declared
+capability (`requires = ["ai.inference"]`, §3) and hands out a time-limited
+session. Same mechanism as the window consent (§20) — only that here the AI is
+the *asker* and the broker is the *answerer*.
+
+**One contract, two docking shapes** (so Linux and Ross code stay identical):
+
+1. **Ross-native:** Unix socket at the broker. The kernel knows the
+   **peer identity** of every call → quotas, logs and capability checks attach
+   to the game itself.
+2. **OpenAI-compatible endpoint** (loopback, optional TLS): so every existing
+   stack works without knowing Ross. **This is exactly where RustEngine
+   docks:** its `re-agent` already abstracts providers behind a trait
+   (Ollama / llama.cpp / OpenAI-compatible) — on Ross this simply becomes one
+   more provider, "system AI", with auto-discovery of the endpoint.
+
+**What it means for game developers (the plus for Ross):**
+
+- **No model copy per game** (models weigh gigabytes) — all games share
+  **one** loaded model: saves RAM/VRAM, updates arrive **centrally** via the
+  signed model catalog (§4), not via per-game patches.
+- **Privacy applies automatically:** the user decides *once* local vs. cloud
+  (§20), and every AI use of every game is **logged** and **quota'd** — a game
+  cannot secretly feed a cloud API, because it never sees a key.
+- **The same game runs on both systems:** engine code speaks OpenAI-
+  compatible; on Linux the provider points at `llama-server`/Ollama, on Ross
+  at the system broker. **No port-specific AI code.**
+
+**Honest limits:**
+
+- **First-run grant stays:** "plug & play" means *no configuration*, but
+  **one** consent dialog on a game's first AI call (which game, which backend,
+  local model vs. cloud) — silent afterwards, revocable (§20).
+- **Capability instead of model name:** games ask for "small local LLM",
+  "embeddings", "STT" — **not** "model XY v3". Otherwise every game breaks as
+  soon as the user switches models. The broker resolves the request.
+- **Quota & fairness:** per-identity budget (RAM, tokens/min, GPU share) so
+  one game cannot hog the box — under load the kernel policy decides (§11:
+  game thread has priority, inference shares).
+- **Latency stages stay realistic:** in-game NPC dialogue needs local
+  inference with priority; until M5 (`gpu.compute`) the endpoint runs CPU-only
+  — good for dialogue/assistants, not for real-time streams.
+- **Response = data, never command:** what the AI returns is content to the
+  game, like texture bytes — injection is blocked on the AI rail too (§20).
+
+**Roadmap fit:** M4 delivers the **multi-client endpoint** of `ai.inference`
+(both docking shapes) including broker session + quota; M5 adds GPU sharing
+and inference priority for real-time use.

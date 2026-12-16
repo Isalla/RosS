@@ -1,4 +1,4 @@
-# Ross — Zielbild & Architektur (Entwurf v12)
+# Ross — Zielbild & Architektur (Entwurf v13)
 
 *[English](00-zielbild-en.md)*
 
@@ -245,7 +245,9 @@ vom Besitzer selbst entsperrte Geräte (Hobby, kein Lock-Bypass durch Ross)** ·
 **Session-Targets Desktop/Headless getrennt + CLI-Parität (§18)** ·
 Barrierefreiheit + Sprachneutralität von Anfang an (§21): a11y-Baum und
 Übersetzungs-Schlüssel sind Pflicht im Toolkit, Sprachsteuerung als Modul ab M4;
-**vier gleichwertige Bedienwege: Tastatur+Maus / Sprache / Screenreader / Controller**.
+**vier gleichwertige Bedienwege: Tastatur+Maus / Sprache / Screenreader / Controller** ·
+**Andocken per Ports-API: Programme/Spiele nutzen `ai.inference` konfigurationsfrei
+(OpenAI-kompatibler Endpunkt + Broker-Socket), RustEngine dockt als `re-agent`-Provider an (§22)**.
 
 **Keine offenen Architektur-Entscheidungen mehr** — Rest = Detail/Feinschliff. Offene
 *Umsetzungs*-Punkte für M0: konkretes Crate-Set (siehe Toolchain-Plan im Gespräch).
@@ -471,4 +473,58 @@ liefert nur die Belegung/Mapping, der Aktionsraum bleibt derselbe.
 **Roadmap-Fit:** M2/M3 setzen **a11y-Baum + String-Schlüssel** im Toolkit voraus;
 **Screenreader und Sprachsteuerung** kommen ab **M4**, weil sie die lokale
 KI-Infrastruktur (`ai.inference`) brauchen — vorher gibt es sie bewusst nicht.
+
+## 22. Andocken an das System — Ports als API für Apps & Spiele
+
+**Prinzip:** Die Ports aus §3 sind nicht nur die Sprache *zwischen* Modulen,
+sondern auch die **offizielle Andock-API für Programme**. Ein Spiel oder eine
+Engine verlangt beim Start einfach den Port — **kein Konfigurieren, kein
+Modell-Download, kein API-Key**: Der Service-Broker löst `ai.inference` auf,
+prüft die deklarierte Capability (`requires = ["ai.inference"]`, §3) und gibt
+eine befristete Session. Das ist derselbe Mechanismus wie beim Fenster-Consent
+(§20) — nur dass die KI die *Nachfragerin* ist und der Broker *Antwortender*.
+
+**Ein Vertrag, zwei Andockformen** (damit Linux- und Ross-Code identisch bleiben):
+
+1. **Ross-nativ:** Unix-Socket am Broker. Der Kernel kennt die **Peer-Identität**
+   jedes Aufrufs → Quotas, Logs und Capability-Prüfung hängen am Spiel selbst.
+2. **OpenAI-kompatibler Endpunkt** (loopback, TLS optional): damit funktioniert
+   jeder bestehende Stack ohne Ross-Wissen. **Genau hier dockt RustEngine an:**
+   ihr `re-agent` abstrahiert Provider bereits hinter einem Trait
+   (Ollama / llama.cpp / OpenAI-kompatibel) — auf Ross wird daraus einfach ein
+   weiterer Provider „System-KI" mit Auto-Discovery des Endpunkts.
+
+**Was das für Spiele-Entwickler heißt (der +Punkt für Ross):**
+
+- **Keine Modell-Kopie pro Spiel** (Modelle sind Gigabyte schwer) — alle Spiele
+  teilen **ein** geladenes Modell: spart RAM/VRAM, Update kommt **zentral** über
+  den signierten Modell-Katalog (§4), nicht per Spiel-Patch.
+- **Datenschutz gilt automatisch:** Der Nutzer entscheidet *einmal* lokal vs.
+  Cloud (§20), und jede KI-Nutzung aller Spiele ist **protokolliert** und
+  quotiert — ein Spiel kann nicht heimlich eine Cloud-API füttern, weil es ihr
+  nie einen Key sieht.
+- **Dasselbe Spiel läuft auf beiden Systemen:** Engine-Code spricht OpenAI-
+  kompatibel; auf Linux zeigt der Provider auf `llama-server`/Ollama, auf Ross
+  auf den System-Broker. **Kein port-spezifischer KI-Code.**
+
+**Ehrliche Grenzen:**
+
+- **Erststart-Freigabe bleibt:** „plug & play" meint *keine Konfiguration*, aber
+  **ein** Consent-Dialog beim ersten KI-Aufruf eines Spiels (welches Spiel,
+  welches Backend, lokales Modell vs. Cloud) — danach still, widerrufbar (§20).
+- **Capability statt Modellname:** Spiele fragen „kleines lokales LLM",
+  „Embeddings", „STT" nach — **nicht** „Modell XY v3". Sonst bricht jedes Spiel,
+  sobald der Nutzer das Modell wechselt. Der Broker löst die Anforderung auf.
+- **Quota & Fairness:** Pro-Identitäts-Budget (RAM, Token/min, GPU-Anteil),
+  damit ein Spiel nicht den Rechner zulegt — unter Last entscheidet die
+  Kernel-Policy (§11: Game-Thread hat Vorrang, Inferenz teilt sich).
+- **Latenz-Stufen realistisch:** In-Game-NPC-Dialog braucht lokale Inferenz mit
+  Priority; bis M5 (`gpu.compute`) läuft der Endpunkt CPU-only — gut für
+  Dialog/Assistenten, nicht für Echtzeit-Streams.
+- **Antwort = Daten, nie Befehl:** Was die KI zurückgibt, ist für das Spiel
+  Inhalt wie Textur-Bytes — Injection auch über die KI-Schiene geblockt (§20).
+
+**Roadmap-Fit:** M4 liefert den **Multi-Client-Endpunkt** von `ai.inference`
+(beide Andockformen) inklusive Broker-Session + Quota; M5 ergänzt GPU-Freigabe
+und Inferenz-Priorität für Echtzeit-Nutzung.
 
