@@ -81,7 +81,7 @@ siehe [`docs/TOOLCHAIN.md`](docs/TOOLCHAIN.md).
 
 ## Mitwirken
 
-Die Architektur ist entschieden (v13) und in
+Die Architektur ist entschieden (v14) und in
 [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md) dokumentiert; Issues und
 Diskussionen sind auf Englisch oder Deutsch willkommen. Bevor Änderungen an
 Kern-Entscheidungen (Modulformat, Vertrauenskette, Schutzklassen) vorgeschlagen

@@ -1,4 +1,4 @@
-# Ross — Zielbild & Architektur (Entwurf v13)
+# Ross — Zielbild & Architektur (Entwurf v14)
 
 *[English](00-zielbild-en.md)*
 
@@ -247,7 +247,9 @@ Barrierefreiheit + Sprachneutralität von Anfang an (§21): a11y-Baum und
 Übersetzungs-Schlüssel sind Pflicht im Toolkit, Sprachsteuerung als Modul ab M4;
 **vier gleichwertige Bedienwege: Tastatur+Maus / Sprache / Screenreader / Controller** ·
 **Andocken per Ports-API: Programme/Spiele nutzen `ai.inference` konfigurationsfrei
-(OpenAI-kompatibler Endpunkt + Broker-Socket), RustEngine dockt als `re-agent`-Provider an (§22)**.
+(OpenAI-kompatibler Endpunkt + Broker-Socket), RustEngine dockt als `re-agent`-Provider an (§22)** ·
+**Ökosystem-Regel: Andocken an Einzel-Funktionen ist das Prinzip; Rechte vergibt nur der
+Broker pro Capability — Andocken ≠ Hochprivilegierung; KI-Standard = `system` (§22.1/§22.2)**.
 
 **Keine offenen Architektur-Entscheidungen mehr** — Rest = Detail/Feinschliff. Offene
 *Umsetzungs*-Punkte für M0: konkretes Crate-Set (siehe Toolchain-Plan im Gespräch).
@@ -527,4 +529,41 @@ eine befristete Session. Das ist derselbe Mechanismus wie beim Fenster-Consent
 **Roadmap-Fit:** M4 liefert den **Multi-Client-Endpunkt** von `ai.inference`
 (beide Andockformen) inklusive Broker-Session + Quota; M5 ergänzt GPU-Freigabe
 und Inferenz-Priorität für Echtzeit-Nutzung.
+
+### 22.1 Verallgemeinerung — Andocken ist DAS System-Prinzip fürs Ökosystem
+
+Der KI-Fall ist nur das Beispiel: **Jeder Port** (`audio`, `network`, `fs`
+scopes, `gpu.compute`, `cloud`, später `input`) ist eine Andockstelle für
+fremde Programme. Ein Programm implementiert nicht selbst, was das System
+schon kann — es dockt an und wird dadurch **schlanker und schneller gebaut**;
+ein Fix an einer Systemfunktion wirkt außerdem sofort für **alle** andockten
+Programme, und der Nutzer hat **eine** Stelle für Einstellungen & Datenschutz.
+
+**Andocken ≠ Berechtigung — die Regel, die das Ökosystem trägt:**
+
+- Jede angezogene Funktion ist eine **eigene Capability**: Wer `ai.inference`
+  andockt, hat danach kein `fs`-Schreibrecht und kein Netzwerk. Rechte
+  vergibt **ausschließlich der Broker pro Port** (API-seitig, §3/§5/§6) —
+  niemals „der Account“ für alles.
+- **Keine Rechte-Kette:** Ein andocktes Programm darf seine Rechte nicht an
+  Dritte weitergeben und kann sich auch nicht über andere Programme
+  hochprivilegieren; jeder Aufruf wird gegen die **eigene Identität** (§6)
+  geprüft. Ein Spiel, das die System-KI nutzt, bekommt deren *Antwort*, aber
+  nie deren *Rechte*.
+- **Sichtbarkeit:** Jede aktive Andockung ist im Consent-/Protokoll-System
+  sichtbar (§20) — andocken hinterlässt immer eine Spur, nie eine Hintertür.
+
+### 22.2 „system" ist die Voreinstellung, der eigene Server die Ausnahme
+
+- Solange ein Programm nichts anderes konfiguriert, steht seine KI-Nutzung auf
+  **`system`**: Es benutzt **genau das Modell, das der Nutzer fürs System
+  eingestellt hat** — dasselbe Modell für alle andockten Apps und Spiele,
+  geladen einmal, genutzt von vielen. Keine Extrawurst.
+- Ein Programm darf bewusst ein **eigenes** Backend betreiben (dediziertes
+  Modell, eigener llama-server im eigenen Scope) — legitim, aber dann ist es
+  **sein** Backend mit **seinen** Kosten: eigener RAM/VRAB-Abzug von seiner
+  Quota, eigene Freigabe, im Protokoll klar vom System-Modell getrennt.
+- Die Auswahl ist eine **Nutzer-Einstellung pro Programm**, nicht dem
+  Programm vorbehalten: Der Nutzer kann ein Programm zwingen, wieder auf
+  `system` zu gehen.
 

@@ -1,4 +1,4 @@
-# Ross — Vision & Architecture (draft v13)
+# Ross — Vision & Architecture (draft v14)
 
 *[Deutsch](00-zielbild-de.md)*
 
@@ -273,7 +273,10 @@ translation keys are mandatory in the toolkit, voice control as a module from
 M4; **four equivalent input methods: keyboard+mouse / voice / screen reader /
 controller** · **docking via the ports API: programs/games use `ai.inference`
 without configuration (OpenAI-compatible endpoint + broker socket), RustEngine
-docks as a `re-agent` provider (§22)**.
+docks as a `re-agent` provider (§22)** ·
+**ecosystem rule: docking to individual functions is the principle; only the
+broker grants rights per capability — docking ≠ escalation; AI default =
+`system` (§22.1/§22.2)**.
 
 **No open architecture decisions left** — the rest is detail/polish. Open
 *implementation* points for M0: the concrete crate set (see toolchain plan).
@@ -576,3 +579,38 @@ the *asker* and the broker is the *answerer*.
 **Roadmap fit:** M4 delivers the **multi-client endpoint** of `ai.inference`
 (both docking shapes) including broker session + quota; M5 adds GPU sharing
 and inference priority for real-time use.
+
+### 22.1 Generalization — docking is THE system principle for the ecosystem
+
+The AI case is only the example: **every port** (`audio`, `network`, scoped
+`fs`, `gpu.compute`, `cloud`, later `input`) is a docking point for foreign
+programs. A program does not reimplement what the system already does — it
+docks, becoming **slimmer and faster to build**; a fix to a system function
+then works immediately for **all** docked programs, and the user has **one**
+place for settings & privacy.
+
+**Docking ≠ permission — the rule that carries the ecosystem:**
+
+- Every pulled-in function is an **own capability**: whoever docks
+  `ai.inference` afterwards has no `fs` write right and no network. Rights
+  are granted **exclusively by the broker per port** (API-side, §3/§5/§6) —
+  never "the account" for everything.
+- **No rights chain:** a docked program may not pass its rights to third
+  parties and cannot escalate through other programs; every call is checked
+  against its **own identity** (§6). A game using the system AI gets its
+  *answer*, never its *rights*.
+- **Visibility:** every active docking is visible in the consent/log system
+  (§20) — docking always leaves a trace, never a back door.
+
+### 22.2 "system" is the default, your own server is the exception
+
+- As long as a program configures nothing else, its AI use is set to
+  **`system`**: it uses **exactly the model the user set for the system** —
+  the same model for all docked apps and games, loaded once, used by many.
+  No extra fuss.
+- A program may deliberately run its **own** backend (dedicated model, own
+  llama-server in its own scope) — legitimate, but then it is **its** backend
+  with **its** costs: its own RAM/VRAM deducted from its quota, its own
+  grant, clearly separated from the system model in the log.
+- The choice is a **user setting per program**, not the program's call: the
+  user can force a program back to `system`.
