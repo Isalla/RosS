@@ -2,6 +2,9 @@
 
 *[English](README.md)*
 
+**RosS** = **R**ust **o**pen **S**ource **S**ystem — der Name ist das Programm,
+und die Schreibweise `RosS` im Repo hält die zwei großen Buchstaben fest.
+
 **Ross** ist ein freies, unter GPL lizenziertes Betriebssystem, das von Grund
 auf in Rust geschrieben ist — keine Linux-Distribution, kein Fork. Ein kleiner
 **Mikrokernel** stellt Scheduling, Speicher und IPC bereit; alles, was Nutzer

@@ -1,6 +1,6 @@
 //! Ross-Kernlogik, unabhaengig von Ziel-Platform und Treibern (M0/M1).
 //! Baut und testet auf dem HOST-Target ohne Fremd-Crates oder Toolchain-Eingriff.
-//! Siehe docs/00-zielbild.md §5 (Schutzklassen), §8 (A/B).
+//! Siehe docs/00-zielbild-de.md §5 (Schutzklassen), §8 (A/B).
 
 #![cfg_attr(not(test), no_std)]
 

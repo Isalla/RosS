@@ -2,6 +2,9 @@
 
 *[Deutsch](README.de.md)*
 
+**RosS** = **R**ust **o**pen **S**ource **S**ystem — the name is the mission,
+and the repo spelling `RosS` keeps the two capital letters that make it.
+
 **Ross** is a free, GPL-licensed operating system written from scratch in Rust —
 not a Linux distribution, not a fork. A small **microkernel** provides scheduling,
 memory and IPC; everything users actually touch (file manager, browser, gaming,

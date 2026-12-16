@@ -2,6 +2,8 @@
 
 *[Deutsch](00-zielbild-de.md)*
 
+**Name:** RosS = **R**ust **o**pen **S**ource **S**ystem.
+
 Goal: a **GPL open-source**, stable, secure, modular OS written in Rust that feels
 like a normal operating system after boot, yet consists of interchangeable
 modules — **optimized for gaming more than Linux, and not only years down the

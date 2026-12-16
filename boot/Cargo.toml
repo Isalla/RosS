@@ -3,7 +3,7 @@ name = "ross-boot"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Ross-Bootloader: OS-Erkennung + A/B-Slot-Wahl (docs/00-zielbild.md §2/§8). Scanlogik host-baubar; EFI-Exit braucht das uefi-Target."
+description = "Ross-Bootloader: OS-Erkennung + A/B-Slot-Wahl (docs/00-zielbild-de.md §2/§8). Scanlogik host-baubar; EFI-Exit braucht das uefi-Target."
 
 [lib]
 name = "ross_boot"
