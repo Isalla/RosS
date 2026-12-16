@@ -2,7 +2,7 @@
 
 *[Deutsch](README.de.md)*
 
-**RosS** = **R**ust **o**pen **S**ource **S**ystem — the name is the mission,
+**RosS** = **R**ust **o**pen **s**ource **S**ystem — the name is the mission,
 and the repo spelling `RosS` keeps the two capital letters that make it.
 
 **Ross** is a free, GPL-licensed operating system written from scratch in Rust —

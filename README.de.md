@@ -2,7 +2,7 @@
 
 *[English](README.md)*
 
-**RosS** = **R**ust **o**pen **S**ource **S**ystem — der Name ist das Programm,
+**RosS** = **R**ust **o**pen **s**ource **S**ystem — der Name ist das Programm,
 und die Schreibweise `RosS` im Repo hält die zwei großen Buchstaben fest.
 
 **Ross** ist ein freies, unter GPL lizenziertes Betriebssystem, das von Grund
