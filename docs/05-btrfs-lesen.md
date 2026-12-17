@@ -70,14 +70,21 @@ mutable Bytearrays — Längen gehören ausgerufen, nicht vorausgesetzt.)
 
 ## Wo die Stücke sich treffen
 
-- Die Read-only-Root (M3, nach den Gerätetreibern) mountet das Ross-Bild über
+- Die Read-only-Root mountet das Ross-Bild über
   `Btrfs::oeffnen(geraet, base_lba)` — Partitionsoffset inklusive, damit die
-  §8-Rollen direkt passen.
+  §8-Rollen direkt passen. **Seit M2-11 auf echtem Medium bewiesen:** der
+  Kernel mountet bei jedem Ross-Layout beide Slot-Partitionen (Firmware-
+  BlockIO UND Ross' eigener NVMe-Ring), ein leerer Slot wird an der
+  Prüfsumme abgewiesen, nicht durch Vertrauen übersehen. Die
+  Dyn-Sicht `impl BlockDevice for &dyn BlockDevice` (rossblk) hält den
+  Leser generisch frei, ohne die Plattenart zu kennen.
 - Fremde Btrfs-Partitionen (M3, Quarantäne) nutzen denselben Reader; weil er
   nichts schreibt und jedes kaputte Struktur benannt abweist, ist er der
   sicherste Kandidaten für ungebetene Scheiben.
 - `scripts/boot-qemu.sh` verlangt den vollen Selbsttest-String als Abnahme,
-  läuft also auf `x86_64-unknown-uefi`, nicht nur auf dem Host.
+  läuft also auf `x86_64-unknown-uefi`, nicht nur auf dem Host. Seit M2-11
+  gehört auch `Btrfs-Root (Slot A)` zum Verdict — das Bild baut
+  `scripts/mkbtrfs.py`, `mkgpt --btrfs` bettet es in Root A ein.
 
 ## Tests
 

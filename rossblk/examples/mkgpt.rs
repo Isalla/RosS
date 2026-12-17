@@ -4,6 +4,8 @@
 //! mkgpt <datei>            Ross-Platte: GPT + Root A/B + Scratch (§8/§13)
 //! mkgpt <datei> --fremd    Fremd-Platte: ESP + MS basic data (NTFS-Magic)
 //!                          + Recovery + Linux-Daten (ext-Magic)
+//! mkgpt <datei> --btrfs B  Ross-Platte, deren Root-A-Partition das
+//!                          Btrfs-Bild B traegt (M2-11: scripts/mkbtrfs.py)
 //! ```
 //!
 //! boot-qemu.sh haengt beide als virtio-Platten an: der Kernel muss sein
@@ -18,16 +20,39 @@ const FREMD_LBAS: usize = 16384; // 8 MiB
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let fremd = match args.len() {
-        2 => false,
-        3 if args[2] == "--fremd" => true,
-        _ => {
-            eprintln!("nutzung: mkgpt <bild-datei> [--fremd]");
-            std::process::exit(2);
+    let mut fremd = false;
+    let mut btrfs: Option<String> = None;
+    let mut ziel: Option<String> = None;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--fremd" => fremd = true,
+            "--btrfs" => {
+                i += 1;
+                let Some(weg) = args.get(i) else {
+                    eprintln!("nutzung: --btrfs braucht eine Bild-Datei");
+                    std::process::exit(2);
+                };
+                btrfs = Some(weg.clone());
+            }
+            other if ziel.is_none() && !other.starts_with("--") => ziel = Some(other.to_string()),
+            other => {
+                eprintln!("nutzung: mkgpt <bild-datei> [--fremd] [--btrfs <bild>] (fand {other})");
+                std::process::exit(2);
+            }
         }
+        i += 1;
+    }
+    let Some(pfad) = ziel else {
+        eprintln!("nutzung: mkgpt <bild-datei> [--fremd] [--btrfs <bild>]");
+        std::process::exit(2);
     };
-    let (bild, hinweis) = if fremd { baue_fremd() } else { baue_ross() };
-    std::fs::write(&args[1], &bild).expect("schreibt");
+    let (bild, hinweis) = if fremd {
+        baue_fremd()
+    } else {
+        baue_ross(btrfs.as_deref())
+    };
+    std::fs::write(&pfad, &bild).expect("schreibt");
     println!(
         "{}: {} LBAs ({} MiB) — {hinweis}",
         if fremd {
@@ -40,14 +65,18 @@ fn main() {
     );
 }
 
-fn baue_ross() -> (Vec<u8>, &'static str) {
+/// Root-A-Partition: LBA 6..12293 (6 MiB). Das Btrfs-Bild muss hineinpassen.
+const ROOT_A_ANFANG: usize = 6;
+const ROOT_A_ENDE: usize = 12293;
+
+fn baue_ross(btrfs: Option<&str>) -> (Vec<u8>, String) {
     let mut bild = vec![0u8; ROSS_LBAS * LBA_BYTES];
     let teile = [
         PartSpec {
             type_guid: plan::T_ROOT_A,
             guid: Guid(*b"ROSS-part-A\0\0\0\0\0"),
-            first_lba: 6,
-            last_lba: 12293, // 6 MiB
+            first_lba: ROOT_A_ANFANG as u64,
+            last_lba: ROOT_A_ENDE as u64, // 6 MiB
             attrs: 0,
             name: "ross-root-a",
         },
@@ -69,10 +98,25 @@ fn baue_ross() -> (Vec<u8>, &'static str) {
         },
     ];
     gpt::build(&mut bild, &teile, Guid(*b"ROSS-test\0\0\0\0\0\0\0")).expect("baut");
-    (bild, "Root A/B je 6 MiB, Scratch bis last_usable")
+    let mut hinweis = String::from("Root A/B je 6 MiB, Scratch bis last_usable");
+    if let Some(weg) = btrfs {
+        // Bild in Root A einbetten — die Partition ist sein Volumen-Anfang
+        // (M2-11: der Kernel mountet Slot-Partitionen direkt als Btrfs).
+        let ein = std::fs::read(weg).expect("btrfs-bild lesbar");
+        let kapazitaet = (ROOT_A_ENDE - ROOT_A_ANFANG + 1) * LBA_BYTES;
+        assert!(
+            ein.len() <= kapazitaet,
+            "Btrfs-Bild {} B passt nicht in Root A ({kapazitaet} B)",
+            ein.len()
+        );
+        let anfang = ROOT_A_ANFANG * LBA_BYTES;
+        bild[anfang..anfang + ein.len()].copy_from_slice(&ein);
+        hinweis.push_str(&format!(" — Root A traegt Btrfs ({} B)", ein.len()));
+    }
+    (bild, hinweis)
 }
 
-fn baue_fremd() -> (Vec<u8>, &'static str) {
+fn baue_fremd() -> (Vec<u8>, String) {
     let mut bild = vec![0u8; FREMD_LBAS * LBA_BYTES];
     let teile = [
         PartSpec {
@@ -125,7 +169,7 @@ fn baue_fremd() -> (Vec<u8>, &'static str) {
     linux_sb[56..58].copy_from_slice(&0xEF53u16.to_le_bytes()); // Pruefwort
     (
         bild,
-        "ESP(FAT) + Windows(NTFS) + WinRE + Linux(ext) — nur Magics",
+        "ESP(FAT) + Windows(NTFS) + WinRE + Linux(ext) — nur Magics".to_string(),
     )
 }
 

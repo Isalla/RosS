@@ -25,13 +25,14 @@ echo "== Kernel bauen (uefi-Target, .tools-Toolchain) =="
 
 echo "== Ross-Testplatte bauen (GPT mit Root A/B + Scratch) =="
 mkdir -p "$BOOT"
-"$CARGO_HOME/bin/cargo" run --release -q -p rossblk --example mkgpt -- "$BOOT/ross-disk.img"
+python3 "$ROSS/scripts/mkbtrfs.py" "$BOOT/btrfs.img" >/dev/null
+"$CARGO_HOME/bin/cargo" run --release -q -p rossblk --example mkgpt -- "$BOOT/ross-disk.img" --btrfs "$BOOT/btrfs.img"
 
 echo "== Fremd-Testplatte bauen (ESP + Windows/NTFS + WinRE + Linux/ext) =="
 "$CARGO_HOME/bin/cargo" run --release -q -p rossblk --example mkgpt -- "$BOOT/fremd-disk.img" --fremd
 
 echo "== NVMe-Testplatte bauen (Ross-Layout auf NVMe-Medium) =="
-"$CARGO_HOME/bin/cargo" run --release -q -p rossblk --example mkgpt -- "$BOOT/nvme-disk.img"
+"$CARGO_HOME/bin/cargo" run --release -q -p rossblk --example mkgpt -- "$BOOT/nvme-disk.img" --btrfs "$BOOT/btrfs.img"
 
 echo "== ESP-Image bauen =="
 mkdir -p "$BOOT"
@@ -78,8 +79,9 @@ if grep -q "Long Mode erreicht" "$BOOT/serial.log" 2>/dev/null \
   && grep -q "Linux-Daten (ext/xfs/btrfs ...) — ext2/3/4" "$BOOT/serial.log" 2>/dev/null \
   && grep -q "Inhalt: FAT" "$BOOT/serial.log" 2>/dev/null \
   && grep -q "eigener Treiber steht" "$BOOT/serial.log" 2>/dev/null \
-  && grep -q "NVMe (eigen):.*Ross-Layout" "$BOOT/serial.log" 2>/dev/null; then
-  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen (Bildschirm: $BOOT/screen.png) <<<"
+  && grep -q "NVMe (eigen):.*Ross-Layout" "$BOOT/serial.log" 2>/dev/null \
+  && grep -q "Btrfs-Root (Slot A)" "$BOOT/serial.log" 2>/dev/null; then
+  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen, Btrfs-Root gemountet (Bildschirm: $BOOT/screen.png) <<<"
 else
   echo ">>> Banner oder Selbsttest nicht gefunden — Kernel nicht korrekt gestartet <<<"
   exit 1

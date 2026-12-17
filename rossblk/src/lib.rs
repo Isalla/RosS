@@ -157,6 +157,24 @@ impl BlockDevice for ImageDisk<'_> {
     // write_blocks bleibt beim Default ReadOnly — Read-only-Root, §8.
 }
 
+/// Read-only-Sicht durchs dynamische Objekt: Konsumenten wie `rossbtrfs`
+/// (generisch ueber `D: BlockDevice`) koennen damit auf `&dyn BlockDevice`
+/// mounten, ohne die konkrete Plattenart zu kennen. Schreiben bleibt beim
+/// Default (fehlerbehaftet) — die Sicht ist per Bau read-only.
+impl BlockDevice for &dyn BlockDevice {
+    fn block_size(&self) -> usize {
+        (**self).block_size()
+    }
+
+    fn block_count(&self) -> u64 {
+        (**self).block_count()
+    }
+
+    fn read_blocks(&self, first_lba: u64, out: &mut [u8]) -> Result<(), BlockError> {
+        (**self).read_blocks(first_lba, out)
+    }
+}
+
 // Kleine Endian-Helfer: alles kopiert, keine Aliasing-Fragen.
 pub(crate) fn le16(b: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([b[at], b[at + 1]])
@@ -187,6 +205,23 @@ pub(crate) fn put_le64(b: &mut [u8], at: usize, v: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dyn_sicht_leitet_weiter_und_klemmt_nicht() {
+        // Die &dyn-Sicht muss exakt dasselbe lesen wie das Original —
+        // und ihre eigene write_blocks bleibt der read-only Default.
+        let daten: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
+        let bild = ImageDisk::new(&daten).expect("bild");
+        let sicht: &dyn BlockDevice = &bild;
+        let mut a = [0u8; 1024];
+        let mut b = [0u8; 1024];
+        sicht.read_blocks(3, &mut a).expect("dyn liest");
+        bild.read_blocks(3, &mut b).expect("direkt liest");
+        assert_eq!(a, b);
+        assert_eq!(sicht.block_count(), bild.block_count());
+        assert_eq!(sicht.block_size(), LBA_BYTES);
+        assert!(sicht.read_blocks(9, &mut a).is_err()); // ueber das Ende
+    }
 
     #[test]
     fn crc32_bekannter_pruefwert() {

@@ -55,8 +55,8 @@ there `rosslib::Bootset` decides: `system_fuer` = active slot, `update_ziel`
   will too.
 - `rossmod::update` writes new kernels into `plan::update_ziel` once the
   NVMe driver (M2) provides a writable device.
-- Btrfs root mount (M2) will open the chosen slot's partition through a
-  read-only `ImageDisk`-style view: the mount cannot write by construction.
+- The Btrfs root mount (M2-11) opens each slot's partition through the
+  read-only `&dyn BlockDevice` view: the mount cannot write by construction.
 
 ## Fremde Partitionen erkennen (Stufe 1 des Windows-/Linux-Beistands)
 

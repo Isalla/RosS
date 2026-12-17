@@ -270,6 +270,7 @@ mod efi {
     mod disks {
         use rossblk::probe;
         use rossblk::{gpt, plan, BlockDevice, BlockError};
+        use rossbtrfs::Btrfs;
         use uefi::proto::media::block::BlockIO;
         use uefi::table::boot::{BootServices, SearchType};
 
@@ -340,12 +341,15 @@ mod efi {
             let mb = groesse_mb(dev);
             match gpt::parse(dev) {
                 Ok(tabelle) => match plan::resolve(&tabelle) {
-                    Ok(layout) => uefi::println!(
-                        "{wer}: {mb} MB — Ross-Layout (Root A ab LBA {}, Root B ab LBA {}, Scratch ab LBA {}).",
-                        layout.root_a.first_lba,
-                        layout.root_b.first_lba,
-                        layout.scratch.first_lba
-                    ),
+                    Ok(layout) => {
+                        uefi::println!(
+                            "{wer}: {mb} MB — Ross-Layout (Root A ab LBA {}, Root B ab LBA {}, Scratch ab LBA {}).",
+                            layout.root_a.first_lba,
+                            layout.root_b.first_lba,
+                            layout.scratch.first_lba
+                        );
+                        btrfs_wurzel(dev, wer, &layout);
+                    }
                     Err(grund) => {
                         uefi::println!("{wer}: {mb} MB — GPT ohne Ross-Rollen ({grund:?}).");
                         benenne_partitionen(dev, &tabelle);
@@ -363,6 +367,43 @@ mod efi {
                         inhalt.name()
                     );
                 }
+            }
+        }
+
+        /// M2-11: dritter Blick auf die Ross-Platte — tragt eine der
+        /// Slot-Partitionen ein mountbares Btrfs? Read-only mounten,
+        /// Wurzeleintraege zahlen und `hallo.txt` ueber den
+        /// datenpruefsummen-gedeckten Weg lesen und zeigen. Fehlende
+        /// Volume-Magie bleibt still (leere Slots sind Normalzustand),
+        /// ein angemeckertes Bild wird benannt — der Boot laeuft weiter.
+        fn btrfs_wurzel(dev: &dyn BlockDevice, wer: &str, layout: &plan::Layout) {
+            for (slot, part) in [("A", &layout.root_a), ("B", &layout.root_b)] {
+                let fs = match Btrfs::oeffnen(dev, part.first_lba) {
+                    Ok(fs) => fs,
+                    Err(rossbtrfs::BtrfsError::KeinBtrfs) => continue,
+                    Err(f) => {
+                        uefi::println!(
+                            "{wer}: Btrfs-Root (Slot {slot}): Mount abgewiesen — {f:?}."
+                        );
+                        continue;
+                    }
+                };
+                let Ok(eintraege) = fs.liste("/") else {
+                    uefi::println!("{wer}: Btrfs-Root (Slot {slot}): Wurzelverzeichnis unlesbar.");
+                    continue;
+                };
+                let mut puffer = [0u8; 64];
+                let text = match fs.lies_datei("/hallo.txt", &mut puffer) {
+                    Ok(n) => match core::str::from_utf8(&puffer[..n]) {
+                        Ok(t) => alloc::string::String::from(t.trim_end()),
+                        Err(_) => "(nicht UTF-8)".into(),
+                    },
+                    Err(_) => "(hallo.txt fehlt)".into(),
+                };
+                uefi::println!(
+                    "{wer}: Btrfs-Root (Slot {slot}): {} Eintraege unter /, /hallo.txt = '{text}'.",
+                    eintraege.len()
+                );
             }
         }
 

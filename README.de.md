@@ -42,7 +42,12 @@ Controller).
 > (handgezeichnete PciIo-Rohbindung, eigener Ring bis zur Partitionstafel,
 > abgenommen an QEMU `-device nvme`) — nach sieben Specspiegel-
 > Korrekturen, die erst das echte Blech zeigte
-> ([docs/07](docs/07-nvme-logic.md)).
+> ([docs/07](docs/07-nvme-logic.md)). Und seit M2-11 ist der
+> Btrfs-Read-only-Root auf echtem Medium bewiesen: beide Slot-Partitionen
+> einer jeden Ross-Platte mounten über Firmware-BlockIO wie über Ross'
+> eigenen NVMe-Ring — der leere Slot wird an der Prüfsumme abgewiesen,
+> nicht durch Vertrauen übersehen
+> ([docs/05](docs/05-btrfs-lesen.md)).
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
 > (auch [auf Englisch](docs/00-zielbild-en.md)); Details:
 > [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md),
