@@ -67,6 +67,8 @@ the browser guest via virtio-sound (M6), speech output (§21).
 | update machine + anti-rollback (host logic) | ✅ this crate |
 | mixer core + docking rules (host logic) | ✅ `rossaudio` |
 | block layer + GPT + Ross partition plan | ✅ `rossblk` (M2-3, [docs/03](03-block-and-gpt.md)) |
+| real device stack: firmware BlockIO → `BlockDevice`, boot-time disk probe | ✅ kernel `disks` (M2-4, read-only) |
+| foreign partition detection (Windows/Linux/Apple): type GUID + Superblock-Magic, nothing read | ✅ `rossblk::probe` (M2-5) |
 | Btrfs driver, read-only root mount, zRAM, scratch partition | M2 — needs device drivers (block floor since M2-3) |
 | network ports | M2 — needs device stack |
 | device drivers (HDA/USB sound, NVMe) | M2 |

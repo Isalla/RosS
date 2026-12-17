@@ -264,6 +264,7 @@ mod efi {
     /// wuerde die Read-only-Root zur Deklaration machen — deshalb wird der
     /// Firmware-Fehler 1:1 durchgereicht.
     mod disks {
+        use rossblk::probe;
         use rossblk::{gpt, plan, BlockDevice, BlockError};
         use uefi::proto::media::block::BlockIO;
         use uefi::table::boot::{BootServices, SearchType};
@@ -365,18 +366,48 @@ mod efi {
                             layout.root_b.first_lba,
                             layout.scratch.first_lba
                         ),
-                        Err(grund) => uefi::println!(
-                            "Speicher-Suche: Disk {i}: {} MB — GPT ohne Ross-Rollen ({:?}).",
-                            dev.groesse_mb(),
-                            grund
-                        ),
+                        Err(grund) => {
+                            uefi::println!(
+                                "Speicher-Suche: Disk {i}: {} MB — GPT ohne Ross-Rollen ({:?}).",
+                                dev.groesse_mb(),
+                                grund
+                            );
+                            benenne_partitionen(&dev, &tabelle);
+                        }
                     },
-                    Err(grund) => uefi::println!(
-                        "Speicher-Suche: Disk {i}: {} MB — keine Ross-GPT ({:?}).",
-                        dev.groesse_mb(),
-                        grund
-                    ),
+                    Err(grund) => {
+                        // Kein GPT: immerhin den Platteninhalt benennen
+                        // (z.B. nacktes FAT-ESP oder eine MBR-Datenplatte).
+                        let inhalt = match dev.block_count().checked_sub(1) {
+                            Some(letzter) => probe::fs_typ(&dev, 0, letzter),
+                            None => probe::Fs::Unknown,
+                        };
+                        uefi::println!(
+                            "Speicher-Suche: Disk {i}: {} MB — keine Ross-GPT ({:?}, Inhalt: {}).",
+                            dev.groesse_mb(),
+                            grund,
+                            inhalt.name()
+                        );
+                    }
                 }
+            }
+        }
+
+        /// Zeigt bei einer GPT ohne Ross-Rollen, was draufsteht: Typ-GUID
+        /// (Tabelle) und Superblock-Magic pro Partition. Reine
+        /// Erkennung — gelesen wird dafuer nichts Fremdes.
+        fn benenne_partitionen(dev: &dyn BlockDevice, tabelle: &gpt::Gpt) {
+            for (j, part) in tabelle.parts().iter().enumerate() {
+                let rolle = plan::rollen_name(part.type_guid)
+                    .or_else(|| probe::beschreibung(part.type_guid))
+                    .unwrap_or("unbekannter Typ");
+                let inhalt = probe::fs_typ(dev, part.first_lba, part.last_lba);
+                uefi::println!(
+                    "  Partition {j}: {rolle} — {} (LBA {}..{})",
+                    inhalt.name(),
+                    part.first_lba,
+                    part.last_lba
+                );
             }
         }
     }

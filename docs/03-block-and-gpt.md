@@ -58,12 +58,32 @@ there `rosslib::Bootset` decides: `system_fuer` = active slot, `update_ziel`
 - Btrfs root mount (M2) will open the chosen slot's partition through a
   read-only `ImageDisk`-style view: the mount cannot write by construction.
 
+## Fremde Partitionen erkennen (Stufe 1 des Windows-/Linux-Beistands)
+
+`probe.rs` trennt zwei Hürden streng: `beschreibung` ordnet bekannte
+Typ-GUIDs (ESP, MS basic data, MSR, WinRE, LDM, Linux fs-data/home/swap,
+LVM, RAID, HFS+, APFS — verifiziert gegen UEFI-Spezifikation/Microsoft-Doku)
+lesbare Namen zu — reine Tabelle, kein I/O. `fs_typ` liest **nur fixe
+Superblock-Magics** (NTFS/exFAT/FAT am Bootsektor inkl. Boot-Signatur-Pflicht,
+ext bei 1024 mit Prüfwort *und* tragfähigen Feldern, Swap bei 4084, Btrfs bei
+65536) — keine einzige Länge aus fremdem Medieninhalt wird je vertraut, kein
+Panic bei kaputten Geräten oder rückläufigen Bereichen. Wer Inhalte *liest*
+(ext4/NTFS-Treiber, M3-Explorer), lebt später als read-only-Modul in
+Quarantäne hinter §5/§22, nie im Kern. Der Kernel benennt bei jeder
+Plattensuche die Partitionen fremder GPTs mit Typ + Inhalt (QEMU-Abnahme:
+`MS basic data (Windows) — NTFS`, `Linux-Daten (ext/xfs/btrfs ...) —
+ext2/3/4`); Ross-eigene Rollen laufen vor (`plan::rollen_name`).
+
 ## Tests
 
-`cargo test -p rossblk` — 16 tests: CRC vectors, image roundtrip, CRC
+`cargo test -p rossblk` — 22 tests: CRC vectors, image roundtrip, CRC
 corruption both areas, missing MBR, field contradictions, entry-size and
 count caps, overlap/duplicate GUID/name rules, half-image ban, plan trio,
-slot mapping, plan errors. The kernel's `storage_selftest()` runs the same
-logic on `x86_64-unknown-uefi` at boot (banner line 4: `STORAGE OK/FAIL`) and
-`platten_suche` must report the Ross layout of the attached test disk —
-`scripts/boot-qemu.sh` fails without either.
+slot mapping, plan errors, mixed-endian GUID construction, foreign type-name
+table, boot-sector magics (NTFS/exFAT/FAT need the 55AA signature), ext
+sanity checks beyond the magic, empty/unknown/broken-device bounds. The
+kernel's `storage_selftest()` runs the same logic on `x86_64-unknown-uefi` at
+boot (banner line 4: `STORAGE OK/FAIL`), `platten_suche` must report the Ross
+layout of the attached test disk **and** name every partition of the foreign
+test disk (ESP/Windows/WinRE/Linux) — `scripts/boot-qemu.sh` fails without
+either proof.

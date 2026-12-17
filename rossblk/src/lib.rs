@@ -14,6 +14,7 @@
 
 pub mod gpt;
 pub mod plan;
+pub mod probe;
 
 /// Bytes je LBA — GPT-Grundmass (4Kn-Geraete exponieren ihre Sektoren
 /// ebenfalls als 512-Byte-LBAs, so wie es die Firmware tut).
@@ -61,6 +62,20 @@ impl Guid {
 
     pub fn is_zero(self) -> bool {
         self == Guid::ZERO
+    }
+
+    /// Aus textueller Schreibweise — gemischte Byte-Reihenfolge wie im
+    /// UEFI-Standard: die ersten drei Felder little-endian, der Rest wie
+    /// notiert. Fremde Typ-GUIDs (Windows/Linux) werden so korrekte
+    /// Vergleichswerte.
+    pub const fn gemischt(f1: u32, f2: u16, f3: u16, f4: [u8; 8]) -> Guid {
+        let b1 = f1.to_le_bytes();
+        let b2 = f2.to_le_bytes();
+        let b3 = f3.to_le_bytes();
+        Guid([
+            b1[0], b1[1], b1[2], b1[3], b2[0], b2[1], b3[0], b3[1], f4[0], f4[1], f4[2], f4[3],
+            f4[4], f4[5], f4[6], f4[7],
+        ])
     }
 }
 

@@ -164,8 +164,8 @@ def main():
     bs[0x24] = 0x80
     bs[0x26] = 0x29
     struct.pack_into("<I", bs, 0x27, 0x52055000)
-    bs[0x2C:0x37] = b"ROSS_ESP   "
-    bs[0x37:0x3F] = b"FAT16   "
+    bs[0x2B:0x36] = b"ROSS_ESP   "   # VolumeLabel (BPB: 43..54)
+    bs[0x36:0x3E] = b"FAT16   "      # FilSysID  (BPB: 54..62)
     struct.pack_into("<H", bs, 0x1FE, 0xAA55)
 
     img_bytes = bytearray(TOTAL_SECS * SEC)

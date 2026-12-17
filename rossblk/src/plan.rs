@@ -40,6 +40,21 @@ pub enum PlanError {
     Duplicate(&'static str),
 }
 
+/// Name der Ross-Rolle einer Typ-GUID — fuer Berichte (Boot-Protokoll,
+/// Explorer). Fremdtypen kennen hier `None`; dafuer existiert
+/// `crate::probe::beschreibung`.
+pub fn rollen_name(typ: crate::Guid) -> Option<&'static str> {
+    if typ == T_ROOT_A {
+        Some("Ross Root A")
+    } else if typ == T_ROOT_B {
+        Some("Ross Root B")
+    } else if typ == T_SCRATCH {
+        Some("Ross Scratch")
+    } else {
+        None
+    }
+}
+
 /// Liest der geprueften Tabelle die Ross-Rollen ab.
 pub fn resolve(gpt: &Gpt) -> Result<Layout, PlanError> {
     Ok(Layout {
