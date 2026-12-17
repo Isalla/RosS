@@ -25,14 +25,18 @@ rollback) and accessible by design (keyboard, voice, screen reader, controller).
 > alone — nothing on them is ever read. Memory saving per §7 is next in
 > tree: LZ77 + a budgeted, LRU-evicting zRAM pool + scratch slots that
 > re-open cleared on every boot
-> ([`rosszram`](rosszram), banner `…+zram+scratch`). Device drivers (disk,
+> ([`rosszram`](rosszram), banner `…+zram+scratch`). Since M2-7
+> [`rossbtrfs`](rossbtrfs) reads Btrfs images safely — SINGLE profile only,
+> CRC32C only, checksum before any field word, proven against a golden image
+> built by an independent second implementation. Device drivers (disk,
 > sound, net), the Btrfs root and the GUI toolkit build on top in M2.
 > Architecture spec: [`docs/00-zielbild-en.md`](docs/00-zielbild-en.md)
 > (also available [in German](docs/00-zielbild-de.md)); mechanism details:
 > [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md),
 > [`docs/02-updates-and-audio.md`](docs/02-updates-and-audio.md),
 > [`docs/03-block-and-gpt.md`](docs/03-block-and-gpt.md),
-> [`docs/04-zram-and-scratch.md`](docs/04-zram-and-scratch.md).
+> [`docs/04-zram-and-scratch.md`](docs/04-zram-and-scratch.md),
+> [`docs/05-btrfs-lesen.md`](docs/05-btrfs-lesen.md).
 
 ## What makes Ross different
 

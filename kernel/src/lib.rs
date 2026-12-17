@@ -303,7 +303,76 @@ pub fn storage_selftest() -> Result<&'static str, &'static str> {
         }
     }
 
-    Ok("gpt+slot-plan+read-only-root+zram+scratch")
+    // §13/M2-7 Btrfs-Lesefundament: das goldene Bild (von scripts/mkbtrfs.py,
+    // einer unabhaengigen Zweit-Implementierung) durch den Read-only-Leser.
+    // Mount, Verzeichnis, Inline-Datei, datenpruefsummen-gedeckte REG-Datei
+    // und ein Fehlerpfad — jeder Fehlschlag benannt.
+    {
+        use rossbtrfs::{Art, Btrfs, BtrfsError};
+
+        /// Read-only-RAM-Scheibe fuer das eingebettete Goldbild.
+        struct GoldBild(&'static [u8]);
+        impl BlockDevice for GoldBild {
+            fn block_size(&self) -> usize {
+                512
+            }
+            fn block_count(&self) -> u64 {
+                (self.0.len() / 512) as u64
+            }
+            fn read_blocks(&self, first_lba: u64, out: &mut [u8]) -> Result<(), BlockError> {
+                let a = first_lba as usize * 512;
+                if out.is_empty() || !out.len().is_multiple_of(512) || a + out.len() > self.0.len()
+                {
+                    return Err(BlockError::OutOfRange);
+                }
+                out.copy_from_slice(&self.0[a..a + out.len()]);
+                Ok(())
+            }
+        }
+
+        const GOLD: &[u8] = include_bytes!("../../rossbtrfs/testfixtures/btrfs_gold.img");
+        let fs = Btrfs::oeffnen(GoldBild(GOLD), 0).map_err(|_| "btrfs: mount")?;
+        if fs.superblock().label != b"ROSS-TEST" || fs.chunk_anzahl() != 2 {
+            return Err("btrfs: Superblock");
+        }
+        let eintraege = fs.liste("/").map_err(|_| "btrfs: liste")?;
+        if eintraege.len() != 5 {
+            return Err("btrfs: Wurzeleintraege");
+        }
+        if !eintraege
+            .iter()
+            .any(|e| e.name == b"daten.bin" && e.art == Art::Datei && e.groesse == 4096)
+        {
+            return Err("btrfs: daten.bin");
+        }
+        let mut text = [0u8; 32];
+        let n = fs
+            .lies_datei("/hallo.txt", &mut text)
+            .map_err(|_| "btrfs: inline")?;
+        if &text[..n] != b"Hallo Ross!\n" {
+            return Err("btrfs: Inline-Inhalt");
+        }
+        let mut block = [0u8; 4096];
+        let n = fs
+            .lies_datei("/daten.bin", &mut block)
+            .map_err(|_| "btrfs: reg")?;
+        if n != 4096 {
+            return Err("btrfs: REG-Laenge");
+        }
+        // Inhalt hinter der gelesenen Datenpruefsumme: Muster muss sitzen.
+        if block
+            .iter()
+            .enumerate()
+            .any(|(i, &b)| b != ((i * 7 + 13) % 251) as u8)
+        {
+            return Err("btrfs: REG-Muster");
+        }
+        if fs.lies_datei("/fehlt", &mut block) != Err(BtrfsError::PfadNichtGefunden) {
+            return Err("btrfs: fehlender Pfad akzeptiert");
+        }
+    }
+
+    Ok("gpt+slot-plan+read-only-root+zram+scratch+btrfs")
 }
 
 #[cfg(test)]
@@ -333,7 +402,7 @@ mod tests {
     fn speicher_selbsttest_gruen() {
         assert_eq!(
             storage_selftest(),
-            Ok("gpt+slot-plan+read-only-root+zram+scratch")
+            Ok("gpt+slot-plan+read-only-root+zram+scratch+btrfs")
         );
     }
 }

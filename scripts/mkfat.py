@@ -170,8 +170,14 @@ def main():
 
     img_bytes = bytearray(TOTAL_SECS * SEC)
     img_bytes[0:SEC] = bs
+    # Beide FAT-Kopien vollstaendig und bündig ablegen. Achtung (M2-7-Lehre):
+    # img_bytes[(RESERVED+i)*SEC:(RESERVED+i+1)*SEC] = fat haette als
+    # Slicing-Zuweisung die Laenge des Bytearrays gestreckt (16 KiB FAT in
+    # 512-Byte-Slice!) und das ganze Bild verschoben — kleine Kernel (<480 KiB,
+    # Kette unter Eintrag 256) liefen trotzdem, grosse brachen mit "Not Found".
     for i in range(NUM_FATS):
-        img_bytes[(RESERVED + i) * SEC:(RESERVED + i + 1) * SEC] = fat
+        a = (RESERVED + i * FAT_SECS) * SEC
+        img_bytes[a:a + FAT_SECS * SEC] = fat
     r0 = (RESERVED + NUM_FATS * FAT_SECS) * SEC
     img_bytes[r0:r0 + len(root)] = root
 
@@ -188,6 +194,7 @@ def main():
             chunk = startup_data[k * SEC_PER_CLUS * SEC:(k + 1) * SEC_PER_CLUS * SEC]
             img_bytes[clus_off(startup_c + k):clus_off(startup_c + k) + len(chunk)] = chunk
 
+    assert len(img_bytes) == TOTAL_SECS * SEC, "Bild groesse verraten — Slice-Murks"
     with open(img, "wb") as f:
         f.write(img_bytes)
     print(f"OK: {img} ({TOTAL_SECS * SEC} B, FAT16, {inner} {len(data)} B, "

@@ -1,0 +1,9 @@
+[package]
+name = "rossbtrfs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ross Btrfs-Lesefundament (M2, §8/§13): Superblock streng offnen (CRC32C vor Feldvertrauen), Unterstuetzungs-Gate fuer Format-Flags, System-Chunk-Karte logisch->physikalisch — host-baubar ohne Fremd-Crates"
+
+[dependencies]
+rossblk = { path = "../rossblk" }

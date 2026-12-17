@@ -66,7 +66,7 @@ echo "== Serielle Ausgabe =="
 cat "$BOOT/serial.log" 2>/dev/null || echo "(leer!)"
 if grep -q "Long Mode erreicht" "$BOOT/serial.log" 2>/dev/null \
   && grep -q "Modul-Mechanismus: Selbsttest OK" "$BOOT/serial.log" 2>/dev/null \
-  && grep -q "Speicher/GPT: Selbsttest OK (gpt+slot-plan+read-only-root+zram+scratch)" "$BOOT/serial.log" 2>/dev/null \
+  && grep -q "Speicher/GPT: Selbsttest OK (gpt+slot-plan+read-only-root+zram+scratch+btrfs)" "$BOOT/serial.log" 2>/dev/null \
   && grep -q "Ross-Layout" "$BOOT/serial.log" 2>/dev/null \
   && grep -q "MS basic data (Windows) — NTFS" "$BOOT/serial.log" 2>/dev/null \
   && grep -q "Linux-Daten (ext/xfs/btrfs ...) — ext2/3/4" "$BOOT/serial.log" 2>/dev/null \

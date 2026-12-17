@@ -1,0 +1,332 @@
+#!/usr/bin/env python3
+"""Baut ein winziges, echt strukturiertes Btrfs-Bild (M2-7) — ohne mkfs.btrfs.
+
+Der Reader `rossbtrfs` braucht ein Bild, das er pruefen darf, ohne ihm zu
+trauen. Dieses Skript ist die BEWUSST unabhaengige Zweit-Implementierung:
+es transkribiert dieselben Niedeschriften der Kernel-Header
+(include/uapi/linux/btrfs_tree.h, btrfs.h) und die Pruefsummen-Regeln aus
+fs/btrfs/{disk-io.c,fs.c}, aber in einer eigenen Sprache. Wenn beide —
+Bildbauer und Leser — an denselben Bytes zusammenkommen, ist das Format
+getroffen, nicht selbstbehauptet.
+
+Layout (alles SINGLE, ein Geraet, CRC32C, unkomprimiert):
+    64 KiB        Superblock (Kopie 1), 4096 Bytes
+    1 MiB         Chunk-Baum  (Einzelblatt, 2 Chunks)
+    1 MiB + 16 K  Root-Baum   (Einzelblatt, ROOT_ITEMs 1/3/5/7)
+    1 MiB + 32 K  FS-Baum     (Einzelblatt: /. + .. + unter + 2 Dateien)
+    1 MiB + 48 K  Csum-Baum   (Einzelblatt: 1 Stein auf das Daten-Extent)
+    2 MiB         Daten-Extent daten.bin (4 KiB Muster)
+    3 MiB = Ende
+
+Deterministisch: feste Ids, Zeiten null, keine Zufallszahlen — dasselbe
+Skript baut bei jedem Aufruf bytegleich dasselbe Bild.
+
+Nutzung:  python3 scripts/mkbtrfs.py [<out.img>]   (Default: .tools/boot/btrfs.img)
+"""
+
+import os
+import struct
+import sys
+
+# ---------------------------------------------------------------- Konstanten
+BTRFS_MAGIC = 0x4D5F53665248425F
+SB_OFF = 64 * 1024
+SB_SIZE = 4096
+SYS_CHUNKS_OFF = 811  # offsetof(btrfs_super_block, sys_chunk_array)
+
+KOPF_GROESSE = 101  # sizeof(btrfs_header, gepackt)
+EINTRAG_GROESSE = 25  # btrfs_item
+INODE_GROESSE = 160
+ROOT_ITEM_GROESSE = 439
+DIR_ITEM_GROESSE = 30
+EXTENT_FIX = 53
+CHUNK_FIX = 48
+STREIFEN_GROESSE = 32
+
+T_INODE = 1
+T_INODE_REF = 12
+T_DIR_ITEM = 84
+T_DIR_INDEX = 96
+T_EXTENT_DATA = 108
+T_EXTENT_CSUM = 128
+T_ROOT_ITEM = 132
+T_CHUNK_ITEM = 228
+
+S_IFDIR = 0o40000
+S_IFREG = 0o100000
+
+SEKTOREN = 4096
+KNOTEN = 16384  # nodesize
+DISK_GROESSE = 3 * 1024 * 1024
+W1 = 1 << 20
+W2 = 2 << 20
+
+# Feste, aber ehrliche Kennungen.
+FSID = bytes(range(16))
+DEV_UUID = bytes((0xD0 + i for i in range(16)))
+
+# ------------------------------------------------------------------- CRC32C
+_T = []
+for _i in range(256):
+    _c = _i
+    for _ in range(8):
+        _c = (_c >> 1) ^ 0x82F63B78 if _c & 1 else _c >> 1
+    _T.append(_c)
+
+
+def crc32c(daten: bytes) -> int:
+    c = 0xFFFFFFFF
+    for b in daten:
+        c = _T[(c ^ b) & 0xFF] ^ (c >> 8)
+    return c ^ 0xFFFFFFFF
+
+
+def csum_setzen(block: bytearray) -> None:
+    """Btrfs-Speicherform: LE32 an [0..4), CRC32C ueber [32..len)."""
+    block[0:4] = struct.pack("<I", crc32c(block[32:]))
+    block[4:32] = bytes(28)
+
+
+def name_hash(name: bytes) -> int:
+    if name == b".":
+        return (1 << 64) - 1
+    if name == b"..":
+        return (1 << 64) - 2
+    return crc32c(name)
+
+
+# ------------------------------------------------------------- Stuck-Bausteine
+def schluessel(objekt: int, typ: int, off: int) -> bytes:
+    return struct.pack("<QBQ", objekt, typ, off)
+
+
+def inode(stil: int, groesse: int, nlink: int) -> bytes:
+    """btrfs_inode_item, Zeiten null, sequence 1."""
+    s = bytearray(INODE_GROESSE)
+    struct.pack_into("<Q", s, 0, 1)  # generation
+    struct.pack_into("<Q", s, 8, 1)  # transid
+    struct.pack_into("<Q", s, 16, groesse)
+    struct.pack_into("<Q", s, 24, groesse)  # nbytes
+    struct.pack_into("<I", s, 40, nlink)
+    struct.pack_into("<I", s, 52, stil)
+    struct.pack_into("<Q", s, 72, 1)  # sequence
+    return bytes(s)
+
+
+def dir_item(ziel: int, name: bytes) -> bytes:
+    """btrfs_dir_item + Name; location zeigt auf (ziel, INODE, 0)."""
+    s = bytearray(DIR_ITEM_GROESSE + len(name))
+    s[0:17] = schluessel(ziel, T_INODE, 0)
+    struct.pack_into("<Q", s, 17, 1)  # transid
+    struct.pack_into("<H", s, 25, 0)  # data_len (kein Symlink-Ziel)
+    struct.pack_into("<H", s, 27, len(name))
+    s[29] = 2 if name in (b".", b"..") else 0  # Schmuck — der Leser glaubt ihm nicht
+    s[DIR_ITEM_GROESSE:] = name
+    return bytes(s)
+
+
+def inode_ref(index: int, name: bytes) -> bytes:
+    return struct.pack("<QH", index, len(name)) + name
+
+
+def file_extent_inline(text: bytes) -> bytes:
+    s = bytearray(21 + len(text))
+    struct.pack_into("<Q", s, 0, 1)  # generation
+    struct.pack_into("<Q", s, 8, len(text))  # ram_bytes
+    s[20] = 0  # type INLINE — Daten beginnen hinter dem 21-Byte-Rahmen
+    s[21:] = text
+    return bytes(s)
+
+
+def file_extent_reg(disk_bytenr: int, num_bytes: int) -> bytes:
+    s = bytearray(EXTENT_FIX)
+    struct.pack_into("<Q", s, 0, 1)  # generation
+    struct.pack_into("<Q", s, 8, num_bytes)  # ram_bytes
+    s[20] = 1  # type REG
+    struct.pack_into("<Q", s, 21, disk_bytenr)
+    struct.pack_into("<Q", s, 29, num_bytes)  # disk_num_bytes
+    struct.pack_into("<Q", s, 37, 0)  # innerer Versatz
+    struct.pack_into("<Q", s, 45, num_bytes)
+    return bytes(s)
+
+
+def root_item(bytenr: int, dirid: int = 0) -> bytes:
+    s = bytearray(ROOT_ITEM_GROESSE)
+    s[0:INODE_GROESSE] = inode(S_IFDIR | 0o755, KNOTEN, 1)
+    struct.pack_into("<Q", s, 160, 1)  # generation
+    struct.pack_into("<Q", s, 168, dirid)  # root_dirid
+    struct.pack_into("<Q", s, 176, bytenr)  # bytenr der Baumwurzel
+    s[238] = 0  # level: Einzelblatt
+    struct.pack_into("<Q", s, 239, 1)  # generation_v2
+    return bytes(s)
+
+
+def chunk(streifen_offset: int, typ: int) -> bytes:
+    s = bytearray(CHUNK_FIX + STREIFEN_GROESSE)
+    struct.pack_into("<Q", s, 0, W1)  # length
+    struct.pack_into("<Q", s, 8, 1)  # owner
+    struct.pack_into("<Q", s, 16, 65536)  # stripe_len
+    struct.pack_into("<Q", s, 24, typ)
+    struct.pack_into("<I", s, 32, SEKTOREN)  # io_align
+    struct.pack_into("<I", s, 36, SEKTOREN)  # io_width
+    struct.pack_into("<I", s, 40, SEKTOREN)  # sector_size
+    struct.pack_into("<H", s, 44, 1)  # num_stripes
+    struct.pack_into("<H", s, 46, 0)  # sub_stripes
+    struct.pack_into("<Q", s, CHUNK_FIX, 1)  # devid
+    struct.pack_into("<Q", s, CHUNK_FIX + 8, streifen_offset)
+    s[CHUNK_FIX + 16 : CHUNK_FIX + 32] = DEV_UUID
+    return bytes(s)
+
+
+def baum_bauen(eintraege, ebene: int) -> bytearray:
+    """Ein Baum-Block (Einzelblatt): Koepfe + nach Zahlenschluesseln sortiert.
+
+    Eintraege sind ((objectid, typ, offset), daten) — die Sortierung muss
+    numerisch sein, denn Btrfs sortiert Schluessel als Zahlen, nicht als
+    Little-Endian-Bytes (die sich byteweise voellig anders ordnen!).
+    """
+    eintraege = sorted(eintraege, key=lambda e: e[0])
+    n = len(eintraege)
+    block = bytearray(KNOTEN)
+    block[32:48] = FSID
+    struct.pack_into("<Q", block, 48, 0)  # bytenr: ruft der Aufrufer ein
+    struct.pack_into("<Q", block, 80, 1)  # generation
+    struct.pack_into("<I", block, 96, n)
+    block[100] = ebene
+    daten_an = KOPF_GROESSE + n * EINTRAG_GROESSE
+    versatz = 0
+    for i, ((objekt, typ, off), daten) in enumerate(eintraege):
+        wo = KOPF_GROESSE + i * EINTRAG_GROESSE
+        block[wo : wo + 17] = schluessel(objekt, typ, off)
+        struct.pack_into("<I", block, wo + 17, versatz)
+        struct.pack_into("<I", block, wo + 21, len(daten))
+        block[daten_an + versatz : daten_an + versatz + len(daten)] = daten
+        versatz += len(daten)
+    return block
+
+
+# ------------------------------------------------------------------- Inhalt
+DATEN_MUSTER = bytes((i * 7 + 13) % 251 for i in range(SEKTOREN))
+HALLO = b"Hallo Ross!\n"
+TIEF = b"tief\n"
+
+# FS-Baum: Inodes, Verweise, Verzeichniseintraege, Extents.
+fs_eintraege = [
+    ((256, T_INODE, 0), inode(S_IFDIR | 0o755, 4096, 4)),
+    ((256, T_DIR_ITEM, name_hash(b"..")), dir_item(256, b"..")),
+    ((256, T_DIR_ITEM, name_hash(b".")), dir_item(256, b".")),
+    ((256, T_DIR_ITEM, name_hash(b"unter")), dir_item(257, b"unter")),
+    ((256, T_DIR_ITEM, name_hash(b"hallo.txt")), dir_item(258, b"hallo.txt")),
+    ((256, T_DIR_ITEM, name_hash(b"daten.bin")), dir_item(259, b"daten.bin")),
+    ((256, T_DIR_INDEX, 1), dir_item(256, b".")),
+    ((256, T_DIR_INDEX, 2), dir_item(256, b"..")),
+    ((256, T_DIR_INDEX, 3), dir_item(257, b"unter")),
+    ((256, T_DIR_INDEX, 4), dir_item(258, b"hallo.txt")),
+    ((256, T_DIR_INDEX, 5), dir_item(259, b"daten.bin")),
+    ((257, T_INODE, 0), inode(S_IFDIR | 0o755, 4096, 2)),
+    ((257, T_INODE_REF, 256), inode_ref(1, b"unter")),
+    ((257, T_DIR_ITEM, name_hash(b"..")), dir_item(256, b"..")),
+    ((257, T_DIR_ITEM, name_hash(b".")), dir_item(257, b".")),
+    ((257, T_DIR_ITEM, name_hash(b"tief.txt")), dir_item(260, b"tief.txt")),
+    ((257, T_DIR_INDEX, 1), dir_item(257, b".")),
+    ((257, T_DIR_INDEX, 2), dir_item(256, b"..")),
+    ((257, T_DIR_INDEX, 3), dir_item(260, b"tief.txt")),
+    ((258, T_INODE, 0), inode(S_IFREG | 0o644, len(HALLO), 1)),
+    ((258, T_INODE_REF, 256), inode_ref(4, b"hallo.txt")),
+    ((258, T_EXTENT_DATA, 0), file_extent_inline(HALLO)),
+    ((259, T_INODE, 0), inode(S_IFREG | 0o644, SEKTOREN, 1)),
+    ((259, T_INODE_REF, 256), inode_ref(5, b"daten.bin")),
+    ((259, T_EXTENT_DATA, 0), file_extent_reg(W2, SEKTOREN)),
+    ((260, T_INODE, 0), inode(S_IFREG | 0o644, len(TIEF), 1)),
+    ((260, T_INODE_REF, 257), inode_ref(3, b"tief.txt")),
+    ((260, T_EXTENT_DATA, 0), file_extent_inline(TIEF)),
+]
+
+chunk_eintraege = [
+    ((3, T_CHUNK_ITEM, W1), chunk(W1, 3)),  # SYSTEM|METADATA
+    ((3, T_CHUNK_ITEM, W2), chunk(W2, 1)),  # DATA
+]
+
+root_eintraege = [
+    ((1, T_ROOT_ITEM, 1), root_item(W1 + 1 * KNOTEN)),  # Root-Baum selbst
+    ((3, T_ROOT_ITEM, 1), root_item(W1 + 0 * KNOTEN)),  # Chunk-Baum
+    ((5, T_ROOT_ITEM, 1), root_item(W1 + 2 * KNOTEN)),  # FS-Baum
+    ((7, T_ROOT_ITEM, 1), root_item(W1 + 3 * KNOTEN)),  # Csum-Baum
+]
+
+csum_eintraege = [
+    ((7, T_EXTENT_CSUM, W2), struct.pack("<I", crc32c(DATEN_MUSTER))),
+]
+
+# -------------------------------------------------------------------- Bild
+bild = bytearray(DISK_GROESSE)
+bild[W2 : W2 + SEKTOREN] = DATEN_MUSTER
+
+for stelle, eintraege, eigentuemer in (
+    (W1 + 0 * KNOTEN, chunk_eintraege, 3),
+    (W1 + 1 * KNOTEN, root_eintraege, 1),
+    (W1 + 2 * KNOTEN, fs_eintraege, 5),
+    (W1 + 3 * KNOTEN, csum_eintraege, 7),
+):
+    block = baum_bauen(eintraege, 0)
+    struct.pack_into("<Q", block, 48, stelle)  # bytenr: logische Heimat
+    struct.pack_into("<Q", block, 88, eigentuemer)
+    csum_setzen(block)
+    bild[stelle : stelle + KNOTEN] = block
+
+# Superblock — Felder nach struct btrfs_super_block (Offsete Niedeschrift).
+sb = bytearray(SB_SIZE)
+# Sys-Chunk-Array: Schluessel + Chunk des System-Abschnitts. Muss VOR der
+# Pruefsumme in den Superblock, sonst loescht die 4096-Blattkopie ihn weg.
+sys_eintrag = schluessel(3, T_CHUNK_ITEM, W1) + chunk(W1, 3)
+sb[SYS_CHUNKS_OFF : SYS_CHUNKS_OFF + len(sys_eintrag)] = sys_eintrag
+sb[32:48] = FSID  # fsid
+struct.pack_into("<Q", sb, 48, SB_OFF)  # bytenr
+struct.pack_into("<Q", sb, 56, 0)  # flags
+struct.pack_into("<Q", sb, 64, BTRFS_MAGIC)
+struct.pack_into("<Q", sb, 72, 1)  # generation
+struct.pack_into("<Q", sb, 80, W1 + 1 * KNOTEN)  # root (Root-Baum)
+struct.pack_into("<Q", sb, 88, W1 + 0 * KNOTEN)  # chunk_root
+struct.pack_into("<Q", sb, 112, DISK_GROESSE)  # total_bytes
+struct.pack_into("<Q", sb, 120, SB_SIZE + 4 * KNOTEN + SEKTOREN)  # bytes_used
+struct.pack_into("<Q", sb, 128, 6)  # root_dir_objectid
+struct.pack_into("<Q", sb, 136, 1)  # num_devices
+struct.pack_into("<I", sb, 144, SEKTOREN)  # sectorsize
+struct.pack_into("<I", sb, 148, KNOTEN)  # nodesize
+struct.pack_into("<I", sb, 152, KNOTEN)  # leafsize (unbenutzt, gleich)
+struct.pack_into("<I", sb, 156, SEKTOREN)  # stripesize
+struct.pack_into("<I", sb, 160, len(sys_eintrag))  # sys_chunk_array_size
+struct.pack_into("<Q", sb, 164, 1)  # chunk_root_generation
+# compat @172, compat_ro @180, incompat @188: alles null — kein einziges Bit.
+struct.pack_into("<H", sb, 196, 0)  # csum_type: CRC32C
+sb[198] = 0  # root_level
+sb[199] = 0  # chunk_root_level
+sb[200] = 0  # log_root_level
+# dev_item @201 (98 Bytes): devid, total, start_offset, len, uuid...
+struct.pack_into("<Q", sb, 201 + 0, 1)  # devid
+struct.pack_into("<Q", sb, 201 + 8, DISK_GROESSE)  # total_bytes
+struct.pack_into("<I", sb, 201 + 24, SEKTOREN)  # io_align
+struct.pack_into("<I", sb, 201 + 28, SEKTOREN)  # io_width
+struct.pack_into("<I", sb, 201 + 32, SEKTOREN)  # sector_size
+struct.pack_into("<Q", sb, 201 + 44, 1)  # generation
+struct.pack_into("<Q", sb, 201 + 52, SB_OFF)  # start_offset
+struct.pack_into("<I", sb, 201 + 60, DISK_GROESSE)  # len
+sb[201 + 66 : 201 + 82] = DEV_UUID
+sb[201 + 82 : 201 + 98] = FSID
+label = b"ROSS-TEST"
+sb[299 : 299 + len(label)] = label
+sb[571:587] = FSID  # metadata_uuid (kein METADATA_UUID-Flag: identisch)
+csum_setzen(sb)
+sb[0:4] = struct.pack("<I", crc32c(sb[32:]))  # Speicherspalte LE32 an [0..4)
+bild[SB_OFF : SB_OFF + SB_SIZE] = sb
+
+# ----------------------------------------------------------------- Ausgabe
+out = sys.argv[1] if len(sys.argv) > 1 else ".tools/boot/btrfs.img"
+os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+with open(out, "wb") as fh:
+    fh.write(bild)
+pruef = crc32c(bild)
+print(
+    f"btrfs-Bild gebaut: {out} — {DISK_GROESSE} Bytes, "
+    f"{4} Baeume, {2} Chunks, crc32c={pruef:08X}"
+)

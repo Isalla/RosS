@@ -1,0 +1,215 @@
+//! End-to-End gegen das goldene Btrfs-Bild aus `scripts/mkbtrfs.py`.
+//!
+//! Das Bild baut eine unabhaengige Zweit-Implementierung (Python); dieser
+//! Test laesst es durch den Rust-Leser gehen. Treffen beide an denselben
+//! Bytes zusammen, ist das Format bestaetigt — nicht selbstbehauptet.
+//! Derselbe Stein liegt fest eingeplant im Repository
+//! (`testfixtures/btrfs_gold.img`); der Kernel bettet ihn fuers
+//! Selbsttest-Banner ein.
+
+use rossblk::BlockDevice;
+use rossbtrfs::{Art, BlockError, Btrfs, BtrfsError};
+
+/// RAM-Scheibe: liest das Bild aus der Datei, zaehlt keine Taten.
+struct Ram {
+    daten: Vec<u8>,
+}
+
+impl Ram {
+    fn gold() -> Self {
+        let daten = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/testfixtures/btrfs_gold.img"
+        ))
+        .expect("Goldbild im Repository");
+        assert_eq!(daten.len() % 512, 0);
+        Ram { daten }
+    }
+
+    /// LBA einer logischen Byte-Adresse.
+    fn lba(log: usize) -> u64 {
+        (log / 512) as u64
+    }
+}
+
+impl BlockDevice for Ram {
+    fn block_size(&self) -> usize {
+        512
+    }
+    fn block_count(&self) -> u64 {
+        (self.daten.len() / 512) as u64
+    }
+    fn read_blocks(&self, first_lba: u64, out: &mut [u8]) -> Result<(), BlockError> {
+        let start = first_lba as usize * 512;
+        let ende = start.checked_add(out.len()).ok_or(BlockError::OutOfRange)?;
+        if ende > self.daten.len() {
+            return Err(BlockError::OutOfRange);
+        }
+        out.copy_from_slice(&self.daten[start..ende]);
+        Ok(())
+    }
+}
+
+fn gold() -> Btrfs<Ram> {
+    Btrfs::oeffnen(Ram::gold(), 0).expect("Goldbild mountet")
+}
+
+#[test]
+fn mount_liest_superblock_und_karten() {
+    let fs = gold();
+    let sb = fs.superblock();
+    assert_eq!(sb.label, b"ROSS-TEST");
+    assert_eq!(sb.generation, 1);
+    assert_eq!(sb.sectorsize, 4096);
+    assert_eq!(sb.nodesize, 16384);
+    assert_eq!(fs.chunk_anzahl(), 2);
+}
+
+#[test]
+fn wurzel_verzeichnis_zeigt_alle_eingaenge() {
+    let fs = gold();
+    let eintraege = fs.liste("/").expect("Wurzel listbar");
+    let namen: Vec<&[u8]> = eintraege.iter().map(|e| e.name.as_slice()).collect();
+    assert_eq!(
+        namen,
+        vec![
+            b".".as_slice(),
+            b"..".as_slice(),
+            b"unter".as_slice(),
+            b"hallo.txt".as_slice(),
+            b"daten.bin".as_slice(),
+        ],
+        "DIR_INDEX-Reihenfolge"
+    );
+    for e in &eintraege {
+        match e.name.as_slice() {
+            b"unter" => assert_eq!(e.art, Art::Verzeichnis),
+            b"hallo.txt" => {
+                assert_eq!(e.art, Art::Datei);
+                assert_eq!(e.groesse, 12);
+            }
+            b"daten.bin" => {
+                assert_eq!(e.art, Art::Datei);
+                assert_eq!(e.groesse, 4096);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn inline_datei_und_tiefes_verzeichnis() {
+    let fs = gold();
+    let mut puffer = [0u8; 64];
+    let n = fs.lies_datei("/hallo.txt", &mut puffer).expect("inline");
+    assert_eq!(&puffer[..n], b"Hallo Ross!\n");
+    let n = fs
+        .lies_datei("unter/tief.txt", &mut puffer)
+        .expect("tief inline");
+    assert_eq!(&puffer[..n], b"tief\n");
+}
+
+#[test]
+fn reg_datei_mit_pruefsumme_gegen_dem_csum_baum() {
+    let fs = gold();
+    let mut puffer = vec![0u8; 8192];
+    let n = fs.lies_datei("/daten.bin", &mut puffer).expect("REG lesen");
+    assert_eq!(n, 4096);
+    let erwartet: Vec<u8> = (0..4096).map(|i| ((i * 7 + 13) % 251) as u8).collect();
+    assert_eq!(
+        &puffer[..n],
+        &erwartet[..],
+        "Inhalt hinter gepruefter Pruefsumme"
+    );
+
+    // Boesewicht: ein Byte im Daten-Sektor (logisch 2 MiB) kippen. Die
+    // Metadaten bleiben heil — nur die Datenpruefsumme muss schlagen.
+    struct DatenKipper {
+        grund: Ram,
+    }
+    impl BlockDevice for DatenKipper {
+        fn block_size(&self) -> usize {
+            self.grund.block_size()
+        }
+        fn block_count(&self) -> u64 {
+            self.grund.block_count()
+        }
+        fn read_blocks(&self, first_lba: u64, out: &mut [u8]) -> Result<(), BlockError> {
+            self.grund.read_blocks(first_lba, out)?;
+            if first_lba == Ram::lba(2 << 20) && !out.is_empty() {
+                out[100] ^= 0xFF;
+            }
+            Ok(())
+        }
+    }
+    let fs = Btrfs::oeffnen(DatenKipper { grund: Ram::gold() }, 0).expect("Mount bleibt sauber");
+    let mut puffer = vec![0u8; 8192];
+    assert_eq!(
+        fs.lies_datei("/daten.bin", &mut puffer),
+        Err(BtrfsError::Pruefsumme)
+    );
+}
+
+#[test]
+fn kaputter_baumkopf_scheitert_an_der_pruefsumme() {
+    // Ein Bit im Root-Baum-Block (logisch 1 MiB + 16 KiB) — der Mount
+    // muss am ersten Baumlesvorgang umfallen, ehe ein Feldwort geglaubt wird.
+    struct KopfKipper {
+        grund: Ram,
+    }
+    impl BlockDevice for KopfKipper {
+        fn block_size(&self) -> usize {
+            self.grund.block_size()
+        }
+        fn block_count(&self) -> u64 {
+            self.grund.block_count()
+        }
+        fn read_blocks(&self, first_lba: u64, out: &mut [u8]) -> Result<(), BlockError> {
+            self.grund.read_blocks(first_lba, out)?;
+            // Der Baumleser holt einen ganzen Nodesize-Block je Aufruf.
+            if first_lba == Ram::lba((1 << 20) + 16384) && out.len() > 5000 {
+                out[5000] ^= 0x01;
+            }
+            Ok(())
+        }
+    }
+    let fs = Btrfs::oeffnen(KopfKipper { grund: Ram::gold() }, 0);
+    assert_eq!(fs.err(), Some(BtrfsError::Pruefsumme));
+}
+
+#[test]
+fn pfad_fehlt_und_puffer_zu_klein_sind_fehler_keine_panik() {
+    let fs = gold();
+    let mut puffer = vec![0u8; 64];
+    assert_eq!(
+        fs.lies_datei("/gibt-es-nicht", &mut puffer),
+        Err(BtrfsError::PfadNichtGefunden)
+    );
+    assert_eq!(
+        fs.lies_datei("/daten.bin", &mut [0u8; 10]),
+        Err(BtrfsError::ZuGross)
+    );
+    assert_eq!(
+        fs.liste("/hallo.txt").err(),
+        Some(BtrfsError::KeinVerzeichnis)
+    );
+    assert_eq!(
+        fs.liste("/unter/gibt-es-nicht").err(),
+        Some(BtrfsError::PfadNichtGefunden)
+    );
+}
+
+#[test]
+fn info_und_normierte_pfade() {
+    let fs = gold();
+    let i = fs.info("/daten.bin").expect("info");
+    assert_eq!(
+        (i.ino, i.art, i.groesse, i.nlink),
+        (259, Art::Datei, 4096, 1)
+    );
+    // Fuehrender Slash, Dopppelpunkt, Punkt: alles neutrale Teile.
+    let i2 = fs.info("//unter/../daten.bin").expect("info normiert");
+    assert_eq!(i2.ino, 259);
+    let wurzel = fs.info("/..").expect("ueber die Wurzel lacht man");
+    assert_eq!((wurzel.ino, wurzel.art), (256, Art::Verzeichnis));
+}
