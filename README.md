@@ -22,13 +22,17 @@ rollback) and accessible by design (keyboard, voice, screen reader, controller).
 > disk search finds the Ross test disk on real firmware BlockIO (QEMU
 > acceptance: `Ross-Layout …`) while naming foreign partitions
 > (Windows/NTFS, Linux/ext, ESP/FAT) from type GUID and superblock magic
-> alone — nothing on them is ever read. Device drivers (disk, sound, net),
-> the Btrfs root and the GUI toolkit build on top in M2.
+> alone — nothing on them is ever read. Memory saving per §7 is next in
+> tree: LZ77 + a budgeted, LRU-evicting zRAM pool + scratch slots that
+> re-open cleared on every boot
+> ([`rosszram`](rosszram), banner `…+zram+scratch`). Device drivers (disk,
+> sound, net), the Btrfs root and the GUI toolkit build on top in M2.
 > Architecture spec: [`docs/00-zielbild-en.md`](docs/00-zielbild-en.md)
 > (also available [in German](docs/00-zielbild-de.md)); mechanism details:
 > [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md),
 > [`docs/02-updates-and-audio.md`](docs/02-updates-and-audio.md),
-> [`docs/03-block-and-gpt.md`](docs/03-block-and-gpt.md).
+> [`docs/03-block-and-gpt.md`](docs/03-block-and-gpt.md),
+> [`docs/04-zram-and-scratch.md`](docs/04-zram-and-scratch.md).
 
 ## What makes Ross different
 

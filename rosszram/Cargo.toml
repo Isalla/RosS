@@ -1,0 +1,9 @@
+[package]
+name = "rosszram"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ross-Speicherschonung (M2, §7): LZ77-Kompression, zRAM-Pool mit Budget und LRU-Verdraengung, Scratch-Slots (bei jedem Boot geleert) — host-baubar ohne Fremd-Crates"
+
+[dependencies]
+rossblk = { path = "../rossblk" }

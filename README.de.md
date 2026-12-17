@@ -24,13 +24,17 @@ Controller).
 > (Banner `STORAGE OK`), und die Plattensuche findet die Ross-Testplatte auf
 > echtem Firmware-BlockIO (QEMU-Abnahme: `Ross-Layout …`) und benennt fremde
 > Partitionen (Windows/NTFS, Linux/ext, ESP/FAT) allein nach Typ-GUID und
-> Superblock-Magic — gelesen wird davon nichts. In M2 wachsen darauf
+> Superblock-Magic — gelesen wird davon nichts. Dazu kommt die
+> Speicherschonung nach §7: LZ77 + zRAM-Pool mit Budget und LRU +
+> Scratch-Slots, die sich bei jedem Boot geleert wiederöffnen
+> ([`rosszram`](rosszram), Banner `…+zram+scratch`). In M2 wachsen darauf
 > Gerätetreiber (Platte, Ton, Netz), Btrfs-Root und GUI-Toolkit.
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
 > (auch [auf Englisch](docs/00-zielbild-en.md)); Details:
 > [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md),
 > [`docs/02-updates-and-audio.md`](docs/02-updates-and-audio.md),
-> [`docs/03-block-and-gpt.md`](docs/03-block-and-gpt.md).
+> [`docs/03-block-and-gpt.md`](docs/03-block-and-gpt.md),
+> [`docs/04-zram-and-scratch.md`](docs/04-zram-and-scratch.md).
 
 ## Was Ross anders macht
 

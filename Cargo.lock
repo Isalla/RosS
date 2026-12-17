@@ -76,6 +76,7 @@ dependencies = [
  "rossblk",
  "rosslib",
  "rossmod",
+ "rosszram",
  "uefi",
 ]
 
@@ -103,6 +104,13 @@ name = "rossmod"
 version = "0.0.0"
 dependencies = [
  "rosslib",
+]
+
+[[package]]
+name = "rosszram"
+version = "0.0.0"
+dependencies = [
+ "rossblk",
 ]
 
 [[package]]

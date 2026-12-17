@@ -5,6 +5,8 @@
 
 #![cfg_attr(not(test), no_std)]
 
+extern crate alloc;
+
 /// Untergrenze an RAM, damit der Desktop-Modus startet (KiB). Headless braucht weniger.
 pub const MIN_DESKTOP_RAM_KIB: u64 = 16 * 1024;
 
@@ -199,7 +201,109 @@ pub fn storage_selftest() -> Result<&'static str, &'static str> {
         return Err("root: Schreibzugriff aufs Read-only-Bild");
     }
 
-    Ok("gpt+slot-plan+read-only-root")
+    // §7 Speicherschonung: Kompression wirkt, der Pool haelt sein Budget,
+    // und die Scratch-Slots speichern pruefbar — bei jedem Boot geleert.
+    {
+        use alloc::vec;
+        use rosszram::lz77;
+        use rosszram::pool::{Config, Zram};
+        use rosszram::scratch::{Scratch, SlotState, PAGE_BYTES};
+
+        let mut seite = [0u8; PAGE_BYTES];
+        for (i, b) in seite.iter_mut().enumerate() {
+            *b = b"ROSS"[i % 4];
+        }
+        let mut rahmen = [0u8; PAGE_BYTES];
+        let n = lz77::encode(&seite, &mut rahmen).ok_or("zram: encode")?;
+        if n >= PAGE_BYTES / 4 {
+            return Err("zram: Kompression wirkt nicht");
+        }
+        let mut zurueck = [0u8; PAGE_BYTES];
+        if lz77::decode(&rahmen[..n], &mut zurueck).map_err(|_| "zram: decode")? != PAGE_BYTES {
+            return Err("zram: Laenge");
+        }
+        if zurueck != seite {
+            return Err("zram: Runde nicht dicht");
+        }
+
+        let mut pool = Zram::new(Config {
+            budget_bytes: 8 * PAGE_BYTES,
+            max_pages: 8,
+        });
+        pool.store(3, &seite).map_err(|_| "zram: store")?;
+        zurueck = [0u8; PAGE_BYTES];
+        pool.load(3, &mut zurueck).map_err(|_| "zram: load")?;
+        if zurueck != seite {
+            return Err("zram: Pool-Runde nicht dicht");
+        }
+        if !pool.forget(3) || pool.load(3, &mut zurueck) != Err(rosszram::pool::PoolError::Empty) {
+            return Err("zram: forget wirkungslos");
+        }
+
+        /// Beschreibbares Pruef-Geraet: Scratch darf kein Read-only-Bild sein.
+        struct PruefDisk(vec::Vec<u8>);
+        impl rossblk::BlockDevice for PruefDisk {
+            fn block_size(&self) -> usize {
+                512
+            }
+            fn block_count(&self) -> u64 {
+                (self.0.len() / 512) as u64
+            }
+            fn read_blocks(&self, first_lba: u64, out: &mut [u8]) -> Result<(), BlockError> {
+                let a = first_lba as usize * 512;
+                if out.is_empty() || !out.len().is_multiple_of(512) || a + out.len() > self.0.len()
+                {
+                    return Err(BlockError::OutOfRange);
+                }
+                out.copy_from_slice(&self.0[a..a + out.len()]);
+                Ok(())
+            }
+            fn write_blocks(&mut self, first_lba: u64, data: &[u8]) -> Result<(), BlockError> {
+                let a = first_lba as usize * 512;
+                if data.is_empty()
+                    || !data.len().is_multiple_of(512)
+                    || a + data.len() > self.0.len()
+                {
+                    return Err(BlockError::OutOfRange);
+                }
+                self.0[a..a + data.len()].copy_from_slice(data);
+                Ok(())
+            }
+        }
+
+        let ger = PruefDisk(vec![0u8; 256 * 1024]);
+        let mut feld = Scratch::mount(ger, 0, 16).map_err(|_| "scratch: mount")?;
+        if feld.generation() != 1 {
+            return Err("scratch: erste Generation");
+        }
+        if feld.write_page(5, &seite).map_err(|_| "scratch: write")? != SlotState::Compressed {
+            return Err("scratch: nicht komprimiert");
+        }
+        zurueck = [0u8; PAGE_BYTES];
+        if feld
+            .read_page(5, &mut zurueck)
+            .map_err(|_| "scratch: read")?
+            != Some(SlotState::Compressed)
+            || zurueck != seite
+        {
+            return Err("scratch: Runde nicht dicht");
+        }
+        // §7: bei jedem Boot geleert — ein zweites Mount findet frei vor.
+        let ger = feld.into_device();
+        let feld2 = Scratch::mount(ger, 0, 16).map_err(|_| "scratch: remount")?;
+        if feld2.generation() != 2 {
+            return Err("scratch: Generation erbt nicht");
+        }
+        if feld2
+            .read_page(5, &mut zurueck)
+            .map_err(|_| "scratch: leer-lesbar")?
+            .is_some()
+        {
+            return Err("scratch: Boot-Leerung fehlt");
+        }
+    }
+
+    Ok("gpt+slot-plan+read-only-root+zram+scratch")
 }
 
 #[cfg(test)]
@@ -227,6 +331,9 @@ mod tests {
 
     #[test]
     fn speicher_selbsttest_gruen() {
-        assert_eq!(storage_selftest(), Ok("gpt+slot-plan+read-only-root"));
+        assert_eq!(
+            storage_selftest(),
+            Ok("gpt+slot-plan+read-only-root+zram+scratch")
+        );
     }
 }

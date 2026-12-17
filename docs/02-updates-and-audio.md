@@ -69,7 +69,8 @@ the browser guest via virtio-sound (M6), speech output (§21).
 | block layer + GPT + Ross partition plan | ✅ `rossblk` (M2-3, [docs/03](03-block-and-gpt.md)) |
 | real device stack: firmware BlockIO → `BlockDevice`, boot-time disk probe | ✅ kernel `disks` (M2-4, read-only) |
 | foreign partition detection (Windows/Linux/Apple): type GUID + Superblock-Magic, nothing read | ✅ `rossblk::probe` (M2-5) |
-| Btrfs driver, read-only root mount, zRAM, scratch partition | M2 — needs device drivers (block floor since M2-3) |
+| Btrfs driver, read-only root mount | M2 — needs device drivers (block floor since M2-3) |
+| zRAM pool + LZ77 + scratch slots (cleared every boot, §7) | ✅ `rosszram` (M2-6, [docs/04](04-zram-and-scratch.md)) |
 | network ports | M2 — needs device stack |
 | device drivers (HDA/USB sound, NVMe) | M2 |
 | GUI toolkit (egui) with a11y tree + string keys (§21) | M2 |
