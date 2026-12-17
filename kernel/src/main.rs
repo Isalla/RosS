@@ -61,6 +61,12 @@ mod efi {
                 false
             }
         };
+        // Realitaetsanschluss: die BlockIO-Geraete der Firmware durch die
+        // echte rossblk-Ebene lesen — wer seine Platten nicht kennt, bootet
+        // kein Systembild. Fund wie Nicht-Fund werden gemeldet; beides ist
+        // fuer diesen Boot-Zustand okay (die ESP ist ein nacktes FAT-Volumen,
+        // eine Ross-Platte traegt Root A/B + Scratch).
+        disks::platten_suche(st.boot_services());
         uefi::println!("Als Nächstes: Interrupts, erster Task.");
 
         // Der Bildschirm-Banner kommt zum Schluss: jeder spaetere println!
@@ -248,6 +254,130 @@ mod efi {
                 dims: (w, h),
             })
             .map_err(|_| ())
+        }
+    }
+
+    /// Firmware-BlockIO auf Ross' `BlockDevice` gemuenzt — der erste echte
+    /// Geraetestapel (M2). Ross liest hier nur: geschrieben wird spaeter ueber
+    /// eigene Treiber, nicht ueber die Firmware, darum bleibt `write_blocks`
+    /// beim ReadOnly-Default. Ein Adapter, der luegt (`Io` statt Abweisung),
+    /// wuerde die Read-only-Root zur Deklaration machen — deshalb wird der
+    /// Firmware-Fehler 1:1 durchgereicht.
+    mod disks {
+        use rossblk::{gpt, plan, BlockDevice, BlockError};
+        use uefi::proto::media::block::BlockIO;
+        use uefi::table::boot::{BootServices, SearchType};
+
+        /// Ein BlockIO-Handle der Firmware, gekapselt als read-only Ross-Platte.
+        pub struct UefiDisk<'a> {
+            io: &'a BlockIO,
+            media_id: u32,
+            bytes_per_lba: usize,
+            lbas: u64,
+        }
+
+        impl<'a> UefiDisk<'a> {
+            /// None, wenn das Geraet kein brauchbares Medium meldet
+            /// (kein Medium, Blockgroesse 0, Markierung LastBlock = u64::MAX).
+            pub fn new(io: &'a BlockIO) -> Option<Self> {
+                let media = io.media();
+                if !media.is_media_present() {
+                    return None;
+                }
+                let bytes = media.block_size() as usize;
+                if bytes == 0 || media.last_block() == u64::MAX {
+                    return None;
+                }
+                Some(UefiDisk {
+                    io,
+                    media_id: media.media_id(),
+                    bytes_per_lba: bytes,
+                    lbas: media.last_block() + 1,
+                })
+            }
+
+            pub fn groesse_mb(&self) -> u64 {
+                self.lbas.saturating_mul(self.bytes_per_lba as u64) / 1_048_576
+            }
+        }
+
+        impl BlockDevice for UefiDisk<'_> {
+            fn block_size(&self) -> usize {
+                self.bytes_per_lba
+            }
+
+            fn block_count(&self) -> u64 {
+                self.lbas
+            }
+
+            fn read_blocks(&self, first_lba: u64, out: &mut [u8]) -> Result<(), BlockError> {
+                if out.is_empty() || !out.len().is_multiple_of(self.bytes_per_lba) {
+                    return Err(BlockError::BadLength);
+                }
+                let n = (out.len() / self.bytes_per_lba) as u64;
+                let ende = first_lba.checked_add(n).ok_or(BlockError::OutOfRange)?;
+                if ende > self.lbas {
+                    return Err(BlockError::OutOfRange);
+                }
+                // Medien-ID mitgeben: wechselt das Medium, scheitert der Read
+                // an der Firmware, statt ins neue Medium zu lesen.
+                self.io
+                    .read_blocks(self.media_id, first_lba, out)
+                    .map_err(|_| BlockError::Io)
+            }
+            // Kein write_blocks: Ross schreibt spaeter selbst — Read-only-Ansicht.
+        }
+
+        /// Alle BlockIO-Geraete aufraeumen und jedem eine Ross-GPT-Pruefung
+        /// antun. Meldungen gehen auf die serielle Konsole; ein Fehler hier
+        /// kippt den Boot nie — Unwissenheit ist heute noch erlaubter Zustand,
+        /// Luege nicht.
+        pub fn platten_suche(bs: &BootServices) {
+            let handles = match bs.locate_handle_buffer(SearchType::from_proto::<BlockIO>()) {
+                Ok(h) => h,
+                Err(_) => {
+                    uefi::println!("Speicher-Suche: BlockIO-Protokoll nicht auffindbar.");
+                    return;
+                }
+            };
+            if handles.is_empty() {
+                uefi::println!("Speicher-Suche: keine BlockIO-Geraete gemeldet.");
+                return;
+            }
+            for (i, &handle) in handles.iter().enumerate() {
+                let io = match bs.open_protocol_exclusive::<BlockIO>(handle) {
+                    Ok(io) => io,
+                    Err(_) => {
+                        uefi::println!("Speicher-Suche: Disk {i}: BlockIO nicht oeffnbar.");
+                        continue;
+                    }
+                };
+                let Some(dev) = UefiDisk::new(&io) else {
+                    uefi::println!("Speicher-Suche: Disk {i}: kein brauchbares Medium.");
+                    continue;
+                };
+                match gpt::parse(&dev) {
+                    Ok(tabelle) => match plan::resolve(&tabelle) {
+                        Ok(layout) => uefi::println!(
+                            "Speicher-Suche: Disk {i}: {} MB — Ross-Layout (Root A ab LBA {}, Root B ab LBA {}, Scratch ab LBA {}).",
+                            dev.groesse_mb(),
+                            layout.root_a.first_lba,
+                            layout.root_b.first_lba,
+                            layout.scratch.first_lba
+                        ),
+                        Err(grund) => uefi::println!(
+                            "Speicher-Suche: Disk {i}: {} MB — GPT ohne Ross-Rollen ({:?}).",
+                            dev.groesse_mb(),
+                            grund
+                        ),
+                    },
+                    Err(grund) => uefi::println!(
+                        "Speicher-Suche: Disk {i}: {} MB — keine Ross-GPT ({:?}).",
+                        dev.groesse_mb(),
+                        grund
+                    ),
+                }
+            }
         }
     }
 }

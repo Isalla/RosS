@@ -43,11 +43,20 @@ there `rosslib::Bootset` decides: `system_fuer` = active slot, `update_ziel`
 
 ## Where the pieces meet
 
+- The kernel's `disks::UefiDisk` (main.rs) is the first real device stack: it
+  adapts the firmware's BlockIO protocol to `BlockDevice`, **read-only** —
+  Ross will write through its own drivers later, not through firmware, and
+  adapter errors map 1:1 to `BlockError::Io` (never a silent lie). At every
+  boot `platten_suche` enumerates BlockIO handles and reports each disk:
+  Ross layout (slot LBAs), foreign GPT, or no GPT — the QEMU probe must find
+  the Ross test disk for `boot-qemu.sh` to pass.
+- `rossblk` ships `examples/mkgpt.rs` (host): writes a raw Ross test disk
+  (GPT + root A/B + scratch). The boot script uses it; a real installer (M3)
+  will too.
 - `rossmod::update` writes new kernels into `plan::update_ziel` once the
   NVMe driver (M2) provides a writable device.
 - Btrfs root mount (M2) will open the chosen slot's partition through a
   read-only `ImageDisk`-style view: the mount cannot write by construction.
-- Rescue/installs build tables with `gpt::build` (host-side already).
 
 ## Tests
 
@@ -55,5 +64,6 @@ there `rosslib::Bootset` decides: `system_fuer` = active slot, `update_ziel`
 corruption both areas, missing MBR, field contradictions, entry-size and
 count caps, overlap/duplicate GUID/name rules, half-image ban, plan trio,
 slot mapping, plan errors. The kernel's `storage_selftest()` runs the same
-logic on `x86_64-unknown-uefi` at boot (banner line 4: `STORAGE OK/FAIL`);
-`scripts/boot-qemu.sh` fails without it.
+logic on `x86_64-unknown-uefi` at boot (banner line 4: `STORAGE OK/FAIL`) and
+`platten_suche` must report the Ross layout of the attached test disk —
+`scripts/boot-qemu.sh` fails without either.

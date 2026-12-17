@@ -21,8 +21,9 @@ Controller).
 > GPT-Parser mit Ross-Partitionierungsplan (Root A/B, Scratch) sind in
 > [`rossmod`](rossmod)/[`rossaudio`](rossaudio)/[`rossblk`](rossblk) umgesetzt
 > und host-getestet; der Speicher-Selbsttest läuft beim Boot sichtbar mit
-> (Banner `STORAGE OK`). In M2 wachsen darauf Gerätetreiber (Platte, Ton,
-> Netz), Btrfs-Root und GUI-Toolkit.
+> (Banner `STORAGE OK`), und die Plattensuche findet die Ross-Testplatte auf
+> echtem Firmware-BlockIO (QEMU-Abnahme: `Ross-Layout …`). In M2 wachsen
+> darauf Gerätetreiber (Platte, Ton, Netz), Btrfs-Root und GUI-Toolkit.
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
 > (auch [auf Englisch](docs/00-zielbild-en.md)); Details:
 > [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md),

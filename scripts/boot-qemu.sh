@@ -23,6 +23,10 @@ echo "== Kernel bauen (uefi-Target, .tools-Toolchain) =="
 "$CARGO_HOME/bin/cargo" build --release --target x86_64-unknown-uefi \
   -p ross-kernel --features efi 2>&1 | tail -1
 
+echo "== Ross-Testplatte bauen (GPT mit Root A/B + Scratch) =="
+mkdir -p "$BOOT"
+"$CARGO_HOME/bin/cargo" run --release -q -p rossblk --example mkgpt -- "$BOOT/ross-disk.img"
+
 echo "== ESP-Image bauen =="
 mkdir -p "$BOOT"
 EFI="$ROSS/target/x86_64-unknown-uefi/release/ross-kernel.efi"
@@ -40,7 +44,8 @@ echo "== QEMU-Start (Screenshot nach ${BOOTWAIT}s, dann stoppen) =="
   -serial file:"$BOOT/serial.log" \
   -drive if=pflash,format=raw,readonly=on,file="$BOOT/OVMF_CODE_4M.fd" \
   -drive if=pflash,format=raw,file="$BOOT/OVMF_VARS_rw.fd" \
-  -drive format=raw,file="$BOOT/esp.img" &
+  -drive format=raw,file="$BOOT/esp.img" \
+  -drive format=raw,if=virtio,file="$BOOT/ross-disk.img" &
 QPID=$!
 sleep "$BOOTWAIT"
 # Screenshot ist Beiwerk — ein Fehler hier darf den Boot-Nachweis nicht kippen.
@@ -57,8 +62,9 @@ echo "== Serielle Ausgabe =="
 cat "$BOOT/serial.log" 2>/dev/null || echo "(leer!)"
 if grep -q "Long Mode erreicht" "$BOOT/serial.log" 2>/dev/null \
   && grep -q "Modul-Mechanismus: Selbsttest OK" "$BOOT/serial.log" 2>/dev/null \
-  && grep -q "Speicher/GPT: Selbsttest OK" "$BOOT/serial.log" 2>/dev/null; then
-  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Mechanismus- und Speicher-Selbsttest gruen (Bildschirm: $BOOT/screen.png) <<<"
+  && grep -q "Speicher/GPT: Selbsttest OK" "$BOOT/serial.log" 2>/dev/null \
+  && grep -q "Ross-Layout" "$BOOT/serial.log" 2>/dev/null; then
+  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte erkannt (Bildschirm: $BOOT/screen.png) <<<"
 else
   echo ">>> Banner oder Selbsttest nicht gefunden — Kernel nicht korrekt gestartet <<<"
   exit 1

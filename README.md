@@ -18,8 +18,10 @@ rollback) and accessible by design (keyboard, voice, screen reader, controller).
 > with anti-rollback, the audio mixer core, and the block layer with a strict
 > GPT parser plus Ross partition plan (root A/B, scratch) are implemented and
 > host-tested in [`rossmod`](rossmod)/[`rossaudio`](rossaudio)/[`rossblk`](rossblk);
-> the storage self-test runs visibly at boot (banner `STORAGE OK`). Device
-> drivers (disk, sound, net), the Btrfs root and the GUI toolkit build on top in M2.
+> the storage self-test runs visibly at boot (banner `STORAGE OK`) and the
+> disk search finds the Ross test disk on real firmware BlockIO (QEMU
+> acceptance: `Ross-Layout …`). Device drivers (disk, sound, net), the Btrfs
+> root and the GUI toolkit build on top in M2.
 > Architecture spec: [`docs/00-zielbild-en.md`](docs/00-zielbild-en.md)
 > (also available [in German](docs/00-zielbild-de.md)); mechanism details:
 > [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md),
