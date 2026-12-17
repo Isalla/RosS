@@ -68,7 +68,8 @@ def ppm_to_png(ppm_path, png_path):
 
 
 def main():
-    sock_path, ppm_path, png_path = sys.argv[1:4]
+    sock_path = sys.argv[1]
+    quit_only = len(sys.argv) > 2 and sys.argv[2] == "--quit"
     s = socket.socket(socket.AF_UNIX)
     s.settimeout(20)
     s.connect(sock_path)
@@ -76,6 +77,14 @@ def main():
     w = s.makefile("w")
     json.loads(r.readline())  # Beguessigungszeile
     qmp_call(w, r, "qmp_capabilities")
+    if quit_only:
+        try:
+            qmp_call(w, r, "quit")
+        except SystemExit:
+            pass  # quit fuehrt zum Socket-Ende — gewuenscht
+        s.close()
+        return
+    ppm_path, png_path = sys.argv[2], sys.argv[3]
     qmp_call(w, r, "screendump", {"filename": ppm_path})
     s.close()
     ppm_to_png(ppm_path, png_path)

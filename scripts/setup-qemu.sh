@@ -15,7 +15,7 @@ trap 'rm -rf "$TMP"' EXIT
 
 # qemu-System + OVMF-Firmware + direkte/transitive Libs, die auf schlanke
 # Systemen fehlen konnen (zweite Zeile = Transitiv-Ebene von libpmem/librdmacm).
-PKGS="qemu-system-x86 qemu-system-common qemu-system-data qemu-utils ovmf
+PKGS="qemu-system-x86 qemu-system-common qemu-system-data qemu-utils ovmf seabios
 libpixman-1-0 libslirp0 libfdt1
 libcapstone5 libjpeg62-turbo libpmem1 librdmacm1t64 libibverbs1 libvdeplug2t64
 libaio1t64 libndctl6 libdaxctl1 libnl-3-200 libnl-route-3-200"
@@ -28,6 +28,8 @@ apt-get download $PKGS
 echo "== Ins Projektpraefix entpacken =="
 mkdir -p "$PREFIX"
 for d in ./*.deb; do dpkg -x "$d" "$PREFIX"; done
+# QEMU sucht ROMs (VGA-BIOS etc.) im Datadir — seabios liegt separat drin.
+cp -n "$PREFIX"/usr/share/seabios/*.bin "$PREFIX/usr/share/qemu/" 2>/dev/null || true
 
 echo "== Funktionspruefung =="
 export LD_LIBRARY_PATH="$PREFIX/usr/lib/x86_64-linux-gnu"

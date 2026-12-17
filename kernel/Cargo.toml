@@ -26,4 +26,4 @@ efi = ["dep:uefi"]
 # panic_handler: das Crate uebernimmt Panics (Meldung + Shutdown) — Ross
 # schreibt keinen eigenen, bis der Scheduler (M1) eine bessere Politik hat.
 [target.'cfg(target_os = "uefi")'.dependencies]
-uefi = { version = "0.30", optional = true, features = ["panic_handler"] }
+uefi = { version = "0.30", optional = true, features = ["panic_handler", "global_allocator"] }

@@ -18,8 +18,10 @@ extern crate alloc;
 
 #[cfg(target_os = "uefi")]
 mod efi {
+    use alloc::vec;
     use uefi::entry;
     use uefi::prelude::*;
+    use uefi::proto::console::gop::{BltOp, BltPixel, BltRegion, GraphicsOutput};
 
     /// Vom UEFI-Firmware-Loader aufgerufen — bereits im Long Mode (64-Bit).
     #[entry]
