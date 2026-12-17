@@ -56,8 +56,9 @@ wait "$QPID" 2>/dev/null || true
 echo "== Serielle Ausgabe =="
 cat "$BOOT/serial.log" 2>/dev/null || echo "(leer!)"
 if grep -q "Long Mode erreicht" "$BOOT/serial.log" 2>/dev/null \
-  && grep -q "Selbsttest OK" "$BOOT/serial.log" 2>/dev/null; then
-  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Mechanismus-Selbsttest gruen (Bildschirm: $BOOT/screen.png) <<<"
+  && grep -q "Modul-Mechanismus: Selbsttest OK" "$BOOT/serial.log" 2>/dev/null \
+  && grep -q "Speicher/GPT: Selbsttest OK" "$BOOT/serial.log" 2>/dev/null; then
+  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Mechanismus- und Speicher-Selbsttest gruen (Bildschirm: $BOOT/screen.png) <<<"
 else
   echo ">>> Banner oder Selbsttest nicht gefunden — Kernel nicht korrekt gestartet <<<"
   exit 1

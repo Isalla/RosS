@@ -73,6 +73,7 @@ name = "ross-kernel"
 version = "0.0.0"
 dependencies = [
  "rossaudio",
+ "rossblk",
  "rosslib",
  "rossmod",
  "uefi",
@@ -84,6 +85,13 @@ version = "0.0.0"
 dependencies = [
  "rosslib",
  "rossmod",
+]
+
+[[package]]
+name = "rossblk"
+version = "0.0.0"
+dependencies = [
+ "rosslib",
 ]
 
 [[package]]

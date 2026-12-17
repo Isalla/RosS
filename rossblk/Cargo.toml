@@ -1,0 +1,13 @@
+[package]
+name = "rossblk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ross-Blockebene (M2): BlockDevice-Trait, strenger GPT-Parser/Schreiber, Ross-Partitionierungsplan (Root A/B + Scratch, §8/§13) — host-baubar ohne Fremd-Crates"
+
+[lib]
+name = "rossblk"
+path = "src/lib.rs"
+
+[dependencies]
+rosslib = { path = "../rosslib" }

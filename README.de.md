@@ -17,13 +17,17 @@ Controller).
 > ⚠️ **Status: frühe Entwicklung (Meilenstein M2)** — das `ross-kernel.efi`
 > (PE32+ EFI-App) **bootet in QEMU/UEFI**; Modul-Mechanismus (`.rpp`,
 > Signatur-Kette, Lifecycle, Broker/IPC, Identitäten), die A/B-Update-Maschine
-> mit Anti-Rollback und der Audio-Mischerkern sind in
-> [`rossmod`](rossmod)/[`rossaudio`](rossaudio) umgesetzt und host-getestet;
-> in M2 wachsen Gerätetreiber (Platte, Ton, Netz) und GUI-Toolkit darauf.
+> mit Anti-Rollback, der Audio-Mischerkern sowie Blockebene + strenger
+> GPT-Parser mit Ross-Partitionierungsplan (Root A/B, Scratch) sind in
+> [`rossmod`](rossmod)/[`rossaudio`](rossaudio)/[`rossblk`](rossblk) umgesetzt
+> und host-getestet; der Speicher-Selbsttest läuft beim Boot sichtbar mit
+> (Banner `STORAGE OK`). In M2 wachsen darauf Gerätetreiber (Platte, Ton,
+> Netz), Btrfs-Root und GUI-Toolkit.
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
 > (auch [auf Englisch](docs/00-zielbild-en.md)); Details:
 > [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md),
-> [`docs/02-updates-and-audio.md`](docs/02-updates-and-audio.md).
+> [`docs/02-updates-and-audio.md`](docs/02-updates-and-audio.md),
+> [`docs/03-block-and-gpt.md`](docs/03-block-and-gpt.md).
 
 ## Was Ross anders macht
 
@@ -68,6 +72,9 @@ Details und alle Architektur-Entscheidungen: [`docs/00-zielbild-de.md`](docs/00-
 
 ```
 rosslib/   Schutzklassen, Install-Scope, A/B-Slot-Logik (no_std, getestet)
+rossmod/   Modul-Mechanismus: Manifest, .rpp, Lifecycle, Broker/IPC, Updates
+rossaudio/ Audio-Kern: Mischer mit Latenzpfad, §22-Andockregeln
+rossblk/   Blockebene: BlockDevice, strenger GPT, Ross-Partitionierungsplan
 kernel/    Kernel-Skelett (host-testbare Logik; UEFI-Einstieg folgt)
 boot/      Bootloader-Logik: OS-Erkennung per Signatur, Slot-Wahl
 docs/      Zielbild/Spec, Toolchain-Notizen, Referenzen

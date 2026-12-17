@@ -14,14 +14,17 @@ rollback) and accessible by design (keyboard, voice, screen reader, controller).
 
 > ⚠️ **Status: early development (milestone M2)** — the `ross-kernel.efi`
 > (PE32+ EFI app) **boots in QEMU/UEFI**; the module mechanism (`.rpp`,
-> signature chain, lifecycle, broker/IPC, identities) and the A/B update
-> machine with anti-rollback plus the audio mixer core are implemented and
-> host-tested in [`rossmod`](rossmod)/[`rossaudio`](rossaudio); device drivers
-> (disk, sound, net) and the GUI toolkit build on top in M2.
+> signature chain, lifecycle, broker/IPC, identities), the A/B update machine
+> with anti-rollback, the audio mixer core, and the block layer with a strict
+> GPT parser plus Ross partition plan (root A/B, scratch) are implemented and
+> host-tested in [`rossmod`](rossmod)/[`rossaudio`](rossaudio)/[`rossblk`](rossblk);
+> the storage self-test runs visibly at boot (banner `STORAGE OK`). Device
+> drivers (disk, sound, net), the Btrfs root and the GUI toolkit build on top in M2.
 > Architecture spec: [`docs/00-zielbild-en.md`](docs/00-zielbild-en.md)
 > (also available [in German](docs/00-zielbild-de.md)); mechanism details:
 > [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md),
-> [`docs/02-updates-and-audio.md`](docs/02-updates-and-audio.md).
+> [`docs/02-updates-and-audio.md`](docs/02-updates-and-audio.md),
+> [`docs/03-block-and-gpt.md`](docs/03-block-and-gpt.md).
 
 ## What makes Ross different
 
@@ -64,6 +67,9 @@ Details and all architectural decisions: [`docs/00-zielbild-en.md`](docs/00-ziel
 
 ```
 rosslib/   protected classes, install scopes, A/B slot logic (no_std, tested)
+rossmod/   module mechanism: manifest, .rpp, lifecycle, broker/IPC, updates
+rossaudio/ audio core: mixer with latency path, §22 docking rules
+rossblk/   block layer: BlockDevice, strict GPT, Ross partition plan
 kernel/    kernel skeleton (host-testable logic; UEFI entry to follow)
 boot/      bootloader logic: OS detection by signature, slot selection
 docs/      goal/spec document, toolchain notes, references

@@ -48,12 +48,25 @@ mod efi {
                 false
             }
         };
+
+        // Feuerprobe der Blockebene (GPT + Slot-Plan + Read-only-Root) —
+        // dieselbe Routine wie im Host-Test.
+        let speicher_ok = match ross_kernel::storage_selftest() {
+            Ok(teile) => {
+                uefi::println!("Speicher/GPT: Selbsttest OK ({teile}).");
+                true
+            }
+            Err(fehler) => {
+                uefi::println!("Speicher/GPT: SELBSTTEST FEHLER: {fehler}");
+                false
+            }
+        };
         uefi::println!("Als Nächstes: Interrupts, erster Task.");
 
         // Der Bildschirm-Banner kommt zum Schluss: jeder spaetere println!
         // wuerde zurueck ins Firmware-Textkonsolen-Rendering zeichnen und die
         // gemalten Pixel wieder ueberschreiben.
-        if splash::banner(&st, mechanismus_ok).is_err() {
+        if splash::banner(&st, mechanismus_ok, speicher_ok).is_err() {
             uefi::println!("GOP: kein zeichenbarer Bildschirm — serieller Leitstand bleibt.");
         }
 
@@ -154,7 +167,11 @@ mod efi {
             }
         }
 
-        pub fn banner(st: &SystemTable<Boot>, mechanismus_ok: bool) -> Result<(), ()> {
+        pub fn banner(
+            st: &SystemTable<Boot>,
+            mechanismus_ok: bool,
+            speicher_ok: bool,
+        ) -> Result<(), ()> {
             let bs = st.boot_services();
             let handle = bs
                 .get_handle_for_protocol::<GraphicsOutput>()
@@ -172,13 +189,21 @@ mod efi {
             } else {
                 b"MECHANISM FAIL"
             };
+            let l4: &[u8] = if speicher_ok {
+                b"STORAGE OK"
+            } else {
+                b"STORAGE FAIL"
+            };
             let tw1 = l1.len() * ADVANCE - 2 * SCALE;
             let tw2 = l2.len() * ADVANCE - 2 * SCALE;
             let tw3 = l3.len() * ADVANCE - 2 * SCALE;
+            let tw4 = l4.len() * ADVANCE - 2 * SCALE;
             // Zu kleiner Schirm: Malen sauber verweigern statt an usize-
             // Unterlauf (Release: Wraparound) zu glauben. Ab M1 meldet das
             // der Fehlerpfad des Kernels, hier gilt: kein Zeichen, kein Panic.
-            if w < tw1 + 4 * SCALE || h < 40 * SCALE {
+            // Zeile 4 sitzt bei y3 + 9*SCALE, ihr Fuss bei h/2 + 29*SCALE;
+            // die Breite decken l1/l3 ab (beide länger als l4).
+            if w < tw1 + 4 * SCALE || h < 58 * SCALE {
                 return Err(());
             }
 
@@ -192,6 +217,7 @@ mod efi {
             let ybar = h / 2 - SCALE;
             let y2 = h / 2 + 3 * SCALE;
             let y3 = h / 2 + 12 * SCALE; // Zeilenhoehe ist 8*SCALE — klare Lücke
+            let y4 = h / 2 + 21 * SCALE;
 
             text(&mut buf, w, l1, (w - tw1) / 2, y1, white);
             rect(&mut buf, w, (w - tw1) / 2, ybar, tw1, SCALE, fox);
@@ -205,6 +231,14 @@ mod efi {
                 (w - tw3) / 2,
                 y3,
                 if mechanismus_ok { white } else { rot },
+            );
+            text(
+                &mut buf,
+                w,
+                l4,
+                (w - tw4) / 2,
+                y4,
+                if speicher_ok { white } else { rot },
             );
 
             gop.blt(BltOp::BufferToVideo {

@@ -125,6 +125,83 @@ pub fn mechanism_selftest() -> Result<&'static str, &'static str> {
     Ok("manifest+lifecycle+broker+update+identitaeten+audio")
 }
 
+/// Feuerprobe der Blockebene auf dem echten Target: eine kleine GPT wird im
+/// Speicher gebaut, streng zurueckgelesen, den Ross-Rollen zugeordnet (§8:
+/// aktiver Slot = System, inaktiver = Update-Ziel) und die Read-only-Root
+/// auf Schreibabweisung geprueft. Kein einziger Treiber noetig — reine
+/// `no_std`-Logik, dieselbe Routine im Host-Test.
+pub fn storage_selftest() -> Result<&'static str, &'static str> {
+    use rossblk::gpt::{self, PartSpec};
+    use rossblk::{plan, BlockDevice, BlockError, Guid, ImageDisk};
+
+    // 22 LBAs: Eintragsbereich LBA 2, nutzbar 6..=19, Sicherung 20, Sicherungsheader 21.
+    let mut disk = [0u8; 22 * 512];
+    let teile = [
+        PartSpec {
+            type_guid: plan::T_ROOT_A,
+            guid: Guid(*b"ROSS-part-A\0\0\0\0\0"),
+            first_lba: 6,
+            last_lba: 9,
+            attrs: 0,
+            name: "ross-root-a",
+        },
+        PartSpec {
+            type_guid: plan::T_ROOT_B,
+            guid: Guid(*b"ROSS-part-B\0\0\0\0\0"),
+            first_lba: 10,
+            last_lba: 13,
+            attrs: 0,
+            name: "ross-root-b",
+        },
+        PartSpec {
+            type_guid: plan::T_SCRATCH,
+            guid: Guid(*b"ROSS-scr\0\0\0\0\0\0\0\0"),
+            first_lba: 14,
+            last_lba: 19,
+            attrs: 0,
+            name: "ross-scratch",
+        },
+    ];
+    gpt::build(&mut disk, &teile, Guid(*b"ROSS-test\0\0\0\0\0\0\0")).map_err(|_| "gpt: build")?;
+    let layout = {
+        let dev = ImageDisk::new(&disk).ok_or("bild: groesse")?;
+        let tabelle = gpt::parse(&dev).map_err(|_| "gpt: parse")?;
+        plan::resolve(&tabelle).map_err(|_| "plan: resolve")?
+    };
+    if !(layout.root_a.first_lba == 6 && layout.root_b.first_lba == 10) {
+        return Err("plan: Root-Ranges");
+    }
+
+    // §8 auf echter Logik: aktiver Slot bestimmt das System, Ziel des
+    // Hintergrund-Updates ist immer der inaktive.
+    let bootset = rosslib::Bootset {
+        active: rosslib::Slot::B,
+        good: rosslib::Slot::A,
+    };
+    if layout.system_fuer(&bootset).first_lba != 10 {
+        return Err("plan: Slot-Zuordnung");
+    }
+    if layout.update_ziel(&bootset).first_lba != 6 {
+        return Err("plan: Update-Ziel");
+    }
+
+    // Ein korrumpiertes Eintragsbyte muss an der CRC scheitern — der Parser
+    // darf niemals Inhalt vertrauen, ehe die Pruefung spricht.
+    disk[2 * 512 + 16] ^= 0xFF;
+    if gpt::parse(&ImageDisk::new(&disk).ok_or("bild")?).is_ok() {
+        return Err("gpt: korrumpierte Eintraege akzeptiert");
+    }
+
+    // Read-only-Root (§8): das gemietete Bild weist Schreibzugriff zurueck.
+    let mut dev = ImageDisk::new(&disk).ok_or("bild")?;
+    let puffer = [0u8; 512];
+    if dev.write_blocks(6, &puffer) != Err(BlockError::ReadOnly) {
+        return Err("root: Schreibzugriff aufs Read-only-Bild");
+    }
+
+    Ok("gpt+slot-plan+read-only-root")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,5 +223,10 @@ mod tests {
             mechanism_selftest(),
             Ok("manifest+lifecycle+broker+update+identitaeten+audio")
         );
+    }
+
+    #[test]
+    fn speicher_selbsttest_gruen() {
+        assert_eq!(storage_selftest(), Ok("gpt+slot-plan+read-only-root"));
     }
 }
