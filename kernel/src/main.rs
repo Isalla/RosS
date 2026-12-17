@@ -75,7 +75,7 @@ mod efi {
     /// (`BltPixel`), damit Pixelformat und Stride die Firmware konvertiert —
     /// ohne unsafe, ohne Format-Weichen.
     mod splash {
-        use super::{vec, BltOp, BltPixel, BltRegion, FONT, GraphicsOutput};
+        use super::{vec, BltOp, BltPixel, BltRegion, GraphicsOutput, FONT};
         use uefi::prelude::*;
 
         const SCALE: usize = 3;
@@ -120,7 +120,15 @@ mod efi {
             }
         }
 
-        fn rect(buf: &mut [BltPixel], w: usize, x0: usize, y0: usize, wid: usize, hei: usize, c: BltPixel) {
+        fn rect(
+            buf: &mut [BltPixel],
+            w: usize,
+            x0: usize,
+            y0: usize,
+            wid: usize,
+            hei: usize,
+            c: BltPixel,
+        ) {
             for y in y0..y0 + hei {
                 for x in x0..x0 + wid {
                     px(buf, w, x, y, c);

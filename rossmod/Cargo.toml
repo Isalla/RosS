@@ -1,0 +1,13 @@
+[package]
+name = "rossmod"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ross-Modul-Mechanismus (M1): Manifest, .rpp-Container, Signatur-Kette (Backend austauschbar), Policy-Broker, Lifecycle — host-baubar ohne Fremd-Crates"
+
+[lib]
+name = "rossmod"
+path = "src/lib.rs"
+
+[dependencies]
+rosslib = { path = "../rosslib" }

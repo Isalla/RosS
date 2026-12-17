@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Ross M0: baut ein FAT16-Superfloppy-ESP-Image (32 MiB) mit einer Datei.
 
-Reine Stdlib - devki hat keine dosfstools/mtools, und Ross bringt spaeter
-selbst einen FAT-Treiber mit (fs-Modul). Nutzung:
+Reine Stdlib - dosfstools/mtools sind nicht überall vorhanden, und Ross bringt
+spaeter selbst einen FAT-Treiber mit (fs-Modul). Nutzung:
     mkfat.py <image.img> <quelldatei>            # -> /BOOTX64.EFI
     mkfat.py <image.img> <quelldatei> EFI/BOOT/BOOTX64.EFI
 """

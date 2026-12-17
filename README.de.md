@@ -14,12 +14,14 @@ sicher per Design (Secure Boot, ed25519-Signaturen, A/B-Updates mit
 Rückrollen) und barrierefrei per Design (Tastatur, Sprache, Screenreader,
 Controller).
 
-> ⚠️ **Status: frühe Entwicklung (Meilenstein M0)** — Bootloader-/Kernel-Logik
-> baut und testet auf dem Host; das erste `ross-kernel.efi` (PE32+ EFI-App)
-> **bootet in QEMU/UEFI** und meldet sich im Long Mode über den
-> EFI-Fallback-Pfad.
+> ⚠️ **Status: frühe Entwicklung (Meilenstein M1)** — das erste
+> `ross-kernel.efi` (PE32+ EFI-App) **bootet in QEMU/UEFI** und meldet sich im
+> Long Mode; der Modul-Mechanismus (`.rpp`-Format, Signatur-Kette, Lifecycle,
+> Broker/IPC, Identitäten) ist in [`rossmod`](rossmod) umgesetzt und auf dem
+> Host getestet.
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
-> (auch [auf Englisch](docs/00-zielbild-en.md)).
+> (auch [auf Englisch](docs/00-zielbild-en.md)); Modul-Details:
+> [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md).
 
 ## Was Ross anders macht
 
@@ -51,8 +53,8 @@ Controller).
 
 | Meilenstein | Ergebnis |
 |---|---|
-| **M0** | Bootloader (UEFI+CSM, A/B-Slots, OS-Erkennung) + Minimal-UEFI-Kernel, bootbar in QEMU |
-| **M1** | Modul-Mechanismus (`.rpp`, Signaturen, Lifecycle, IPC, Rollback) + Identitäten |
+| **M0** ✅ | Bootloader (UEFI+CSM, A/B-Slots, OS-Erkennung) + Minimal-UEFI-Kernel, bootbar in QEMU |
+| **M1** 🔨 | Modul-Mechanismus (`.rpp`, Signaturen, Lifecycle, IPC, Rollback) + Identitäten |
 | **M2** | Btrfs + Read-only-Root + zRAM + Audio/Netzwerk + signierte A/B-Updates |
 | **M3** | Desktop-Shell, Explorer, Einstellungen, Installer, Rescue-System |
 | **M4** | KI-Modul (`ai.inference`) + Sprachsteuerung / Screenreader |

@@ -72,8 +72,14 @@ mod tests {
 
     #[test]
     fn system_und_core_sind_geschuetzt() {
-        assert_eq!(deinstallierbar(Class::System, false), Deinstall::RefusedProtected);
-        assert_eq!(deinstallierbar(Class::Core, false), Deinstall::RefusedProtected);
+        assert_eq!(
+            deinstallierbar(Class::System, false),
+            Deinstall::RefusedProtected
+        );
+        assert_eq!(
+            deinstallierbar(Class::Core, false),
+            Deinstall::RefusedProtected
+        );
     }
 
     #[test]
@@ -83,16 +89,25 @@ mod tests {
 
     #[test]
     fn standard_mit_abhaengigkeit_nur_warnung() {
-        assert_eq!(deinstallierbar(Class::Standard, true), Deinstall::AllowedWithWarning);
+        assert_eq!(
+            deinstallierbar(Class::Standard, true),
+            Deinstall::AllowedWithWarning
+        );
         assert_eq!(deinstallierbar(Class::Standard, false), Deinstall::Allowed);
     }
 
     #[test]
     fn ab_slot_fallback_und_inactive() {
-        let b = Bootset { active: Slot::A, good: Slot::B };
+        let b = Bootset {
+            active: Slot::A,
+            good: Slot::B,
+        };
         assert_eq!(b.fallback(), Slot::B);
         assert_eq!(b.inactive(), Slot::B);
-        let a = Bootset { active: Slot::B, good: Slot::B };
+        let a = Bootset {
+            active: Slot::B,
+            good: Slot::B,
+        };
         assert_eq!(a.inactive(), Slot::A);
     }
 }

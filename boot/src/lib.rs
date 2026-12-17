@@ -65,7 +65,10 @@ mod tests {
 
     #[test]
     fn windows_uefi_und_legacy() {
-        assert_eq!(erkenne(b"/EFI/Microsoft/Boot/bootmgfw.efi"), Found::WindowsUefi);
+        assert_eq!(
+            erkenne(b"/EFI/Microsoft/Boot/bootmgfw.efi"),
+            Found::WindowsUefi
+        );
         assert_eq!(erkenne(b"\\BOOTMGR"), Found::WindowsLegacy);
     }
 
@@ -73,6 +76,9 @@ mod tests {
     fn linux_und_macos() {
         assert_eq!(erkenne(b"/boot/vmlinuz-6.6"), Found::Linux);
         assert_eq!(erkenne(b"/System/Library/CoreServices"), Found::Unknown); // bewusst defensiv
-        assert_eq!(erkenne(b"/EFI/APPLE/EXTENSIONS/Firmware/AppleBoot.efi"), Found::MacOs);
+        assert_eq!(
+            erkenne(b"/EFI/APPLE/EXTENSIONS/Firmware/AppleBoot.efi"),
+            Found::MacOs
+        );
     }
 }

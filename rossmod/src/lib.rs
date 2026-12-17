@@ -1,0 +1,25 @@
+//! Ross-Modul-Mechanismus (M1) — Manifest, .rpp-Container, Signatur-Kette,
+//! Policy-Broker, Lifecycle, Identitäten.
+//!
+//! Alles host-baubar und testbar ohne Fremd-Crates; der Krypto-Backend ist
+//! über Traits austauschbar (Produktion: ed25519 + BLAKE3, sobald die Crates
+//! freigegeben sind — Tests nutzen ein Toy-Backend, das NUR in Tests existiert).
+//! Siehe docs/00-zielbild-de.md §5 (Scope/Teilen), §6 (Konten), §15 (Signatur-
+//! kette/Lifecycle), §17 (Erststart-Consent), §22 (Andocken ≠ Hochprivilegierung).
+
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
+
+pub mod container;
+pub mod identity;
+pub mod ipc;
+pub mod lifecycle;
+pub mod manifest;
+pub mod policy;
+
+pub use container::{Digester, Entry, Package, SignatureVerifier, Signer};
+pub use identity::{Role, User};
+pub use lifecycle::{Module, State};
+pub use manifest::{Manifest, Version};
+pub use policy::{AllowList, Grant};

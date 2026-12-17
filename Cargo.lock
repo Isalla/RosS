@@ -80,6 +80,13 @@ name = "rosslib"
 version = "0.0.0"
 
 [[package]]
+name = "rossmod"
+version = "0.0.0"
+dependencies = [
+ "rosslib",
+]
+
+[[package]]
 name = "syn"
 version = "1.0.109"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -12,11 +12,13 @@ AI assistant) is a **signed, installable module** (`.rpp`). Built for **x86_64 +
 UEFI**, secure by design (Secure Boot, ed25519 signatures, A/B updates with
 rollback) and accessible by design (keyboard, voice, screen reader, controller).
 
-> ⚠️ **Status: early development (milestone M0)** — bootloader/kernel logic
-> builds and tests on the host; the first `ross-kernel.efi` (PE32+ EFI app)
-> **boots in QEMU/UEFI** and reports from long mode via the EFI fallback path.
+> ⚠️ **Status: early development (milestone M1)** — the first `ross-kernel.efi`
+> (PE32+ EFI app) **boots in QEMU/UEFI** and reports from long mode; the module
+> mechanism (`.rpp` format, signature chain, lifecycle, broker/IPC, identities)
+> is implemented and host-tested in [`rossmod`](rossmod).
 > Architecture spec: [`docs/00-zielbild-en.md`](docs/00-zielbild-en.md)
-> (also available [in German](docs/00-zielbild-de.md)).
+> (also available [in German](docs/00-zielbild-de.md)); module details:
+> [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md).
 
 ## What makes Ross different
 
@@ -46,8 +48,8 @@ rollback) and accessible by design (keyboard, voice, screen reader, controller).
 
 | Milestone | Deliverable |
 |---|---|
-| **M0** | Bootloader (UEFI+CSM, A/B slots, OS detection) + minimal UEFI kernel, bootable in QEMU |
-| **M1** | Module mechanism (`.rpp`, signatures, lifecycle, IPC, rollback) + identities |
+| **M0** ✅ | Bootloader (UEFI+CSM, A/B slots, OS detection) + minimal UEFI kernel, bootable in QEMU |
+| **M1** 🔨 | Module mechanism (`.rpp`, signatures, lifecycle, IPC, rollback) + identities |
 | **M2** | Btrfs + read-only root + zRAM + audio/network + signed A/B updates |
 | **M3** | Desktop shell, Explorer, settings, installer, rescue system |
 | **M4** | AI module (`ai.inference`) + voice control / screen reader |
