@@ -104,10 +104,10 @@ impl Mock {
     }
 
     fn cap_hi(&self) -> u32 {
-        // MPSMIN = 0, MPSMAX = 7 (Bits 27:24); CSS-Bit 8 = NVM-Befehlssatz.
-        let mut hi = (1u32 << 8) | (7u32 << 24) | self.dstrd();
+        // MPSMIN = 0, MPSMAX = 7 (Bits 23:20); CSS-Feld Bits 12:5, NVM = Bit 5.
+        let mut hi = (1u32 << 5) | (7u32 << 20) | self.dstrd();
         if self.variante == Variante::KeinNvmCss {
-            hi &= !(1 << 8);
+            hi &= !(1 << 5);
         }
         hi
     }
@@ -209,8 +209,10 @@ impl Mock {
             let b = Befehl {
                 opc: roh[0],
                 nsid: u32::from_le_bytes([roh[4], roh[5], roh[6], roh[7]]),
-                prp1: u64::from_le_bytes(acht(&roh, 16)),
-                prp2: u64::from_le_bytes(acht(&roh, 24)),
+                // DW6/7 = PRP1, DW8/9 = PRP2 (NVMe 1.4 Fig. 105; Bytes 16..24
+                // sind der Metadata-Zeiger — vom Treiber immer null).
+                prp1: u64::from_le_bytes(acht(&roh, 24)),
+                prp2: u64::from_le_bytes(acht(&roh, 32)),
                 cdw10: u32::from_le_bytes(vier(&roh, 40)),
                 cdw11: u32::from_le_bytes(vier(&roh, 44)),
                 cdw12: u32::from_le_bytes(vier(&roh, 48)),
@@ -237,7 +239,9 @@ impl Mock {
         cqe[8..10].copy_from_slice(&sq_head.to_le_bytes());
         cqe[10..12].copy_from_slice(&qid.to_le_bytes());
         cqe[12..14].copy_from_slice(&cid.to_le_bytes());
-        let st = status | if ph { 0x8000 } else { 0 };
+        // Status ohne Phase liegt eine Stufe ueber dem Phasen-Anhaenger
+        // (DW3 Bit 16/31:17, wie echte Controller es schreiben).
+        let st = (status << 1) | if ph { 1 } else { 0 };
         cqe[14..16].copy_from_slice(&st.to_le_bytes());
         self.schreibe_fenster(cq_adr + (p as u64) * 16, &cqe);
         let p_weiter = (p + 1) % groesse;
@@ -280,9 +284,10 @@ impl Mock {
                 }
             }
             0x05 => {
-                // Create IO CQ.
-                let qid = (b.cdw10 >> 16) as u16;
-                let groesse = ((b.cdw10 & 0xFFFF) as usize) + 1;
+                // Create IO CQ — Spec: QID = CDW10 Bits 15:0, QSIZE Bits
+                // 27:16 (0-basiert).
+                let qid = (b.cdw10 & 0xFFFF) as u16;
+                let groesse = ((b.cdw10 >> 16) as usize) + 1;
                 if self.fenster_off(b.prp1).is_none() {
                     return (0, dnr(0x14));
                 }
@@ -297,9 +302,10 @@ impl Mock {
                 (0, 0)
             }
             0x01 => {
-                // Create IO SQ — CQ muss schon stehen (CQID in CDW11 31:16).
-                let qid = (b.cdw10 >> 16) as u16;
-                let groesse = ((b.cdw10 & 0xFFFF) as usize) + 1;
+                // Create IO SQ — CQ muss schon stehen (CQID in CDW11 31:16;
+                // QID/QSIZE in CDW10 wie beim CQ).
+                let qid = (b.cdw10 & 0xFFFF) as u16;
+                let groesse = ((b.cdw10 >> 16) as usize) + 1;
                 let cqid = (b.cdw11 >> 16) as u16;
                 let cq_da = self.queues.iter().any(|(q, ..)| *q == cqid && *q != 0);
                 if !cq_da || self.fenster_off(b.prp1).is_none() {
@@ -445,8 +451,9 @@ impl Mock {
     fn controller_daten(&self) -> Vec<u8> {
         let mut d = vec![0u8; 4096];
         d[0..2].copy_from_slice(&0x1B36u16.to_le_bytes());
-        d[4..12].copy_from_slice(b"ROSSMOCK");
-        d[28..42].copy_from_slice(b"Ross Mock NVMe");
+        // id-ctrl Fig. 251: SN Bytes 4..23, MN Bytes 24..63 — blankogefuetllt.
+        fuelle(&mut d[4..24], b"ROSSMOCK");
+        fuelle(&mut d[24..64], b"Ross Mock NVMe");
         d[77] = 5; // MDTS: 128 KiB
         d[512] = if self.variante == Variante::FalscheSqe {
             0x55 // verlangt 32-B-SQEs
@@ -471,14 +478,16 @@ impl Mock {
         };
         d[0..8].copy_from_slice(&nsze.to_le_bytes());
         d[8..16].copy_from_slice(&ncap.to_le_bytes());
+        // id-ns NVMe Base 2.x: NLBAF 25, FLBAS 26, DPS 29; LBAF ab Byte 128
+        // (Metadats 128/129, LBADS 130) — wie der Treiber es liest.
         d[25] = 0; // NLBAF: ein Format (0-basiert)
-        d[27] = if self.variante == Variante::Schutz {
+        d[26] = 0; // FLBAS: Format 0 gewaehlt
+        d[29] = if self.variante == Variante::Schutz {
             1
         } else {
             0
         };
-        d[28] = 0; // FLBAS: Format 0 gewaehlt
-        d[124..126].copy_from_slice(
+        d[128..130].copy_from_slice(
             &if self.variante == Variante::Metadaten {
                 8u16
             } else {
@@ -486,11 +495,20 @@ impl Mock {
             }
             .to_le_bytes(),
         );
-        d[126] = match self.variante {
+        d[130] = match self.variante {
             Variante::Grosse16k => 14,
             _ => 9,
         };
         d
+    }
+}
+
+/// Text blankogefuetllt in ein Fenster schreiben (Mock-Datenfelder).
+fn fuelle(fenster: &mut [u8], text: &[u8]) {
+    let n = usize::min(text.len(), fenster.len());
+    fenster[..n].copy_from_slice(&text[..n]);
+    for b in &mut fenster[n..] {
+        *b = b' ';
     }
 }
 
@@ -517,7 +535,7 @@ impl Geraet for Mock {
             0x00 => self.cap_lo(),
             0x04 => self.cap_hi(),
             0x08 => 0x0001_0400,
-            0x18 => self.csts,
+            0x1C => self.csts,
             _ => 0,
         }
     }

@@ -30,6 +30,9 @@ mkdir -p "$BOOT"
 echo "== Fremd-Testplatte bauen (ESP + Windows/NTFS + WinRE + Linux/ext) =="
 "$CARGO_HOME/bin/cargo" run --release -q -p rossblk --example mkgpt -- "$BOOT/fremd-disk.img" --fremd
 
+echo "== NVMe-Testplatte bauen (Ross-Layout auf NVMe-Medium) =="
+"$CARGO_HOME/bin/cargo" run --release -q -p rossblk --example mkgpt -- "$BOOT/nvme-disk.img"
+
 echo "== ESP-Image bauen =="
 mkdir -p "$BOOT"
 EFI="$ROSS/target/x86_64-unknown-uefi/release/ross-kernel.efi"
@@ -49,7 +52,10 @@ echo "== QEMU-Start (Screenshot nach ${BOOTWAIT}s, dann stoppen) =="
   -drive if=pflash,format=raw,file="$BOOT/OVMF_VARS_rw.fd" \
   -drive format=raw,file="$BOOT/esp.img" \
   -drive format=raw,if=virtio,file="$BOOT/ross-disk.img" \
-  -drive format=raw,if=virtio,file="$BOOT/fremd-disk.img" &
+  -drive format=raw,if=virtio,file="$BOOT/fremd-disk.img" \
+  -drive if=none,id=nvm0,format=raw,file="$BOOT/nvme-disk.img" \
+  -device nvme,serial=ROSSNVME01,drive=nvm0 \
+  ${ROSS_QEMU_EXTRA:-} &  # optionale Zusatz-argumente, z. B. -trace ...
 QPID=$!
 sleep "$BOOTWAIT"
 # Screenshot ist Beiwerk — ein Fehler hier darf den Boot-Nachweis nicht kippen.
@@ -70,8 +76,10 @@ if grep -q "Long Mode erreicht" "$BOOT/serial.log" 2>/dev/null \
   && grep -q "Ross-Layout" "$BOOT/serial.log" 2>/dev/null \
   && grep -q "MS basic data (Windows) — NTFS" "$BOOT/serial.log" 2>/dev/null \
   && grep -q "Linux-Daten (ext/xfs/btrfs ...) — ext2/3/4" "$BOOT/serial.log" 2>/dev/null \
-  && grep -q "Inhalt: FAT" "$BOOT/serial.log" 2>/dev/null; then
-  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt (Bildschirm: $BOOT/screen.png) <<<"
+  && grep -q "Inhalt: FAT" "$BOOT/serial.log" 2>/dev/null \
+  && grep -q "eigener Treiber steht" "$BOOT/serial.log" 2>/dev/null \
+  && grep -q "NVMe (eigen):.*Ross-Layout" "$BOOT/serial.log" 2>/dev/null; then
+  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen (Bildschirm: $BOOT/screen.png) <<<"
 else
   echo ">>> Banner oder Selbsttest nicht gefunden — Kernel nicht korrekt gestartet <<<"
   exit 1

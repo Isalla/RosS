@@ -7,7 +7,10 @@ pub const CAP_LO: u32 = 0x00;
 pub const CAP_HI: u32 = 0x04;
 pub const VS: u32 = 0x08;
 pub const CC: u32 = 0x14;
-pub const CSTS: u32 = 0x18;
+/// CSTS sitzt bei 0x1C, nicht 0x18 — dazwischen liegt reserviertes Gebiet
+/// (NVMe 1.4, Fig. 84), das 0 liefert. Der Mock spiegelt diese Konstante,
+/// darum fiel das Spiegeln erst auf echtem Controller auf.
+pub const CSTS: u32 = 0x1C;
 pub const AQA: u32 = 0x24;
 pub const ASQ_LO: u32 = 0x28;
 pub const ASQ_HI: u32 = 0x2C;
@@ -36,8 +39,9 @@ pub mod csts {
 }
 
 /// Die gehaelteten CAP-Felder. Bitlayout (NVMe 1.4, Fig. 85) ueber beide
-/// Worthaelfen: [15:0] MQES, [31:24] TO, [35:32] DSTRD, [40] CSS-Bit NVM,
-/// [55:52] MPSMIN, [59:56] MPSMAX.
+/// Worthaelfen: [15:0] MQES, [31:24] TO, [35:32] DSTRD, [44:37] CSS
+/// (Bit 0 davon = Cap-Bit 37 = NVM-Befehlssatz), [55:52] MPSMIN,
+/// [59:56] MPSMAX.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cap {
     /// Max Queue Entry Size (0-basiert): eine Queue darf hoechstens
@@ -48,7 +52,7 @@ pub struct Cap {
     /// Tuerschritt als Schiebewert: Schritt = 4 << dstrd Bytes je
     /// Queue-Index-Stufe.
     pub dstrd: u32,
-    /// CAP.CSS Bit 0 (Cap-Bit 40): NVM-Befehlssatz vorhanden?
+    /// CAP.CSS Bit 0 (Cap-Bit 37): NVM-Befehlssatz vorhanden?
     pub nvm_befehlssatz: bool,
     /// Kleinste/groesste erlaubte Seite als MPS-Index (Seite = 2^(12+Index)).
     pub mps_min: u8,
@@ -63,9 +67,9 @@ impl Cap {
             mqes: lo & 0xFFFF,
             timeout_ms: u64::from(lo >> 24) * 500,
             dstrd: hi & 0x0F,
-            nvm_befehlssatz: hi & (1 << 8) != 0,
-            mps_min: ((hi >> 20) & 0x0F) as u8,
-            mps_max: ((hi >> 24) & 0x0F) as u8,
+            nvm_befehlssatz: hi & (1 << 5) != 0,
+            mps_min: ((hi >> 16) & 0x0F) as u8,
+            mps_max: ((hi >> 20) & 0x0F) as u8,
         }
     }
 
@@ -94,9 +98,9 @@ mod tests {
 
     #[test]
     fn cap_zerlegt_nach_fig_85() {
-        // MQES=63, TO=1 (500 ms), DSTRD=0, CSS-NVM=1, MPSMIN=0, MPSMAX=7.
+        // MQES=63, TO=1 (500 ms), DSTRD=0, CSS-NVM=1 (Hi-Bit 5), MPSMIN=0, MPSMAX=7 (Hi 23:20).
         let lo = 0x0100_003F;
-        let hi = 0x0700_0100;
+        let hi = 0x0070_0020;
         let cap = Cap::zerlegen(lo, hi);
         assert_eq!(
             cap,
@@ -111,11 +115,11 @@ mod tests {
         );
         assert!(cap.plausibel());
         // Kein NVM-CSS -> unplausibel.
-        assert!(!Cap::zerlegen(lo, 0x0700_0000).plausibel());
-        // MPSMIN=1 (nur 8-KiB-Seiten) -> unplausibel.
-        assert!(!Cap::zerlegen(lo, 0x0710_0100).plausibel());
+        assert!(!Cap::zerlegen(lo, 0x0070_0000).plausibel());
+        // MPSMIN=1 (nur 8-KiB-Seiten, Hi-Bits 19:16) -> unplausibel.
+        assert!(!Cap::zerlegen(lo, 0x0071_0020).plausibel());
         // DSTRD=15 -> unplausibel.
-        assert!(!Cap::zerlegen(lo, 0x0700_010F).plausibel());
+        assert!(!Cap::zerlegen(lo, 0x0070_002F).plausibel());
         // MQES=0 -> unplausibel.
         assert!(!Cap::zerlegen(0x0100_0000, hi).plausibel());
     }

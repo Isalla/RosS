@@ -252,17 +252,22 @@ impl<G: Geraet> Treiber<G> {
             ..Sqe::default()
         })?;
         let d = self.phys_lese(self.ident_seite, 4096);
+        // id-ns nach NVMe Base 2.x (Fig. in QEMU/Linux/EDK2 einig): NSZE 0:7,
+        // NCAP 8:15, NLBAF 25, FLBAS 26, DPS 29; LBAF-Tabelle ab Byte 128
+        // (4 B je Eintrag: Metadats 128/129, LBADS 130) — NICHT 176 (das war
+        // die alte 1.0er Lage) und nicht 124 (dort sass zuerst ein Tipp).
         let nsze = u64::from_le_bytes(aus(&d, 0));
         let ncap = u64::from_le_bytes(aus(&d, 8));
         let nlbaf = d[25];
-        let dps = d[27];
-        let flbas = d[28] & 0x0F;
+        let flbas = d[26] & 0x0F;
+        let dps = d[29];
         if flbas > nlbaf || flbas > 15 {
             return Err(Fehler::IdentSchema);
         }
+        let sockel = 128 + flbas as usize * 4;
         let (ms, lbads) = (
-            u16::from_le_bytes([d[124 + flbas as usize * 4], d[125 + flbas as usize * 4]]),
-            d[126 + flbas as usize * 4],
+            u16::from_le_bytes([d[sockel], d[sockel + 1]]),
+            d[sockel + 2],
         );
         if dps != 0 || ms != 0 || !matches!(lbads, 9 | 12) {
             return Err(Fehler::FormatAbgewiesen { lbads, ms, dps });
@@ -285,12 +290,13 @@ impl<G: Geraet> Treiber<G> {
     /// Ross faehrt mit genau einem Paar — Synchronverkehr braucht nicht mehr.
     pub fn io_erzeugen(&mut self, tiefe: usize) -> Result<(), Fehler> {
         let tiefe = queue_tiefe(tiefe, self.cap.mqes)?;
-        // Angebotsrunde: beide Richtungen gewuenscht (0-basiert).
+        // Angebotsrunde (NVMe 1.4 §5.21.1.7): FID in DW10 Bits 7:0, die
+        // gewuenschten Zahlen stehen in DW11 (NCQR Bits 15:0, NSQR Bits
+        // 31:16, 0-basiert). Antwort DW0: zugeteilt genauso verpackt.
         let antwort = self.admin(Sqe {
             opc: admin::SETZE_MERKMALE,
-            cdw10: admin::FID_ANZAHL_QUEUES
-                | (((tiefe - 1) as u32) << 16)
-                | (((tiefe - 1) as u32) << 24),
+            cdw10: admin::FID_ANZAHL_QUEUES,
+            cdw11: ((tiefe - 1) as u32) | (((tiefe - 1) as u32) << 16),
             ..Sqe::default()
         })?;
         // Zugeteilte CQ-Tiefe (DW0 Bits 15:0, 0-basiert) — mindestens eine
@@ -301,18 +307,23 @@ impl<G: Geraet> Treiber<G> {
         let tatsaechlich = usize::min(tiefe, usize::from(antwort.dw0 as u16) + 1);
         let sq_adr = self.geraet.seite_allozieren()?;
         let cq_adr = self.geraet.seite_allozieren()?;
+        // Create CQ (NVMe 1.4 Fig. 130): DW10 = QID Bits 15:0 | QSIZE Bits
+        // 27:16; DW11 = PC Bit 0 | IEN Bit 1 | IV Bits 31:16. Die Entry-
+        // Groessen (CQES/SQES) stehen ausschliesslich in CC, nie in DW11.
         self.admin(Sqe {
             opc: admin::ERZEGNE_IO_CQ,
             prp1: cq_adr,
-            cdw10: ((tatsaechlich - 1) as u32) | (1u32 << 16),
-            cdw11: 1 | (4u32 << 8), // PC gesetzt, CQES = 4
+            cdw10: 1 | (((tatsaechlich - 1) as u32) << 16),
+            cdw11: 1, // PC gesetzt, Polled Mode (IEN=0, IV=0)
             ..Sqe::default()
         })?;
+        // Create SQ (Fig. 135): DW10 wie beim CQ; DW11 = PC Bit 0 | QPRIO
+        // Bits 2:1 | CQID Bits 31:16.
         self.admin(Sqe {
             opc: admin::ERZEGNE_IO_SQ,
             prp1: sq_adr,
-            cdw10: ((tatsaechlich - 1) as u32) | (1u32 << 16),
-            cdw11: (1u32 << 16) | 1 | (6u32 << 8), // CQID 1 (Bits 31:16), PC, SQES = 6
+            cdw10: 1 | (((tatsaechlich - 1) as u32) << 16),
+            cdw11: 1 | (1u32 << 16), // PC, CQID = 1
             ..Sqe::default()
         })?;
         self.io = Some(Ring::neu(1, sq_adr, cq_adr, tatsaechlich));
@@ -440,8 +451,9 @@ impl<G: Geraet> Treiber<G> {
         };
         Ok(Identifikation {
             vid: u16::from_le_bytes([d[0], d[1]]),
-            sn: ascii(&d[4..28]),
-            mn: ascii(&d[28..68]),
+            // id-ctrl Fig. 251: SN Bytes 4..23, MN Bytes 24..63 (je 20/40 B).
+            sn: ascii(&d[4..24]),
+            mn: ascii(&d[24..64]),
             nn: u32::from_le_bytes([d[516], d[517], d[518], d[519]]),
             max_transfer_bytes,
         })

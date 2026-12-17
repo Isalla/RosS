@@ -38,8 +38,11 @@ Controller).
 > ([`rossgui`](rossgui), §21). Und seit M2-9 spricht
 > [`rossnvme`](rossnvme) NVMe in reiner, no_std-Prüflogik — NVM-Profil-Tore,
 > PRP-Deckel, MDTS-Grenzen, TRIM per Dataset Management, geprüfte
-> Poll-Budgets, bewiesen gegen einen Skript-Controller als unabhängige
-> Zweit-Implementierung; das PCIe-Andock im Kernel folgt.
+> Poll-Budgets; seit M2-10 dockt es im Kernel an echte Controller an
+> (handgezeichnete PciIo-Rohbindung, eigener Ring bis zur Partitionstafel,
+> abgenommen an QEMU `-device nvme`) — nach sieben Specspiegel-
+> Korrekturen, die erst das echte Blech zeigte
+> ([docs/07](docs/07-nvme-logic.md)).
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
 > (auch [auf Englisch](docs/00-zielbild-en.md)); Details:
 > [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md),

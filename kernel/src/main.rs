@@ -67,6 +67,10 @@ mod efi {
         // fuer diesen Boot-Zustand okay (die ESP ist ein nacktes FAT-Volumen,
         // eine Ross-Platte traegt Root A/B + Scratch).
         disks::platten_suche(st.boot_services());
+        // Ross' eigener NVMe-Weg (M2-10): PCI-Suche per PciIo, dann spricht
+        // der rossnvme-Treiber den Controller selbst — Register, Ringe,
+        // PRPs. Fund und Fehlschlag werden benannt; der Boot kippt nicht.
+        nvme::nvme_suche(st.boot_services());
         uefi::println!("Als Nächstes: Interrupts, erster Task.");
 
         // Der Bildschirm-Banner kommt zum Schluss: jeder spaetere println!
@@ -296,10 +300,6 @@ mod efi {
                     lbas: media.last_block() + 1,
                 })
             }
-
-            pub fn groesse_mb(&self) -> u64 {
-                self.lbas.saturating_mul(self.bytes_per_lba as u64) / 1_048_576
-            }
         }
 
         impl BlockDevice for UefiDisk<'_> {
@@ -327,6 +327,43 @@ mod efi {
                     .map_err(|_| BlockError::Io)
             }
             // Kein write_blocks: Ross schreibt spaeter selbst — Read-only-Ansicht.
+        }
+
+        /// Groesse einer Platte in MiB — fuer Meldungen, nie fuer Grenzen.
+        fn groesse_mb(dev: &dyn BlockDevice) -> u64 {
+            dev.block_count().saturating_mul(dev.block_size() as u64) / 1_048_576
+        }
+
+        /// Was ueber einer Platte bekannt ist: GPT-Pruefung, Ross-Rollen,
+        /// sonst Inhalts-Tipp. `wer` nennt die Quelle in der Meldung.
+        pub fn platten_nennen(dev: &dyn BlockDevice, wer: &str) {
+            let mb = groesse_mb(dev);
+            match gpt::parse(dev) {
+                Ok(tabelle) => match plan::resolve(&tabelle) {
+                    Ok(layout) => uefi::println!(
+                        "{wer}: {mb} MB — Ross-Layout (Root A ab LBA {}, Root B ab LBA {}, Scratch ab LBA {}).",
+                        layout.root_a.first_lba,
+                        layout.root_b.first_lba,
+                        layout.scratch.first_lba
+                    ),
+                    Err(grund) => {
+                        uefi::println!("{wer}: {mb} MB — GPT ohne Ross-Rollen ({grund:?}).");
+                        benenne_partitionen(dev, &tabelle);
+                    }
+                },
+                Err(grund) => {
+                    // Kein GPT: immerhin den Platteninhalt benennen
+                    // (z.B. nacktes FAT-ESP oder eine MBR-Datenplatte).
+                    let inhalt = match dev.block_count().checked_sub(1) {
+                        Some(letzter) => probe::fs_typ(dev, 0, letzter),
+                        None => probe::Fs::Unknown,
+                    };
+                    uefi::println!(
+                        "{wer}: {mb} MB — keine Ross-GPT ({grund:?}, Inhalt: {}).",
+                        inhalt.name()
+                    );
+                }
+            }
         }
 
         /// Alle BlockIO-Geraete aufraeumen und jedem eine Ross-GPT-Pruefung
@@ -357,39 +394,7 @@ mod efi {
                     uefi::println!("Speicher-Suche: Disk {i}: kein brauchbares Medium.");
                     continue;
                 };
-                match gpt::parse(&dev) {
-                    Ok(tabelle) => match plan::resolve(&tabelle) {
-                        Ok(layout) => uefi::println!(
-                            "Speicher-Suche: Disk {i}: {} MB — Ross-Layout (Root A ab LBA {}, Root B ab LBA {}, Scratch ab LBA {}).",
-                            dev.groesse_mb(),
-                            layout.root_a.first_lba,
-                            layout.root_b.first_lba,
-                            layout.scratch.first_lba
-                        ),
-                        Err(grund) => {
-                            uefi::println!(
-                                "Speicher-Suche: Disk {i}: {} MB — GPT ohne Ross-Rollen ({:?}).",
-                                dev.groesse_mb(),
-                                grund
-                            );
-                            benenne_partitionen(&dev, &tabelle);
-                        }
-                    },
-                    Err(grund) => {
-                        // Kein GPT: immerhin den Platteninhalt benennen
-                        // (z.B. nacktes FAT-ESP oder eine MBR-Datenplatte).
-                        let inhalt = match dev.block_count().checked_sub(1) {
-                            Some(letzter) => probe::fs_typ(&dev, 0, letzter),
-                            None => probe::Fs::Unknown,
-                        };
-                        uefi::println!(
-                            "Speicher-Suche: Disk {i}: {} MB — keine Ross-GPT ({:?}, Inhalt: {}).",
-                            dev.groesse_mb(),
-                            grund,
-                            inhalt.name()
-                        );
-                    }
-                }
+                platten_nennen(&dev, &alloc::format!("Speicher-Suche: Disk {i}"));
             }
         }
 
@@ -409,6 +414,407 @@ mod efi {
                     part.last_lba
                 );
             }
+        }
+    }
+
+    /// Ross' eigener NVMe-Weg (M2-10, docs/07): PCI-Suche ueber das
+    /// PciIo-Protokoll der Firmware, dann spricht der Treiber den Controller
+    /// selbst — Register, Ringe, PRPs. Das `uefi`-Crate (0.30) kennt PciIo
+    /// nicht, darum liegt die Funktionstabelle hier als handgepruefte
+    /// Roh-Bindung (PI-Spec; gegen das gebuendelte OVMF edk2-2025.02 aus
+    /// MdePkg/Include/Protocol/PciIo.h Feld fuer Feld verglichen).
+    mod nvme {
+        use super::disks;
+        use alloc::format;
+        use core::cell::RefCell;
+        use core::ffi::c_void;
+        use rossblk::{BlockDevice, BlockError};
+        use rossnvme::{Fehler, Geraet, Konfig, Treiber};
+        use uefi::proto::unsafe_protocol;
+        use uefi::table::boot::{
+            AllocateType, BootServices, MemoryType, OpenProtocolAttributes, OpenProtocolParams,
+            SearchType,
+        };
+        use uefi::Status;
+
+        // ---- Roh-Bindung EFI_PCI_IO_PROTOCOL -------------------------------
+        //
+        // Argument-Typen nach PciIo.h: Width und Operation sind Enums
+        // (ABI: u32), Offset bei Pci-Config UINT32, sonst UINT64; Count ist
+        // UINTN; EFIAPI-Rufkonvention.
+
+        type FnPoll =
+            unsafe extern "efiapi" fn(*mut PciIo, u32, u8, u64, u64, u64, u64, *mut u64) -> Status;
+        type FnIoMem =
+            unsafe extern "efiapi" fn(*mut PciIo, u32, u8, u64, usize, *mut c_void) -> Status;
+        type FnCfg = unsafe extern "efiapi" fn(*mut PciIo, u32, u32, usize, *mut c_void) -> Status;
+        type FnCopyMem =
+            unsafe extern "efiapi" fn(*mut PciIo, u32, u8, u64, u8, u64, usize) -> Status;
+        type FnMap = unsafe extern "efiapi" fn(
+            *mut PciIo,
+            u32,
+            *mut c_void,
+            *mut usize,
+            *mut u64,
+            *mut *mut c_void,
+        ) -> Status;
+        type FnUnmap = unsafe extern "efiapi" fn(*mut PciIo, *mut c_void) -> Status;
+        type FnAllocBuf =
+            unsafe extern "efiapi" fn(*mut PciIo, u32, u32, usize, *mut *mut c_void, u64) -> Status;
+        type FnFreeBuf = unsafe extern "efiapi" fn(*mut PciIo, usize, *mut c_void) -> Status;
+        type FnFlush = unsafe extern "efiapi" fn(*mut PciIo) -> Status;
+        type FnGetLoc = unsafe extern "efiapi" fn(
+            *mut PciIo,
+            *mut usize,
+            *mut usize,
+            *mut usize,
+            *mut usize,
+        ) -> Status;
+        type FnAttrs = unsafe extern "efiapi" fn(*mut PciIo, u32, u64, *mut u64) -> Status;
+        type FnGetBarAttrs =
+            unsafe extern "efiapi" fn(*mut PciIo, u8, *mut u64, *mut *mut c_void) -> Status;
+        type FnSetBarAttrs =
+            unsafe extern "efiapi" fn(*mut PciIo, u64, u8, *mut u64, *mut u64) -> Status;
+
+        #[repr(C)]
+        struct Access {
+            read: FnIoMem,
+            write: FnIoMem,
+        }
+
+        #[repr(C)]
+        struct CfgAccess {
+            read: FnCfg,
+            write: FnCfg,
+        }
+
+        /// Das Interface, wie es am Handle haengt. Die Feldreihenfolge ist
+        /// die Spec — ungelesene Zeiger sind Layout, nicht Ballast.
+        #[repr(C)]
+        #[allow(dead_code)]
+        #[unsafe_protocol("4cf5b200-68b8-4ca5-9eec-b23e3f50029a")]
+        pub struct PciIo {
+            poll_mem: FnPoll,
+            poll_io: FnPoll,
+            mem: Access,
+            io: Access,
+            pci: CfgAccess,
+            copy_mem: FnCopyMem,
+            map: FnMap,
+            unmap: FnUnmap,
+            allocate_buffer: FnAllocBuf,
+            free_buffer: FnFreeBuf,
+            flush: FnFlush,
+            get_location: FnGetLoc,
+            attributes: FnAttrs,
+            get_bar_attributes: FnGetBarAttrs,
+            set_bar_attributes: FnSetBarAttrs,
+            rom_size: u64,
+            rom_image: *mut c_void,
+        }
+
+        /// Width-Wert fuer 32-Bit-Zugriffe (EfiPciIoWidthUint32).
+        const W32: u32 = 2;
+        /// Attribute-Maske: IO- und Memory-Decode plus Busmaster.
+        const EIN_SCHALTEN: u64 = 0x0100 | 0x0200 | 0x0400;
+        /// EfiPciIoAttributeOperationEnable.
+        const OP_ENABLE: u32 = 2;
+        /// NVMe-Controller: Klasse 01h, Subklasse 08h, Progif 02h (MMIO).
+        const KLASSE_NVME: u32 = 0x0001_0802;
+
+        impl PciIo {
+            fn ptr(&self) -> *mut PciIo {
+                (self as *const PciIo).cast_mut()
+            }
+
+            /// 32-Bit-Wort aus dem PCI-Konfigurationsraum.
+            unsafe fn cfg(&self, offset: u32) -> Option<u32> {
+                let mut wert = 0u32;
+                let status = (self.pci.read)(
+                    self.ptr(),
+                    W32,
+                    offset,
+                    1,
+                    core::ptr::addr_of_mut!(wert).cast(),
+                );
+                (status == Status::SUCCESS).then_some(wert)
+            }
+
+            /// Klassen-Kennung: nur Klasse/Subklasse/Progif (Bits 31:8),
+            /// das Revisionsfeld bleibt aussen vor.
+            pub fn ist_nvme(&self) -> bool {
+                unsafe { self.cfg(8).is_some_and(|k| k >> 8 == KLASSE_NVME) }
+            }
+
+            pub fn hersteller(&self) -> Option<(u16, u16)> {
+                unsafe {
+                    let id = self.cfg(0)?;
+                    Some((id as u16, (id >> 16) as u16))
+                }
+            }
+
+            /// Memory-, IO- und Busmaster-Decode einschalten.
+            pub fn einschalten(&self) -> bool {
+                unsafe {
+                    (self.attributes)(self.ptr(), OP_ENABLE, EIN_SCHALTEN, core::ptr::null_mut())
+                        == Status::SUCCESS
+                }
+            }
+
+            /// 32-Bit-Register aus BAR0 (MMIO-Fenster des Controllers).
+            /// Ein abgelehnter Zugriff liefert `0xFFFF_FFFF` — muellhafte
+            /// CAP-Werte faengt `Cap::plausibel()` benannt ab.
+            pub fn reg_lesen(&self, off: u64) -> u32 {
+                let mut wert = 0xFFFF_FFFFu32;
+                let status = unsafe {
+                    (self.mem.read)(
+                        self.ptr(),
+                        W32,
+                        0,
+                        off,
+                        1,
+                        core::ptr::addr_of_mut!(wert).cast(),
+                    )
+                };
+                if status == Status::SUCCESS {
+                    wert
+                } else {
+                    0xFFFF_FFFF
+                }
+            }
+
+            pub fn reg_schreiben(&self, off: u64, wert: u32) {
+                unsafe {
+                    let mut wert = wert;
+                    let _ = (self.mem.write)(
+                        self.ptr(),
+                        W32,
+                        0,
+                        off,
+                        1,
+                        core::ptr::addr_of_mut!(wert).cast(),
+                    );
+                }
+            }
+        }
+
+        // ---- Ross' Geraet-Naht auf UEFI ------------------------------------
+
+        /// Das `rossnvme`-Geraet auf echtem Blech: Register laufen durch
+        /// PciIo-BAR0, Speicherzugriffe direkt — bis ExitBootServices ist
+        /// der Adressraum 1:1 identisch gemappt (UEFI-Spec), dieselbe
+        /// Seitenadresse gilt fuer CPU und Controller.
+        pub struct UefiGeraet<'a> {
+            pci: &'a PciIo,
+            bs: &'a BootServices,
+        }
+
+        impl Geraet for UefiGeraet<'_> {
+            fn reg_lesen(&mut self, off: u32) -> u32 {
+                self.pci.reg_lesen(u64::from(off))
+            }
+
+            fn reg_schreiben(&mut self, off: u32, wert: u32) {
+                self.pci.reg_schreiben(u64::from(off), wert);
+            }
+
+            fn phys_lesen(&mut self, adr: u64, ziel: &mut [u8]) {
+                // Identisches Mapping garantiert; Quellen sind Boot-Services-
+                // Speicher und unsere eigenen Seiten (M2-10-Tor).
+                let quelle = unsafe { core::slice::from_raw_parts(adr as *const u8, ziel.len()) };
+                ziel.copy_from_slice(quelle);
+            }
+
+            fn phys_schreiben(&mut self, adr: u64, quelle: &[u8]) {
+                let ziel = unsafe { core::slice::from_raw_parts_mut(adr as *mut u8, quelle.len()) };
+                ziel.copy_from_slice(quelle);
+            }
+
+            fn seite_allozieren(&mut self) -> Result<u64, Fehler> {
+                // Der Vertrag von `Geraet::seite_allozieren`: Seiten kommen
+                // nullgefuellt — UEFI garantiert das nicht, Ross schon. Der
+                // Phasen-Zaehler der Completion-Ringe setzt Null voraus.
+                let adr = self
+                    .bs
+                    .allocate_pages(AllocateType::AnyPages, MemoryType::LOADER_DATA, 1)
+                    .map_err(|_| Fehler::SeiteVoll)?;
+                unsafe { core::ptr::write_bytes(adr as *mut u8, 0, 4096) };
+                Ok(adr)
+            }
+        }
+
+        /// Prallpuffer in Seiten (128 KiB): die rossblk-Leser liefern
+        /// beliebige Heap-Puffer; PRP verlangt Ausrichtung, also laeuft
+        /// jeder Transfer ueber diese fest zugewiesenen Seiten.
+        const PRALL_SEITEN: usize = 32;
+
+        /// Der Controller als read-only Ross-Platte: der Treiber verlangt
+        /// `&mut`, die rossblk-Ebene liest ueber `&self` — die Bruelle ist
+        /// ein RefCell (die Boot-Suche laeuft eindrahtig).
+        struct NvmePlatte<'a> {
+            treiber: RefCell<Treiber<UefiGeraet<'a>>>,
+            prall: u64,
+            block: usize,
+            nsze: u64,
+        }
+
+        impl BlockDevice for NvmePlatte<'_> {
+            fn block_size(&self) -> usize {
+                self.block
+            }
+
+            fn block_count(&self) -> u64 {
+                self.nsze
+            }
+
+            fn read_blocks(&self, first_lba: u64, out: &mut [u8]) -> Result<(), BlockError> {
+                if out.is_empty() || !out.len().is_multiple_of(self.block) {
+                    return Err(BlockError::BadLength);
+                }
+                let gesamt = out.len() / self.block;
+                if first_lba
+                    .checked_add(gesamt as u64)
+                    .ok_or(BlockError::OutOfRange)?
+                    > self.nsze
+                {
+                    return Err(BlockError::OutOfRange);
+                }
+                let kap = (PRALL_SEITEN * 4096) / self.block;
+                let mut treiber = self.treiber.borrow_mut();
+                let mut lba = first_lba;
+                let mut rest = out;
+                while !rest.is_empty() {
+                    let n = usize::min(kap, rest.len() / self.block);
+                    let stueck = n * self.block;
+                    treiber
+                        .leseblocke(lba, n as u64, self.prall)
+                        .map_err(|_| BlockError::Io)?;
+                    let quelle =
+                        unsafe { core::slice::from_raw_parts(self.prall as *const u8, stueck) };
+                    rest[..stueck].copy_from_slice(quelle);
+                    rest = &mut rest[stueck..];
+                    lba += n as u64;
+                }
+                Ok(())
+            }
+            // Kein write_blocks: Ross schreibt spaeter selbst — Read-only-Ansicht (M2).
+        }
+
+        /// Suche nach NVMe-Controllern und Vorfuehrung des eigenen Treibers:
+        /// gemeldet wird Fund wie Fehlschlag, benannt und ohne den Boot zu
+        /// kippen.
+        pub fn nvme_suche(bs: &BootServices) {
+            let handles = match bs.locate_handle_buffer(SearchType::from_proto::<PciIo>()) {
+                Ok(h) => h,
+                Err(_) => {
+                    uefi::println!("NVMe-Suche: PciIo-Protokoll nicht auffindbar.");
+                    return;
+                }
+            };
+            let mut funde = 0usize;
+            for &handle in handles.iter() {
+                // Ross will den Controller selbst treiben: zuerst exklusiv;
+                // haelt ihn die Firmware (NvmExpressDxe), weicht Ross auf
+                // den GetProtocol-Weg aus. Der Reset des Treibers entlastet
+                // die Firmware danach — ihr BlockIO-Handle altert weiter,
+                // neue Zugriffe darauf scheitern.
+                let geoeffnet = match bs.open_protocol_exclusive::<PciIo>(handle) {
+                    Ok(p) => Ok(p),
+                    Err(_) => unsafe {
+                        bs.open_protocol(
+                            OpenProtocolParams {
+                                handle,
+                                agent: bs.image_handle(),
+                                controller: None,
+                            },
+                            OpenProtocolAttributes::GetProtocol,
+                        )
+                    },
+                };
+                let Ok(protokoll) = geoeffnet else { continue };
+                if !protokoll.ist_nvme() {
+                    continue;
+                }
+                funde += 1;
+                if !protokoll.einschalten() {
+                    uefi::println!("NVMe: Busmaster nicht aktivierbar — uebersprungen.");
+                    continue;
+                }
+                besuche_controller(bs, &protokoll);
+            }
+            if funde == 0 {
+                uefi::println!("NVMe-Suche: kein NVMe-Controller (Klasse 0108.02) gefunden.");
+            }
+        }
+
+        /// Ein Controllerbesuch: initialisieren, Visitenkarte, Namespace
+        /// pruefen, IO-Queue erzeugen, dann ueber die rossblk-Ebene die
+        /// Partitionstafel lesen — das ist die Feuerprobe des eigenen Rings.
+        fn besuche_controller(bs: &BootServices, pci: &PciIo) {
+            let vid = pci
+                .hersteller()
+                .map(|(v, d)| format!("{v:04x}:{d:04x}"))
+                .unwrap_or_else(|| "unbekannt".into());
+            let treiber = match Treiber::initialisieren(UefiGeraet { pci, bs }, Konfig::default()) {
+                Ok(t) => t,
+                Err(f) => {
+                    uefi::println!("NVMe ({vid}): eigener Treiber gescheitert — {f}.");
+                    return;
+                }
+            };
+            {
+                let karte = treiber.identifikation();
+                uefi::println!(
+                    "NVMe ({vid}): eigener Treiber steht — SN '{}' MN '{}' NN {}.",
+                    karte.sn,
+                    karte.mn,
+                    karte.nn
+                );
+            }
+            let treiber = match besorge_namespace(treiber) {
+                Ok(t) => t,
+                Err(f) => {
+                    uefi::println!("NVMe ({vid}): {f}.");
+                    return;
+                }
+            };
+            let Some(ns) = treiber.namespace() else {
+                uefi::println!("NVMe ({vid}): kein brauchbarer Namespace.");
+                return;
+            };
+            let prall = match bs.allocate_pages(
+                AllocateType::AnyPages,
+                MemoryType::LOADER_DATA,
+                PRALL_SEITEN,
+            ) {
+                Ok(a) => a,
+                Err(_) => {
+                    uefi::println!("NVMe ({vid}): kein Prallpuffer — Stopp.");
+                    return;
+                }
+            };
+            let platte = NvmePlatte {
+                treiber: RefCell::new(treiber),
+                prall,
+                block: ns.block_groesse,
+                nsze: ns.nsze,
+            };
+            disks::platten_nennen(&platte, "NVMe (eigen)");
+        }
+
+        /// Namespace-Liste, Pruefung und IO-Queues — das Paket, das die
+        /// Feuerprobe braucht. Fehler bleiben benannt erhalten.
+        fn besorge_namespace(
+            mut treiber: Treiber<UefiGeraet<'_>>,
+        ) -> Result<Treiber<UefiGeraet<'_>>, Fehler> {
+            let nsid = treiber
+                .namespaces()?
+                .into_iter()
+                .next()
+                .ok_or(Fehler::KeinNamespace)?;
+            treiber.namespace_pruefen(nsid)?;
+            treiber.io_erzeugen(32)?;
+            Ok(treiber)
         }
     }
 }

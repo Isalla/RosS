@@ -41,15 +41,16 @@ pub struct Sqe {
 }
 
 impl Sqe {
-    /// Little-Endian-Paket nach NVMe-Basen-Spec (Feldbreiter quer ueberprueft:
-    /// CDW0 = OPC | FUSE(0) | PSDT(0, PRP) | CID<<16).
+    /// Little-Endian-Paket nach NVMe-Basen-Spec (Fig. 105: DW4/5 = MPTR,
+    /// DW6/7 = PRP1, DW8/9 = PRP2 — PRP1 sitzt bei Bytes 24, nicht 16!).
+    /// CDW0 = OPC | FUSE(0) | PSDT(0, PRP) | CID<<16.
     pub fn bauen(&self) -> [u8; 64] {
         let mut b = [0u8; 64];
         b[0] = self.opc;
         b[2..4].copy_from_slice(&self.cid.to_le_bytes());
         b[4..8].copy_from_slice(&self.nsid.to_le_bytes());
-        b[16..24].copy_from_slice(&self.prp1.to_le_bytes());
-        b[24..32].copy_from_slice(&self.prp2.to_le_bytes());
+        b[24..32].copy_from_slice(&self.prp1.to_le_bytes());
+        b[32..40].copy_from_slice(&self.prp2.to_le_bytes());
         for (i, w) in [
             self.cdw10, self.cdw11, self.cdw12, self.cdw13, self.cdw14, self.cdw15,
         ]
@@ -71,12 +72,16 @@ pub struct Cqe {
     pub sq_head: u16,
     pub sq_id: u16,
     pub cid: u16,
-    /// 16-Bit-Statusfeld inkl. Phasenbit (Bit 15).
+    /// 16-Bit-Statusfeld (DW3 Bits 31:16) — der Phasen-Anhaenger sitzt in
+    /// Bit 0 (DW3 Bit 16), der eigentliche Statuscode eine Stufe hoeher.
     pub status: u16,
 }
 
-/// Phasen-Bit im Statusfeld.
-pub const PHASE_BIT: u16 = 0x8000;
+/// Phasen-Anhaenger: DW3 Bit 16 — innerhalb des 16-Bit-Statuswortes Bit 0
+/// (NVMe 1.4 Fig. 24; Linux liest denselben, EDK2: `StatusField:15,
+/// PhaseTag:1`). Der Fehler war frueher auf Bit 15 gestellt — realen
+/// Controllern gegenueber geistig um ein halbes Wort versetzt.
+pub const PHASE_BIT: u16 = 1;
 
 impl Cqe {
     pub fn lesen(b: &[u8; 16]) -> Cqe {
@@ -93,24 +98,29 @@ impl Cqe {
         self.status & PHASE_BIT != 0
     }
 
+    /// Der eigentliche Status ohne Phasen-Anhaenger (DW3 Bits 31:17).
+    pub fn statusfeld(&self) -> u16 {
+        self.status >> 1
+    }
+
     /// Status-Code (Bits 7:0 des Statusfeldes).
     pub fn sc(&self) -> u8 {
-        (self.status & 0x00FF) as u8
+        (self.statusfeld() & 0x00FF) as u8
     }
 
     /// Status-Code-Typ (Bits 10:8).
     pub fn sct(&self) -> u8 {
-        ((self.status >> 8) & 0x07) as u8
+        ((self.statusfeld() >> 8) & 0x07) as u8
     }
 
-    /// Do Not Retry (Bit 14).
+    /// Do Not Retry (Bit 14 des Statusfeldes).
     pub fn dnr(&self) -> bool {
-        self.status & (1 << 14) != 0
+        self.statusfeld() & (1 << 14) != 0
     }
 
-    /// Erfolg: Statusfeld ohne Phasenbit ist null.
+    /// Erfolg: Statusfeld ohne Phasen-Anhaenger ist null.
     pub fn erfolg(&self) -> bool {
-        self.status & !PHASE_BIT == 0
+        self.statusfeld() == 0
     }
 
     /// Paketform (fuer den Mock und Gegenproben).
@@ -145,24 +155,29 @@ mod tests {
         assert_eq!(b[0], 0x02);
         assert_eq!(&b[2..4], &0xBEEFu16.to_le_bytes());
         assert_eq!(&b[4..8], &1u32.to_le_bytes());
-        assert_eq!(&b[16..24], &0x1000u64.to_le_bytes());
-        assert_eq!(&b[24..32], &0x2000u64.to_le_bytes());
+        // DW4/5 (Bytes 16..24) ist der Metadata-Zeiger — für uns immer null.
+        assert_eq!(&b[16..24], &[0u8; 8]);
+        // DW6/7 = PRP1, DW8/9 = PRP2 (NVMe-Basen-Spec Fig. 105).
+        assert_eq!(&b[24..32], &0x1000u64.to_le_bytes());
+        assert_eq!(&b[32..40], &0x2000u64.to_le_bytes());
         assert_eq!(&b[40..44], &0x11u32.to_le_bytes());
         assert_eq!(&b[48..52], &0x22u32.to_le_bytes());
         // Reserves bleiben null.
         assert_eq!(&b[8..16], &[0u8; 8]);
-        assert_eq!(&b[32..40], &[0u8; 8]);
         assert_eq!(&b[52..64], &[0u8; 12]);
     }
 
     #[test]
     fn cqe_roundtrip_und_statusfelder() {
+        // Statusfeld SC=0x06, SCT=2, DNR — im 16-Bit-Wort um eine Stufe
+        // nach links gerueckt, Phase (DW3 Bit 16) ganz unten.
+        let statusfeld = (0x02u16 << 8) | 0x06 | (1 << 14);
         let c = Cqe {
             dw0: 7,
             sq_head: 3,
             sq_id: 1,
             cid: 0x42,
-            status: PHASE_BIT | (0x02u16 << 8) | 0x06 | (1 << 14),
+            status: (statusfeld << 1) | PHASE_BIT,
         };
         let roh = c.bauen();
         let r = Cqe::lesen(&roh);
@@ -178,5 +193,10 @@ mod tests {
             ..c
         };
         assert!(gut.erfolg());
+        // QEMU-Blechprobe (M2-10): ein echtes Erfolgs-CQE trägt 0x0001.
+        let mut roh_echt = [0u8; 16];
+        roh_echt[14] = 0x01;
+        let r2 = Cqe::lesen(&roh_echt);
+        assert!(r2.phase() && r2.erfolg() && r2.cid == 0);
     }
 }
