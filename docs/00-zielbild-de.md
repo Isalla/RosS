@@ -620,3 +620,35 @@ Programme, und der Nutzer hat **eine** Stelle für Einstellungen & Datenschutz.
   **Referenz-Andock-Beispiele** für Ross-Module — Engine und OS testen
   dieselben Regeln, nur aus verschiedenen Sitzen.
 
+### 22.4 KI-Zugriffskontrolle — standardmäßig aus, erst global, dann pro Programm
+
+**Grundsatz (Beschluss 2026-12-17):** Niemand entscheidet über die KI im
+System als der Nutzer selbst — und zwar **bewusst aktivierend**, nicht durch
+Nachlässigkeit. **Die KI-Funktion ist ab Ersteinrichtung deaktiviert**; erst
+wer sie in den Systemeinstellungen einschaltet, hat sie. Eine komplett
+deaktivierte KI hat **keinen** Zugriff auf das System: kein Mikrofon, keine
+Dateien, kein Bildschirm, keine Programmstarts — der `ai.inference`-Dienst
+läuft dann gar nicht, und Capability-Anfragen aller Programme werden mit
+„abgewiesen" beantwortet, als gäbe es die KI nicht.
+
+**Die Regler in den Systemeinstellungen (zwei Ebenen):**
+
+1. **Global — was darf die KI überhaupt?** Ein Schalter je Wirkbereich,
+   mindestens: Chat/Antworten · Bilder erzeugen · Programme starten ·
+   Internetzugang · Explorer/Dateien · Desktop steuern (a11y-Baum lesen und
+   Aktionen ausführen) · Mikrofon hören (STT) · Sprechen (TTS). jeder Bereich
+   ist **eigenständig** regierbar — „Chat ja, Desktopsteuerung nein" ist eine
+   normale Konfiguration, keine Sonderbehandlung.
+2. **Pro Programm — geerbte Erlaubnis mit Deckel.** Ein Programm erbt die
+   globalen Schalter; darüber stellt der Nutzer **pro Programm** enger (z. B.
+   global darf die KI Dateien lesen, dieses Spiel darf es nicht). Enger
+   machen geht immer, weiter als global nie — die globale Ebene ist die
+   Obergrenze, nie ein Vorschlag.
+
+**Anschluss an bestehende Regeln:** Das ist die konkrete Form von §20
+(Consent-Pflicht, widerrufbar) und §22 („Andocken ≠ Hochprivilegierung"):
+Der Erststart-Consent-Dialog zeigt genau diese Schalter, ein Widerruf wirkt
+sofort, und jede KI-Nutzung bleibt protokolliert (§22). Der
+„komplett aus"-Zustand ist dabei kein Trick, sondern der Auslieferungszustand
+— Datenschutz durch Weglassen, nicht durch Versprechen.
+

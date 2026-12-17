@@ -667,3 +667,33 @@ place for settings & privacy.
   RustEngine with its capability registry as the action space) become
   **reference docking examples** for Ross modules later — engine and OS test
   the same rules, just from different seats.
+
+### 22.4 AI access control — off by default, global first, then per program
+
+**Principle (decision 2026-12-17):** nobody but the user decides what the AI
+may do in the system — and they do so by **deliberately enabling it**, never
+by negligence. **The AI feature ships disabled**; only those who switch it on
+in system settings have it. A fully disabled AI has **no** access to the
+system: no microphone, no files, no screen, no program launches — the
+`ai.inference` service does not run at all, and every capability request from
+any program is answered "denied", as if the AI did not exist.
+
+**The controls in system settings (two levels):**
+
+1. **Global — what may the AI do at all?** One switch per sphere, at
+   minimum: chat/answers · image generation · launching programs · internet
+   access · explorer/files · desktop control (read the a11y tree and run
+   actions) · listening (STT) · speaking (TTS). Each sphere is governed
+   **independently** — "chat yes, desktop control no" is a normal
+   configuration, not special treatment.
+2. **Per program — inherited permission with a ceiling.** A program inherits
+   the global switches; on top of that the user narrows rights **per program**
+   (e.g. globally the AI may read files, this game may not). Narrowing is
+   always allowed, widening beyond global never — the global level is the
+   ceiling, never a suggestion.
+
+**Ties to existing rules:** this is the concrete form of §20 (consent
+mandatory, revocable) and §22 ("docking ≠ privilege"): the first-run consent
+dialog shows exactly these switches, revocation takes effect immediately, and
+every AI use stays logged (§22). The "completely off" state is not a trick
+but the shipping state — privacy by omission, not by promise.
