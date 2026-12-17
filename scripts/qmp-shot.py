@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Ross M0: Screenshot des Gastes — QMP-Screendump + PPM->PNG in einem.
+
+QEMU braucht -monitor unix:<sock>,server,nowait. Reine Stdlib (kein PIL),
+damit der Boot-Test auf jeder Maschine ohne zusaetzliche Pakete laeuft.
+
+Nutzung: qmp-shot.py <qmp.sock> <out.ppm> <out.png>
+"""
+import json
+import socket
+import struct
+import sys
+import zlib
+
+
+def qmp_call(w, r, cmd, args=None):
+    msg = {"execute": cmd}
+    if args:
+        msg["arguments"] = args
+    w.write(json.dumps(msg) + "\n")
+    w.flush()
+    while True:
+        line = r.readline()
+        if not line:
+            raise SystemExit("QMP: Verbindung vor Antwort beendet")
+        m = json.loads(line)
+        if "error" in m:
+            raise SystemExit(f"QMP-Fehler bei {cmd}: {m['error']['message']}")
+        if m.get("event") is None and "return" in m:
+            return m
+
+
+def ppm_to_png(ppm_path, png_path):
+    data = open(ppm_path, "rb").read()
+    if data[:2] != b"P6":
+        raise SystemExit("keine P6-PPM aus QEMU")
+    pos, vals = 2, []
+    while len(vals) < 3:
+        while data[pos:pos + 1].isspace():
+            pos += 1
+        if data[pos:pos + 1] == b"#":
+            pos = data.index(b"\n", pos) + 1
+            continue
+        end = pos
+        while not data[end:end + 1].isspace():
+            end += 1
+        vals.append(int(data[pos:end]))
+        pos = end
+    pos += 1  # ein Whitespace (usually \n) vor den Bilddaten
+    w, h, _maxval = vals
+    raw = data[pos:]
+    comp = zlib.compress(
+        b"".join(b"\x00" + raw[y * w * 3:(y + 1) * w * 3] for y in range(h)), 6
+    )
+
+    def chunk(tag, body):
+        return struct.pack(">I", len(body)) + tag + body + struct.pack(
+            ">I", zlib.crc32(tag + body)
+        )
+
+    with open(png_path, "wb") as f:
+        f.write(
+            b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", comp)
+            + chunk(b"IEND", b"")
+        )
+
+
+def main():
+    sock_path, ppm_path, png_path = sys.argv[1:4]
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(20)
+    s.connect(sock_path)
+    r = s.makefile("r")
+    w = s.makefile("w")
+    json.loads(r.readline())  # Beguessigungszeile
+    qmp_call(w, r, "qmp_capabilities")
+    qmp_call(w, r, "screendump", {"filename": ppm_path})
+    s.close()
+    ppm_to_png(ppm_path, png_path)
+    print(f"Screenshot: {png_path}")
+
+
+if __name__ == "__main__":
+    main()

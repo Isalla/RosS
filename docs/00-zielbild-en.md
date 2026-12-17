@@ -1,4 +1,4 @@
-# Ross — Vision & Architecture (draft v15)
+# Ross — Vision & Architecture (draft v16)
 
 *[Deutsch](00-zielbild-de.md)*
 
@@ -257,21 +257,34 @@ with a readable reason.
   IPC/ports, quarantine, rollback, protection classes + §5 scope + §6 accounts;
   **A/B slots + saved state**.
 - **M2 — base ports + memory conservation**: **Btrfs** + read-only root + zRAM +
-  **scratch partition** + `audio` + `network`; **signed A/B updates** (§8); GUI
+  **scratch partition** + `audio` (**mixer with a low-latency path** — the foundation
+  of all media and game audio) + `network`; **signed A/B updates** (§8); GUI
   toolkit (egui, with **a11y tree + translatable texts** from day 1, §21).
 - **M3 — shell + apps + first setup + rescue**: desktop, start menu, file
   explorer, settings, module manager, package manager; **installer
-  (users/roles)** + login; **rescue mini build**. ← enterprise-usable state
+  (users/roles)** + login; **rescue mini build**; **media acceptance**: music
+  player (files + streams) and video (GOP + synced `audio`) work → the machine
+  runs as a media PC. ← enterprise-usable state
 - **M4 — AI module (CPU-only)**: `ai.inference` with llama.cpp, model store +
   selection. From here possible: **screen reader/voice control** (§21) based on
   local AI.
 - **M5 — `gpu.compute` + multihead**: Vulkan; enables AI offload AND (later)
   native gaming.
 - **M6 — full-screen guest** (V1 gaming path): hypervisor + GPU passthrough;
-  Windows/Linux guests; **cloud module** (explorer mounts).
-- **M7 — gaming module + launcher**: optimizations + Rust launcher on M5/M6.
+  Windows/Linux guests; **cloud module** (explorer mounts); guest audio through
+  virtio-sound into the `audio` port — **YouTube & co. play in the browser
+  guest** (no own engine).
+- **M7 — gaming module + launcher**: optimizations + Rust launcher on M5/M6;
+  **games with sound are a hard acceptance criterion** (`audio` docking, §22).
 - **V2 — native gaming in Ross**: own game runtime (Vulkan +
   compatibility/launcher layer) so games run directly in Ross without a guest.
+
+**Milestone gate (rule):** after each reached milestone — and before the next
+one starts — run an in-depth **security and bug check**: audit of the
+milestone's code delta (unsafe paths, integer/index overflows, error paths,
+resources), dependency review and script audit. Findings are fixed; the log
+lives outside the public repo while fixes and summarized lessons flow back
+into spec/docs.
 
 ## 14. Decisions
 

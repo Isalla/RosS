@@ -1,4 +1,4 @@
-# Ross — Zielbild & Architektur (Entwurf v15)
+# Ross — Zielbild & Architektur (Entwurf v16)
 
 *[English](00-zielbild-en.md)*
 
@@ -236,19 +236,31 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
 - **M1 — Modul-Mechanismus + Identitäten**: Manifest/.rpp, Signatur, Lifecycle, IPC/Ports,
   Quarantäne, Rollback, Schutzklassen + §5-Scope + §6-Accounts; **A/B-Slots + Rettungsstand**.
 - **M2 — Basis-Ports + Speicherschonung**: **Btrfs** + read-only-root + zRAM +
-  **Scratch-Partition** + `audio` + `network`; **signierte A/B-Updates** (§8); GUI-Toolkit (egui,
+  **Scratch-Partition** + `audio` (**Mischer mit Latenzpfad** — Fundament von Medien-
+  und Spielsound) + `network`; **signierte A/B-Updates** (§8); GUI-Toolkit (egui,
   mit **a11y-Baum + übersetzbaren Texten** ab Tag 1, §21).
 - **M3 — Shell + Apps + Ersteinrichtung + Rescue**: Desktop, Startmenü, Explorer,
   Einstellungen, Modulverwaltung, Paketmanager; **Installer (Nutzer/Rollen)** + Login;
-  **Rescue-Mini-Build**. ← Enterprise-tauglicher Stand
+  **Rescue-Mini-Build**; **Medien-Abnahme**: Musikspieler (Dateien + Streams) und Video
+  (GOP + synchrones `audio`) sind benutzbar → Rechner läuft als Medien-PC.
+  ← Enterprise-tauglicher Stand
 - **M4 — KI-Modul (CPU-Only)**: `ai.inference` mit llama.cpp, Modell-Store + Auswahl.
   Ab hier möglich: **Screenreader/Sprachsteuerung** (§21) auf lokaler KI-Basis.
 - **M5 — `gpu.compute` + Multihead**: Vulkan; hebt KI-Offload UND (späteres) native Gaming.
 - **M6 — Gast-Vollbild** (V1-Spielweg): Hypervisor + GPU-Passthrough; Windows-/Linux-Gast;
-  **Cloud-Modul** (Explorer-Mounts).
-- **M7 — Gaming-Modul + Launcher**: Optimierungen + Rust-Launcher auf M5/M6.
+  **Cloud-Modul** (Explorer-Mounts); Gast-Audio über virtio-sound auf das `audio`-Port —
+  **YouTube & Co. laufen im Browser-Gast** (kein eigener Browsermotor).
+- **M7 — Gaming-Modul + Launcher**: Optimierungen + Rust-Launcher auf M5/M6;
+  **Spiele mit Ton sind hartes Abnahnekriterium** (`audio`-Andockung, §22).
 - **V2 — natives Gaming in Ross**: eigene Spiel-Laufzeit (Vulkan + Kompatibilitäts-/Launcher-
   Layer), damit Spiele ohne Gast direkt in Ross laufen.
+
+**Meilenstein-Gate (Regel):** Nach jedem erreichten Meilenstein wird vor dem Start des
+nächsten ein ausführlicher **Sicherheits- und Bug-Check** durchgeführt: Code-Audit des
+Meilenstein-Zuwachses (unsichere Pfade, Ganzzahl-/Index-Überläufe, Fehlerpfade,
+Ressourcen), Abhängigkeitsprüfung und Skript-Audit. Funde werden behoben; das
+Protokoll liegt außerhalb des öffentlichen Repos, die Fixes und zusammengefassten
+Lehren fließen in Spec/Docs zurück.
 
 ## 14. Entscheidungen
 
