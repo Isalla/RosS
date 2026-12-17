@@ -50,8 +50,14 @@ pub struct Broker {
     next_port: Port,
     next_id: u64,
     /// Letzte Verweigerungen — der Consent-Dialog (§17) zeigt genau diese.
+    /// Gedeckelt: ein Modul darf den Broker nicht durch Refusalschleifen
+    /// zuprotofollieren (Speicher-DoS); der Aelteste faellt zuerst.
     pub last_denials: Vec<Vec<u8>>,
 }
+
+const DENIALS_CAP: usize = 64;
+/// Dienstenamen bleiben klein — der Broker-Index waechst sonst mit Muell.
+const SERVICE_NAME_CAP: usize = 64;
 
 /// Eine nachrichten-wartende Warteschlange darf nie unbegrenzt wachsen
 /// (DoS über langsamen Consumer): harte Kappe pro Port.
@@ -98,10 +104,20 @@ impl Broker {
         self.services.retain(|_, p| self.ports.contains_key(p));
     }
 
+    fn push_denial(&mut self, cap: Vec<u8>) {
+        if self.last_denials.len() == DENIALS_CAP {
+            self.last_denials.remove(0);
+        }
+        self.last_denials.push(cap);
+    }
+
     /// Modul bietet einen Dienst an (bekommt einen Port). Jeder darf
     /// anbieten — ob jemand andockt, entscheidet die Allowliste des Docks.
     pub fn offer(&mut self, who: u64, service: &[u8]) -> Result<Port, IpcError> {
         let _ = self.principal(who)?;
+        if service.is_empty() || service.len() > SERVICE_NAME_CAP {
+            return Err(IpcError::Denied);
+        }
         if self.services.contains_key(service) {
             // ein Name, ein Port — Doppelangebot ist ein Fehler, kein Diebstahl
             return Err(IpcError::Denied);
@@ -122,15 +138,15 @@ impl Broker {
     /// Modul dockt an: Nur die capability-Regel entscheidet (§22). Der
     /// Dockende braucht die Capability DES Dienstes in seiner Allowliste.
     pub fn dock(&mut self, who: u64, service: &[u8], list: &AllowList) -> Result<Port, IpcError> {
-        let p = self.principal(who)?;
+        let class = self.principal(who)?.class; // Class ist Copy — Borrow endet hier
         let port = self
             .services
             .get(service)
             .copied()
             .ok_or(IpcError::UnknownPort)?;
         let base = service_base(service);
-        if !list.allows(p.class, core::str::from_utf8(&base).unwrap_or("")) {
-            self.last_denials.push(base.clone());
+        if !list.allows(class, core::str::from_utf8(&base).unwrap_or("")) {
+            self.push_denial(base.clone());
             return Err(IpcError::Denied);
         }
         Ok(port)
@@ -251,6 +267,24 @@ mod tests {
         assert_eq!(b.offer(x, b"display.draw"), Err(IpcError::Denied));
         let geist = 999;
         assert_eq!(b.offer(geist, b"irgendwas"), Err(IpcError::UnknownModule));
+    }
+
+    #[test]
+    fn verweigerungs_log_und_dienstenamen_haben_deckel() {
+        let mut b = Broker::new();
+        let sys = b.register(b"s", Class::System);
+        let bose = b.register(b"b.o", Class::Standard); // keine Caps
+        for i in 0..DENIALS_CAP + 10 {
+            let name = alloc::format!("ki.{i}").into_bytes();
+            b.offer(sys, &name).unwrap();
+            assert_eq!(b.dock(bose, &name, &liste()), Err(IpcError::Denied));
+        }
+        assert_eq!(b.last_denials.len(), DENIALS_CAP); // Refusalschleife fuettert nicht unbegrenzt
+        assert_eq!(
+            b.offer(sys, &[b'x'; SERVICE_NAME_CAP + 1]),
+            Err(IpcError::Denied)
+        );
+        assert_eq!(b.offer(sys, b""), Err(IpcError::Denied));
     }
 
     #[test]

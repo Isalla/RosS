@@ -48,10 +48,20 @@ pub struct Tree<'a> {
 }
 
 impl Tree<'_> {
+    /// Modulpfade bauen wir nur für gültige Modulnamen — sonst wäre der
+    /// Pfadbaudienst selbst die Einfallstelle. Der Manifest-Parser lehnt
+    /// `..` zwar schon ab, aber defense in depth: hier gilt die Regel erneut.
+    fn modul_ok(module: &str) -> bool {
+        crate::manifest::valid_name(module)
+    }
+
     /// Geteilte Binaries — EINMAL, read-only (§5: „Binaries bleiben einmal
     /// vorhanden"). Nutzer schreiben hier nie hin.
-    pub fn shared_bin(&self, module: &str) -> String {
-        alloc::format!("{}/shared/{}", self.root, module)
+    pub fn shared_bin(&self, module: &str) -> Option<String> {
+        if !Self::modul_ok(module) {
+            return None;
+        }
+        Some(alloc::format!("{}/shared/{}", self.root, module))
     }
 
     /// Persönlicher Ordner eines Nutzers (Saves, Einstellungen, Kennungen).
@@ -60,21 +70,29 @@ impl Tree<'_> {
     }
 
     /// App-Ordner eines Nutzers: Saves/Einstellungen strikt pro Nutzer (§5).
-    pub fn user_app(&self, user: &User, module: &str) -> String {
-        alloc::format!("{}/users/{}/apps/{}", self.root, user.name, module)
+    pub fn user_app(&self, user: &User, module: &str) -> Option<String> {
+        if !Self::modul_ok(module) {
+            return None;
+        }
+        Some(alloc::format!(
+            "{}/users/{}/apps/{}",
+            self.root,
+            user.name,
+            module
+        ))
     }
 }
 
 /// §5 Teilen: ein geladener Nutzer bekommt den Lesezugriff auf die Binaries —
 /// nie einen der Rechte-/Consent-/Save-Stände des Besitzers. Der Broker setzt
 /// das aus policy::share_rules + user_app zusammen.
-pub fn shared_target_of(owner: &User, module: &str, tree: &Tree) -> SharedTarget {
-    SharedTarget {
-        binaries: tree.shared_bin(module),
-        // Speicheleben des Betrachtenden — nicht das des Besitzers.
-        saves: tree.user_app(owner, module),
+pub fn shared_target_of(owner: &User, module: &str, tree: &Tree) -> Option<SharedTarget> {
+    Some(SharedTarget {
+        binaries: tree.shared_bin(module)?,
+        // Sparleben zeigt in das Home des Betrachtenden, nie in das des Besitzers.
+        saves: tree.user_app(owner, module)?,
         read_only_binaries: true,
-    }
+    })
 }
 
 pub struct SharedTarget {
@@ -118,21 +136,33 @@ mod tests {
         let a = User::new("ana", Role::Standard).unwrap();
         let b = User::new("ben", Role::Standard).unwrap();
         assert_ne!(t.user_app(&a, "game.raider"), t.user_app(&b, "game.raider"));
-        assert!(t.user_app(&a, "game.raider").contains("ana"));
+        assert!(t.user_app(&a, "game.raider").unwrap().contains("ana"));
         // Binaries liegen EINMAL und auerhalb der Homes
-        let s = t.shared_bin("game.raider");
+        let s = t.shared_bin("game.raider").unwrap();
         assert!(!s.contains("users"));
         assert_eq!(s, "/ross/shared/game.raider");
+    }
+
+    #[test]
+    fn modulnamen_mit_pfadtricks_erreichen_den_pfadbauer_nicht() {
+        let t = baum();
+        let a = User::new("ana", Role::Standard).unwrap();
+        for bad in ["../evil", "a b", "MIT.LEER", "x"] {
+            assert_eq!(t.shared_bin(bad), None, "{bad:?} durchgelassen");
+            assert_eq!(t.user_app(&a, bad), None, "{bad:?} durchgelassen");
+        }
     }
 
     #[test]
     fn teilen_zeigt_nur_binaries_read_only() {
         let t = baum();
         let gast = User::new("gast", Role::Standard).unwrap();
-        let s = shared_target_of(&gast, "share.app", &t);
+        let s = shared_target_of(&gast, "share.app", &t).expect("gueltiger Modulname");
         assert!(s.read_only_binaries);
         assert_eq!(s.binaries, "/ross/shared/share.app");
         // Sparleben zeigt in das Home des Gastes, nie in das des Besitzers.
         assert_eq!(s.saves, "/ross/users/gast/apps/share.app");
+        // und fuer bose Namen gibt es gar keinen Ziel-Eintrag
+        assert!(shared_target_of(&gast, "../share", &t).is_none());
     }
 }

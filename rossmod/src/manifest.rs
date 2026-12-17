@@ -78,7 +78,7 @@ fn class_of(s: &str) -> Result<Class, ManifestError> {
 
 /// Umgekehrte Punkt-Notation, mindestens zwei Segmente: `shell.ross`,
 /// `game.raider`. Kleingebunden, Segmente starten mit Kleinbuchstaben.
-fn valid_name(s: &str) -> bool {
+pub(crate) fn valid_name(s: &str) -> bool {
     if s.len() < 3 || s.len() > 64 || !s.contains('.') {
         return false;
     }

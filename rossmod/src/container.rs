@@ -45,14 +45,15 @@ pub struct Entry {
 }
 
 /// Pfadregeln (§5 read-only-Binary-Baum): nur relativ, nur druckbar ASCII,
-/// kein `..`, kein führendes `/`, keine leeren Segmente, höchstens 255 Byte.
+/// kein `..`, kein `.`, kein führendes `/`, keine leeren Segmente,
+/// höchstens 255 Byte.
 fn path_ok(p: &[u8]) -> bool {
     if p.is_empty() || p.len() > 255 || p[0] == b'/' {
         return false;
     }
     p.iter().all(|c| c.is_ascii_graphic() || *c == b' ')
         && p.split(|c| *c == b'/')
-            .all(|seg| seg != b".." && !seg.is_empty())
+            .all(|seg| seg != b".." && seg != b"." && !seg.is_empty())
 }
 
 fn take_u32(buf: &[u8], at: &mut usize) -> Result<usize, ContainerError> {
@@ -126,14 +127,28 @@ pub struct Package<'a> {
 
 impl Package<'_> {
     /// Serialisiert, hasht die Inhaltsregion und signiert in einem Zug.
-    pub fn pack(&self, digester: &dyn Digester, signer: &dyn Signer) -> Vec<u8> {
+    /// Fehler statt stiller Header-Abschneidung: ein Bild, das die eigenen
+    /// Grenzen nicht einhält, wird nie geschrieben.
+    pub fn pack(
+        &self,
+        digester: &dyn Digester,
+        signer: &dyn Signer,
+    ) -> Result<Vec<u8>, ContainerError> {
+        if self.manifest.is_empty() || self.manifest.len() > MAX_MANIFEST {
+            return Err(ContainerError::BadField("manifest_len"));
+        }
+        if self.entries.is_empty() || self.entries.len() > MAX_FILES {
+            return Err(ContainerError::BadField("n_files"));
+        }
         let mut body = Vec::new();
         body.extend_from_slice(MAGIC);
         body.extend_from_slice(&(self.manifest.len() as u32).to_le_bytes());
         body.extend_from_slice(self.manifest);
         body.extend_from_slice(&(self.entries.len() as u32).to_le_bytes());
         for e in &self.entries {
-            debug_assert!(path_ok(&e.path), "nur sichere Pfade verpacken");
+            if !path_ok(&e.path) {
+                return Err(ContainerError::BadPath);
+            }
             body.extend_from_slice(&(e.path.len() as u16).to_le_bytes());
             body.extend_from_slice(&e.path);
             body.extend_from_slice(&(e.data.len() as u32).to_le_bytes());
@@ -142,13 +157,22 @@ impl Package<'_> {
         let digest = digester.digest(&body);
         let sig = signer.sign(&digest);
         let id = signer.key_id();
+        if id.is_empty() {
+            return Err(ContainerError::BadField("key_id"));
+        }
         let mut block = Vec::new();
+        if id.len() > u16::MAX as usize {
+            return Err(ContainerError::BadField("key_id"));
+        }
         block.extend_from_slice(&(id.len() as u16).to_le_bytes());
         block.extend_from_slice(&id);
         block.extend_from_slice(&sig);
+        if block.len() > MAX_SIG_BLOCK {
+            return Err(ContainerError::BadField("sig_block"));
+        }
         body.extend_from_slice(&(block.len() as u32).to_le_bytes());
         body.extend_from_slice(&block);
-        body
+        Ok(body)
     }
 
     /// Streng parsen: Struktur, Pfade, Längen — ohne Krypto.
@@ -163,7 +187,7 @@ impl Package<'_> {
         }
         let manifest = take_bytes(buf, &mut at, mlen)?.to_vec();
         let n = take_u32(buf, &mut at)?;
-        if n > MAX_FILES {
+        if n == 0 || n > MAX_FILES {
             return Err(ContainerError::BadField("n_files"));
         }
         let mut entries = Vec::new();
@@ -177,6 +201,16 @@ impl Package<'_> {
             let dlen = take_u32(buf, &mut at)?;
             let data = take_bytes(buf, &mut at, dlen)?.to_vec();
             entries.push(Entry { path, data });
+        }
+        // Doppelte Pfade verboten: sonst entscheidet die Entpack-Reihenfolge,
+        // welche Fassung gilt — ein Sicherheitsfaktor darf keine Reihenfolge
+        // brauchen. (n ist durch MAX_FILES begrenzt; Sortieren ist linear-ish.)
+        {
+            let mut pfade: Vec<&[u8]> = entries.iter().map(|e| e.path.as_slice()).collect();
+            pfade.sort_unstable();
+            if pfade.windows(2).any(|w| w[0] == w[1]) {
+                return Err(ContainerError::BadField("duplicate_path"));
+            }
         }
         let slen = take_u32(buf, &mut at)?;
         if slen == 0 || slen > MAX_SIG_BLOCK {
@@ -261,17 +295,67 @@ mod tests {
     }
 
     fn pack_test(manifest: &[u8], paths: &[(&[u8], &[u8])]) -> Vec<u8> {
-        let pkg = Package {
-            manifest,
-            entries: paths
-                .iter()
-                .map(|(p, d)| Entry {
-                    path: p.to_vec(),
-                    data: d.to_vec(),
-                })
-                .collect(),
+        let mut entries: Vec<Entry> = paths
+            .iter()
+            .map(|(p, d)| Entry {
+                path: p.to_vec(),
+                data: d.to_vec(),
+            })
+            .collect();
+        if entries.is_empty() {
+            entries.push(Entry {
+                path: b"bin/main".to_vec(),
+                data: Vec::new(),
+            });
+        }
+        Package { manifest, entries }
+            .pack(&Toy, &ToySigner)
+            .expect("pack")
+    }
+
+    #[test]
+    fn pack_verweigert_eigene_grenzen_statt_sie_still_abszuschneiden() {
+        let lang = vec![b'a'; 300]; // > 255: das u16-Feld wuerfe still ab
+        let p = Package {
+            manifest: b"name",
+            entries: alloc::vec![Entry {
+                path: lang,
+                data: Vec::new()
+            }],
         };
-        pkg.pack(&Toy, &ToySigner)
+        assert_eq!(p.pack(&Toy, &ToySigner), Err(ContainerError::BadPath));
+        // leeres Manifest und keine Dateien sind ebenfalls harte Fehler
+        let p = Package {
+            manifest: b"",
+            entries: alloc::vec![Entry {
+                path: b"x".to_vec(),
+                data: Vec::new()
+            }],
+        };
+        assert!(p.pack(&Toy, &ToySigner).is_err());
+        let p = Package {
+            manifest: b"m",
+            entries: Vec::new(),
+        };
+        assert!(p.pack(&Toy, &ToySigner).is_err());
+    }
+
+    #[test]
+    fn doppelte_pfade_und_punktsegmente_verboten() {
+        // handgebaut, damit die Signatur nicht im Weg steht
+        let buf = handcrafted(b"name = \"a.b\"", &[(b"a/b", b"1"), (b"a/b", b"2")]);
+        assert!(matches!(
+            Package::inspect(&buf),
+            Err(ContainerError::BadField("duplicate_path"))
+        ));
+        for p in [&b"./x"[..], b"a/./b", b"."] {
+            let buf = handcrafted(b"name = \"a.b\"", &[(p, b"1")]);
+            assert_eq!(
+                Package::inspect(&buf),
+                Err(ContainerError::BadPath),
+                "{p:?}"
+            );
+        }
     }
 
     #[test]
