@@ -1,0 +1,8 @@
+[package]
+name = "rossnvme"
+version = "0.0.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Ross NVMe-Hostkern (§7): synchroner Admin-/IO-Pfad mit strenger Feldpruefung — reine no_std-Logik auf einer Geraet-Naht, pruefbar gegen einen Mock-Controller."
+
+[dependencies]

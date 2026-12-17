@@ -35,7 +35,11 @@ Controller).
 > steht das GUI-Grundfundament: a11y-Baum nach AccessKit-Vokabular mit
 > erzwungenen Grundgesetzen (ein Aktionsraum für alle vier Bedienwege,
 > geprüfter Baum statt Halbwahrheit) und String-Schlüsseln statt hartem Text
-> ([`rossgui`](rossgui), §21).
+> ([`rossgui`](rossgui), §21). Und seit M2-9 spricht
+> [`rossnvme`](rossnvme) NVMe in reiner, no_std-Prüflogik — NVM-Profil-Tore,
+> PRP-Deckel, MDTS-Grenzen, TRIM per Dataset Management, geprüfte
+> Poll-Budgets, bewiesen gegen einen Skript-Controller als unabhängige
+> Zweit-Implementierung; das PCIe-Andock im Kernel folgt.
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
 > (auch [auf Englisch](docs/00-zielbild-en.md)); Details:
 > [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md),
@@ -43,7 +47,8 @@ Controller).
 > [`docs/03-block-and-gpt.md`](docs/03-block-and-gpt.md),
 > [`docs/04-zram-and-scratch.md`](docs/04-zram-and-scratch.md),
 > [`docs/05-btrfs-lesen.md`](docs/05-btrfs-lesen.md),
-> [`docs/06-gui-grundfundament.md`](docs/06-gui-grundfundament.md).
+> [`docs/06-gui-grundfundament.md`](docs/06-gui-grundfundament.md),
+> [`docs/07-nvme-logic.md`](docs/07-nvme-logic.md).
 
 ## Was Ross anders macht
 

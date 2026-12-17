@@ -33,7 +33,11 @@ rollback) and accessible by design (keyboard, voice, screen reader, controller).
 > M2-8 the GUI foundation stands: an a11y tree in AccessKit vocabulary with
 > enforced ground rules (one action space for all four input paths, a checked
 > tree instead of half-truths) and string keys instead of hardcoded text
-> ([`rossgui`](rossgui), §21).
+> ([`rossgui`](rossgui), §21). And since M2-9
+> [`rossnvme`](rossnvme) speaks NVMe as pure no_std logic — NVM profile
+> gates, PRP caps, MDTS limits, TRIM via Dataset Management, bounded poll
+> loops — proven against a scripted controller as an independent second
+> implementation; the kernel PCIe docking follows.
 > Architecture spec: [`docs/00-zielbild-en.md`](docs/00-zielbild-en.md)
 > (also available [in German](docs/00-zielbild-de.md)); mechanism details:
 > [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md),
@@ -41,7 +45,8 @@ rollback) and accessible by design (keyboard, voice, screen reader, controller).
 > [`docs/03-block-and-gpt.md`](docs/03-block-and-gpt.md),
 > [`docs/04-zram-and-scratch.md`](docs/04-zram-and-scratch.md),
 > [`docs/05-btrfs-lesen.md`](docs/05-btrfs-lesen.md),
-> [`docs/06-gui-grundfundament.md`](docs/06-gui-grundfundament.md).
+> [`docs/06-gui-grundfundament.md`](docs/06-gui-grundfundament.md),
+> [`docs/07-nvme-logic.md`](docs/07-nvme-logic.md).
 
 ## What makes Ross different
 
