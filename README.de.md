@@ -31,14 +31,19 @@ Controller).
 > [`rossbtrfs`](rossbtrfs) Btrfs-Bilder sicher aus — nur SINGLE, nur CRC32C,
 > Prüfsumme vor jedem Feldwort, geprüft an einem goldenen Bild aus
 > unabhängiger Zweit-Implementierung. In M2 wachsen darauf
-> Gerätetreiber (Platte, Ton, Netz), Btrfs-Root und GUI-Toolkit.
+> Gerätetreiber (Platte, Ton, Netz), Btrfs-Root und GUI-Toolkit. Seit M2-8
+> steht das GUI-Grundfundament: a11y-Baum nach AccessKit-Vokabular mit
+> erzwungenen Grundgesetzen (ein Aktionsraum für alle vier Bedienwege,
+> geprüfter Baum statt Halbwahrheit) und String-Schlüsseln statt hartem Text
+> ([`rossgui`](rossgui), §21).
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
 > (auch [auf Englisch](docs/00-zielbild-en.md)); Details:
 > [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md),
 > [`docs/02-updates-and-audio.md`](docs/02-updates-and-audio.md),
 > [`docs/03-block-and-gpt.md`](docs/03-block-and-gpt.md),
 > [`docs/04-zram-and-scratch.md`](docs/04-zram-and-scratch.md),
-> [`docs/05-btrfs-lesen.md`](docs/05-btrfs-lesen.md).
+> [`docs/05-btrfs-lesen.md`](docs/05-btrfs-lesen.md),
+> [`docs/06-gui-grundfundament.md`](docs/06-gui-grundfundament.md).
 
 ## Was Ross anders macht
 

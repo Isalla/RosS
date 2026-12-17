@@ -74,7 +74,7 @@ the browser guest via virtio-sound (M6), speech output (§21).
 | zRAM pool + LZ77 + scratch slots (cleared every boot, §7) | ✅ `rosszram` (M2-6, [docs/04](04-zram-and-scratch.md)) |
 | network ports | M2 — needs device stack |
 | device drivers (HDA/USB sound, NVMe) | M2 |
-| GUI toolkit (egui) with a11y tree + string keys (§21) | M2 |
+| GUI toolkit (egui) with a11y tree + string keys (§21) | 🟨 `rossgui` (M2-8, [docs/06](06-gui-grundfundament.md)) — a11y tree + i18n core done; egui backend needs GPU/compositor (M3) |
 
 ## Tests
 

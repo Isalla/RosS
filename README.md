@@ -29,14 +29,19 @@ rollback) and accessible by design (keyboard, voice, screen reader, controller).
 > [`rossbtrfs`](rossbtrfs) reads Btrfs images safely — SINGLE profile only,
 > CRC32C only, checksum before any field word, proven against a golden image
 > built by an independent second implementation. Device drivers (disk,
-> sound, net), the Btrfs root and the GUI toolkit build on top in M2.
+> sound, net), the Btrfs root and the GUI toolkit build on top in M2. Since
+> M2-8 the GUI foundation stands: an a11y tree in AccessKit vocabulary with
+> enforced ground rules (one action space for all four input paths, a checked
+> tree instead of half-truths) and string keys instead of hardcoded text
+> ([`rossgui`](rossgui), §21).
 > Architecture spec: [`docs/00-zielbild-en.md`](docs/00-zielbild-en.md)
 > (also available [in German](docs/00-zielbild-de.md)); mechanism details:
 > [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md),
 > [`docs/02-updates-and-audio.md`](docs/02-updates-and-audio.md),
 > [`docs/03-block-and-gpt.md`](docs/03-block-and-gpt.md),
 > [`docs/04-zram-and-scratch.md`](docs/04-zram-and-scratch.md),
-> [`docs/05-btrfs-lesen.md`](docs/05-btrfs-lesen.md).
+> [`docs/05-btrfs-lesen.md`](docs/05-btrfs-lesen.md),
+> [`docs/06-gui-grundfundament.md`](docs/06-gui-grundfundament.md).
 
 ## What makes Ross different
 

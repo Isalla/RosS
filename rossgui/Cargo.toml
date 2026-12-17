@@ -1,0 +1,8 @@
+[package]
+name = "rossgui"
+version = "0.0.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Ross GUI-Grundfundament (§21): a11y-Baum, String-Schluessel, Aktionsraum — reine no_std-Logik, vier Bedienwege, ein Pfad."
+
+[dependencies]
