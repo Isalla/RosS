@@ -35,12 +35,25 @@ mod efi {
 
         uefi::println!("Ross kernel M0 — Long Mode erreicht.");
         uefi::println!("Ross = Rust open source System (GPL-3.0)");
+
+        // Feuerprobe des Modul-Mechanismus auf diesem Target (dieselbe
+        // Routine wie im Host-Test): no_std + alloc durch echten Code.
+        let mechanismus_ok = match ross_kernel::mechanism_selftest() {
+            Ok(teile) => {
+                uefi::println!("Modul-Mechanismus: Selbsttest OK ({teile}).");
+                true
+            }
+            Err(fehler) => {
+                uefi::println!("Modul-Mechanismus: SELBSTTEST FEHLER: {fehler}");
+                false
+            }
+        };
         uefi::println!("Als Nächstes: Interrupts, erster Task.");
 
         // Der Bildschirm-Banner kommt zum Schluss: jeder spaetere println!
         // wuerde zurueck ins Firmware-Textkonsolen-Rendering zeichnen und die
         // gemalten Pixel wieder ueberschreiben.
-        if splash::banner(&st).is_err() {
+        if splash::banner(&st, mechanismus_ok).is_err() {
             uefi::println!("GOP: kein zeichenbarer Bildschirm — serieller Leitstand bleibt.");
         }
 
@@ -59,9 +72,14 @@ mod efi {
     const FONT: &[(u8, [u8; 8])] = &[
         (b' ', [0; 8]),
         (b'0', [0x38, 0x44, 0x8A, 0x92, 0xA2, 0x44, 0x38, 0x00]),
+        (b'A', [0x38, 0x44, 0x82, 0x82, 0xFE, 0x82, 0x82, 0x00]),
+        (b'C', [0x3C, 0x42, 0x80, 0x80, 0x80, 0x42, 0x3C, 0x00]),
         (b'D', [0xF8, 0x84, 0x82, 0x82, 0x82, 0x84, 0xF8, 0x00]),
         (b'E', [0xFC, 0x80, 0x80, 0xF8, 0x80, 0x80, 0xFC, 0x00]),
+        (b'F', [0xFC, 0x80, 0x80, 0xF8, 0x80, 0x80, 0x80, 0x00]),
         (b'G', [0x3C, 0x42, 0x80, 0x8E, 0x82, 0x42, 0x3C, 0x00]),
+        (b'H', [0x82, 0x82, 0x82, 0xFE, 0x82, 0x82, 0x82, 0x00]),
+        (b'I', [0xFE, 0x18, 0x18, 0x18, 0x18, 0x18, 0xFE, 0x00]),
         (b'K', [0x84, 0x88, 0x90, 0xE0, 0x90, 0x88, 0x84, 0x00]),
         (b'L', [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0xFC, 0x00]),
         (b'M', [0x82, 0xC6, 0xAA, 0x92, 0x82, 0x82, 0x82, 0x00]),
@@ -136,7 +154,7 @@ mod efi {
             }
         }
 
-        pub fn banner(st: &SystemTable<Boot>) -> Result<(), ()> {
+        pub fn banner(st: &SystemTable<Boot>, mechanismus_ok: bool) -> Result<(), ()> {
             let bs = st.boot_services();
             let handle = bs
                 .get_handle_for_protocol::<GraphicsOutput>()
@@ -149,12 +167,18 @@ mod efi {
 
             let l1 = b"ROSS KERNEL M0";
             let l2 = b"LONG MODE OK";
+            let l3: &[u8] = if mechanismus_ok {
+                b"MECHANISM OK"
+            } else {
+                b"MECHANISM FAIL"
+            };
             let tw1 = l1.len() * ADVANCE - 2 * SCALE;
             let tw2 = l2.len() * ADVANCE - 2 * SCALE;
+            let tw3 = l3.len() * ADVANCE - 2 * SCALE;
             // Zu kleiner Schirm: Malen sauber verweigern statt an usize-
             // Unterlauf (Release: Wraparound) zu glauben. Ab M1 meldet das
             // der Fehlerpfad des Kernels, hier gilt: kein Zeichen, kein Panic.
-            if w < tw1 + 4 * SCALE || h < 24 * SCALE {
+            if w < tw1 + 4 * SCALE || h < 40 * SCALE {
                 return Err(());
             }
 
@@ -162,14 +186,26 @@ mod efi {
             let mut buf = vec![BltPixel::new(24, 16, 13); w * h];
             let white = BltPixel::new(240, 238, 235);
             let fox = BltPixel::new(232, 89, 12);
+            let rot = BltPixel::new(205, 64, 48);
 
             let y1 = h / 2 - 10 * SCALE;
             let ybar = h / 2 - SCALE;
             let y2 = h / 2 + 3 * SCALE;
+            let y3 = h / 2 + 12 * SCALE; // Zeilenhoehe ist 8*SCALE — klare Lücke
 
             text(&mut buf, w, l1, (w - tw1) / 2, y1, white);
             rect(&mut buf, w, (w - tw1) / 2, ybar, tw1, SCALE, fox);
             text(&mut buf, w, l2, (w - tw2) / 2, y2, fox);
+            // Zeile 3 fuehrt den Selbsttest sichtbar vor — eine Maschine, die
+            // ihre eigenen Regeln nicht mehr prueft, darf das nicht unbemerkt tun.
+            text(
+                &mut buf,
+                w,
+                l3,
+                (w - tw3) / 2,
+                y3,
+                if mechanismus_ok { white } else { rot },
+            );
 
             gop.blt(BltOp::BufferToVideo {
                 buffer: &mut buf,

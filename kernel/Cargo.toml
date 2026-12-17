@@ -21,6 +21,9 @@ default = []
 efi = ["dep:uefi"]
 
 [dependencies]
+rosslib = { path = "../rosslib" }
+rossmod = { path = "../rossmod" }
+rossaudio = { path = "../rossaudio" }
 
 # uefi wird nur auf dem UEFI-Target benoetigt (isolierte .tools-Toolchain).
 # panic_handler: das Crate uebernimmt Panics (Meldung + Shutdown) — Ross
