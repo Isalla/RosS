@@ -87,6 +87,8 @@ def main():
     # Optionale second-Datei im Root (z. B. startup.nsh fuer Shell-Probes)
     startup_data = None
     if len(sys.argv) > 4 and sys.argv[4] == "--startup":
+        if len(sys.argv) < 6:
+            sys.exit("usage: --startup braucht einen Dateipfad als sechsten Punkt")
         startup_data = open(sys.argv[5], "rb").read()
     startup_c = file_c + file_clusts
     startup_clusts = (

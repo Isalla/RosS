@@ -100,9 +100,9 @@ mod efi {
         fn text(buf: &mut [BltPixel], w: usize, s: &[u8], x0: usize, y0: usize, color: BltPixel) {
             for (i, &c) in s.iter().enumerate() {
                 let rows = glyph(c);
-                for r in 0..8 {
+                for (r, &row) in rows.iter().enumerate() {
                     for b in 0..8 {
-                        if (rows[r] >> (7 - b)) & 1 == 1 {
+                        if (row >> (7 - b)) & 1 == 1 {
                             for dy in 0..SCALE {
                                 for dx in 0..SCALE {
                                     px(
@@ -139,15 +139,22 @@ mod efi {
             let info = gop.current_mode_info();
             let (w, h) = info.resolution();
 
+            let l1 = b"ROSS KERNEL M0";
+            let l2 = b"LONG MODE OK";
+            let tw1 = l1.len() * ADVANCE - 2 * SCALE;
+            let tw2 = l2.len() * ADVANCE - 2 * SCALE;
+            // Zu kleiner Schirm: Malen sauber verweigern statt an usize-
+            // Unterlauf (Release: Wraparound) zu glauben. Ab M1 meldet das
+            // der Fehlerpfad des Kernels, hier gilt: kein Zeichen, kein Panic.
+            if w < tw1 + 4 * SCALE || h < 24 * SCALE {
+                return Err(());
+            }
+
             // Puffer in Fuchsbau-Dunkel, Texte in Knochenweiss und Fuchsorange.
             let mut buf = vec![BltPixel::new(24, 16, 13); w * h];
             let white = BltPixel::new(240, 238, 235);
             let fox = BltPixel::new(232, 89, 12);
 
-            let l1 = b"ROSS KERNEL M0";
-            let l2 = b"LONG MODE OK";
-            let tw1 = l1.len() * ADVANCE - 2 * SCALE;
-            let tw2 = l2.len() * ADVANCE - 2 * SCALE;
             let y1 = h / 2 - 10 * SCALE;
             let ybar = h / 2 - SCALE;
             let y2 = h / 2 + 3 * SCALE;

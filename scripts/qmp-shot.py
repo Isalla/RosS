@@ -47,7 +47,9 @@ def ppm_to_png(ppm_path, png_path):
         vals.append(int(data[pos:end]))
         pos = end
     pos += 1  # ein Whitespace (usually \n) vor den Bilddaten
-    w, h, _maxval = vals
+    w, h, maxval = vals
+    if maxval != 255:
+        raise SystemExit(f"unerwarteter PPM-Maximalwert {maxval} (erwartet 255)")
     raw = data[pos:]
     comp = zlib.compress(
         b"".join(b"\x00" + raw[y * w * 3:(y + 1) * w * 3] for y in range(h)), 6
@@ -68,8 +70,10 @@ def ppm_to_png(ppm_path, png_path):
 
 
 def main():
+    if len(sys.argv) not in (3, 4):
+        sys.exit("usage: qmp-shot.py <qmp.sock> (<out.ppm> <out.png> | --quit)")
     sock_path = sys.argv[1]
-    quit_only = len(sys.argv) > 2 and sys.argv[2] == "--quit"
+    quit_only = sys.argv[2] == "--quit"
     s = socket.socket(socket.AF_UNIX)
     s.settimeout(20)
     s.connect(sock_path)

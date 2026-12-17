@@ -9,6 +9,7 @@
 set -euo pipefail
 
 ROSS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+mkdir -p "$ROSS/.tools"   # mktemp-Template unten braucht das Verzeichnis
 PREFIX="$ROSS/.tools/qemu"
 TMP="$(mktemp -d "$ROSS/.tools/qemu-debs.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
@@ -34,7 +35,11 @@ cp -n "$PREFIX"/usr/share/seabios/*.bin "$PREFIX/usr/share/qemu/" 2>/dev/null ||
 echo "== Funktionspruefung =="
 export LD_LIBRARY_PATH="$PREFIX/usr/lib/x86_64-linux-gnu"
 missing=$(ldd "$PREFIX/usr/bin/qemu-system-x86_64" | grep "not found" || true)
-[[ -n "$missing" ]] && { echo "Fehlende Libs:"; echo "$missing"; exit 1; }
+if [[ -n "$missing" ]]; then
+  echo "Fehlende Libs:"
+  echo "$missing"
+  exit 1
+fi
 "$PREFIX/usr/bin/qemu-system-x86_64" --version | head -1
 ls "$PREFIX/usr/share/OVMF/OVMF_CODE_4M.fd" >/dev/null && echo "OVMF ok"
 echo "QEMU_SETUP_OK"
