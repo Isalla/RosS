@@ -417,6 +417,37 @@ mod efi {
                 .map(|l| l.scratch.first_lba)
         }
 
+        /// Rollen-Karte einer Ross-Platte (M2-13): die LBA-Bereiche aller
+        /// §8-Rollen, State und Depot optional. Grundlage der A/B-Bahn.
+        /// (Der Scratch-Bereich steht separat bei `scratch_anfang`.)
+        #[derive(Copy, Clone, Debug)]
+        pub struct Rollenkarte {
+            pub root_a: (u64, u64),
+            pub root_b: (u64, u64),
+            pub state: Option<u64>,
+            pub depot: Option<(u64, u64)>,
+        }
+
+        impl Rollenkarte {
+            /// LBA-Bereich der Root-Partition eines Slots.
+            pub fn root_fuer(&self, slot: rosslib::Slot) -> (u64, u64) {
+                match slot {
+                    rosslib::Slot::A => self.root_a,
+                    rosslib::Slot::B => self.root_b,
+                }
+            }
+        }
+
+        pub fn rollenkarte(dev: &dyn BlockDevice) -> Option<Rollenkarte> {
+            let l = gpt::parse(dev).ok().and_then(|t| plan::resolve(&t).ok())?;
+            Some(Rollenkarte {
+                root_a: (l.root_a.first_lba, l.root_a.last_lba),
+                root_b: (l.root_b.first_lba, l.root_b.last_lba),
+                state: l.state.map(|p| p.first_lba),
+                depot: l.depot.map(|p| (p.first_lba, p.last_lba)),
+            })
+        }
+
         /// Alle BlockIO-Geraete aufraeumen und jedem eine Ross-GPT-Pruefung
         /// antun. Meldungen gehen auf die serielle Konsole; ein Fehler hier
         /// kippt den Boot nie — Unwissenheit ist heute noch erlaubter Zustand,
@@ -477,9 +508,17 @@ mod efi {
     mod nvme {
         use super::disks;
         use alloc::format;
+        use alloc::string::String;
+        use alloc::vec;
         use core::cell::RefCell;
         use core::ffi::c_void;
+        use rossblk::zustand::{Bootzustand, MAX_VERSUCHE};
         use rossblk::{BlockDevice, BlockError};
+        use rossbtrfs::Btrfs;
+        use rosslib::Slot;
+        use rossmod::container::{Digester, Package, SignatureVerifier};
+        use rossmod::depot;
+        use rossmod::update::{parse_descriptor, Target};
         use rossnvme::{Fehler, Geraet, Konfig, Treiber};
         use uefi::proto::unsafe_protocol;
         use uefi::table::boot::{
@@ -884,6 +923,7 @@ mod efi {
             };
             disks::platten_nennen(&platte, "NVMe (eigen)");
             schreibpfad_feuerprobe(&mut platte, &vid);
+            a_b_bahn(&mut platte, &vid);
         }
 
         /// M2-12 Feuerprobe des Schreibwegs: 4 KiB Muster durch Ross'
@@ -914,6 +954,300 @@ mod efi {
             uefi::println!(
                 "NVMe ({vid}): Schreibpfad OK — 4 KiB Muster in Scratch (LBA {scratch}) geschrieben und zurueckgelesen."
             );
+        }
+
+        // ---- A/B-Bahn auf echtem Medium (M2-13, §8) --------------------------
+        //
+        // Zustand (rossblk::zustand) auf der State-Partition, Depot
+        // (rossmod::depot) auf der Depot-Partition, Schreiben durch den
+        // eigenen IO-Ring. Pruefreihenfolge ist Sicherheitsentscheidung:
+        // Pruefsumme (Transport), dann Signatur (Bindung), dann Struktur,
+        // dann Anti-Rollback — erst danach wird ein Byte geschrieben.
+
+        fn slot_name(s: Slot) -> &'static str {
+            match s {
+                Slot::A => "A",
+                Slot::B => "B",
+            }
+        }
+
+        /// Platzhalter-Backend, bis die echten Krypto-Crates freigegeben
+        /// sind: derselbe Toy-Backend wie die Container-Tests (FNV-1a-64,
+        /// Signatur = Digest, Schluessel "verlag-1"). Die MECHANIK —
+        /// Pruefreihenfolge, Pfade, Boden, Rueckfall — ist real und wird
+        /// hier auf echtem Medium bewiesen; die Staerke kommt mit dem
+        /// Backend-Tausch, das Format bleibt (docs/08).
+        struct Platzhalter;
+        impl Digester for Platzhalter {
+            fn digest(&self, data: &[u8]) -> [u8; 32] {
+                let mut h = 0xcbf2_9ce4_8422_2325u64;
+                for &b in data {
+                    h ^= b as u64;
+                    h = h.wrapping_mul(0x1000_0000_01b3);
+                }
+                let mut out = [0u8; 32];
+                out[..8].copy_from_slice(&h.to_le_bytes());
+                out
+            }
+        }
+
+        struct Verlagspruefer;
+        impl SignatureVerifier for Verlagspruefer {
+            fn verify(&self, key_id: &[u8], digest: &[u8; 32], sig: &[u8]) -> bool {
+                key_id == b"verlag-1" && sig == digest
+            }
+        }
+
+        /// Beweist, dass ein Slot ein bootfaehiges Ross-Bild traegt: Btrfs
+        /// mounten, Wurzelverzeichnis lesen und den Text von `/hallo.txt`
+        /// zurueckgeben. Ein Slot, der das nicht liefert, ist kein System —
+        /// halbe Wahrheit fuehrt zu keinem/bootfaehig-Protokoll.
+        fn slot_bild(platte: &dyn BlockDevice, lba: u64) -> Option<String> {
+            let fs = Btrfs::oeffnen(platte, lba).ok()?;
+            fs.liste("/").ok()?;
+            let mut puffer = [0u8; 64];
+            let n = fs.lies_datei("/hallo.txt", &mut puffer).ok()?;
+            let text = core::str::from_utf8(&puffer[..n]).ok()?;
+            Some(String::from(text.trim_end()))
+        }
+
+        /// Liest das Depot und legt das Paket, wenn es alles uebersteht, auf
+        /// den inaktiven Slot: Pruefsumme -> Signatur -> Struktur ->
+        /// Anti-Rollback -> Groesse -> Schreiben -> Ruecklesung -> Vormerkung.
+        /// Jeder Fehlschlag benannt, keinesfalls ein Byte geschrieben.
+        fn depot_anlegen(
+            platte: &mut NvmePlatte<'_>,
+            karte: &disks::Rollenkarte,
+            zustand: &mut Bootzustand,
+            state_lba: u64,
+            vid: &str,
+        ) {
+            let Some((depot_first, depot_last)) = karte.depot else {
+                uefi::println!("NVMe ({vid}): A/B-Depot: keins (Rolle fehlt).");
+                return;
+            };
+            let kapazitaet = (depot_last - depot_first + 1) * 512;
+            let mut kopf = [0u8; depot::KOPF_GROESSE];
+            if platte.read_blocks(depot_first, &mut kopf).is_err() {
+                uefi::println!("NVMe ({vid}): A/B-Depot: Kopf unlesbar.");
+                return;
+            }
+            let Some(k) = depot::kopf_lesen(&kopf, kapazitaet) else {
+                uefi::println!("NVMe ({vid}): A/B-Depot: keins.");
+                return;
+            };
+            // Laenge in LBAs aufrunden — die Scheibe spricht nur ganze LBAs.
+            let runden = (k.paket_len as usize).div_ceil(512) * 512;
+            let mut puffer = vec![0u8; runden];
+            if platte.read_blocks(depot_first + 1, &mut puffer).is_err() {
+                uefi::println!("NVMe ({vid}): A/B-Depot: Paketbody unlesbar.");
+                return;
+            }
+            let paket = &puffer[..k.paket_len as usize];
+            if !depot::paket_passt(&k, paket) {
+                uefi::println!("NVMe ({vid}): A/B-Depot: Pruefsumme falsch — Paket ignoriert.");
+                return;
+            }
+            if Package::verify_signature(paket, &Verlagspruefer, &Platzhalter).is_err() {
+                uefi::println!("NVMe ({vid}): A/B-Depot: Signatur verworfen — Paket ignoriert.");
+                return;
+            }
+            let Ok(inhalt) = Package::inspect(paket) else {
+                uefi::println!("NVMe ({vid}): A/B-Depot: Struktur verworfen — Paket ignoriert.");
+                return;
+            };
+            let Ok(m) = parse_descriptor(core::str::from_utf8(&inhalt.manifest).unwrap_or(""))
+            else {
+                uefi::println!("NVMe ({vid}): A/B-Depot: Deskriptor unlesbar — Paket ignoriert.");
+                return;
+            };
+            if !matches!(m.target, Target::Kernel) {
+                uefi::println!("NVMe ({vid}): A/B-Depot: Ziel ist nicht Kernel — ignoriert.");
+                return;
+            }
+            if m.nonce <= zustand.boden_nonce {
+                uefi::println!(
+                    "NVMe ({vid}): A/B-Depot: nonce {} <= Boden {} — Anti-Rollback verwirft.",
+                    m.nonce,
+                    zustand.boden_nonce
+                );
+                return;
+            }
+            let Some(eintrag) = inhalt.entries.iter().find(|e| e.path == b"root.bin") else {
+                uefi::println!("NVMe ({vid}): A/B-Depot: root.bin fehlt — Paket ignoriert.");
+                return;
+            };
+            let ziel = match zustand.aktiv {
+                Slot::A => Slot::B,
+                Slot::B => Slot::A,
+            };
+            let (ziel_first, ziel_last) = karte.root_fuer(ziel);
+            let kapazitaet = (ziel_last - ziel_first + 1) * 512;
+            let daten = &eintrag.data;
+            if daten.is_empty()
+                || !daten.len().is_multiple_of(512)
+                || daten.len() as u64 > kapazitaet
+            {
+                uefi::println!(
+                    "NVMe ({vid}): A/B-Depot: root.bin unpassend ({} B) — Paket ignoriert.",
+                    daten.len()
+                );
+                return;
+            }
+            uefi::println!(
+                "NVMe ({vid}): A/B-Update: Signatur geprueft, nonce {} ueber Boden {}.",
+                m.nonce,
+                zustand.boden_nonce
+            );
+            if let Err(f) = platte.write_blocks(ziel_first, daten) {
+                uefi::println!(
+                    "NVMe ({vid}): A/B-Update: Schreiben auf Slot {} gescheitert — {f:?}.",
+                    slot_name(ziel)
+                );
+                return;
+            }
+            let mut zurueck = vec![0u8; daten.len()];
+            if platte.read_blocks(ziel_first, &mut zurueck).is_err() || zurueck != *daten {
+                uefi::println!(
+                    "NVMe ({vid}): A/B-Update: Ruecklesebild auf Slot {} weicht ab — Vormerkung unterbleibt.",
+                    slot_name(ziel)
+                );
+                return;
+            }
+            uefi::println!(
+                "NVMe ({vid}): A/B-Update: Slot {} geschrieben und zurueckgelesen ({} B).",
+                slot_name(ziel),
+                daten.len()
+            );
+            zustand.gut = zustand.aktiv;
+            zustand.aktiv = ziel;
+            zustand.versuche = MAX_VERSUCHE;
+            zustand.anhaenge_nonce = m.nonce;
+            zustand.generation += 1;
+            match zustand.schreibe(platte, state_lba) {
+                Ok(()) => uefi::println!(
+                    "NVMe ({vid}): A/B-Update: Slot {} vorgemerkt ({} Versuche).",
+                    slot_name(ziel),
+                    zustand.versuche
+                ),
+                Err(f) => uefi::println!(
+                    "NVMe ({vid}): A/B-Update: Slot {} steht, doch der Zustand blieb nicht — {f:?}.",
+                    slot_name(ziel)
+                ),
+            }
+        }
+
+        /// Der ganze A/B-Ablauf eines Boots: Zustand lesen, versuchten
+        /// Anhang entscheiden (bestaetigen/verfallenzzaehlen/rueckfallen),
+        /// dann — nur auf ungestoertem Boot — das Depot anlegen.
+        fn a_b_bahn(platte: &mut NvmePlatte<'_>, vid: &str) {
+            let Some(karte) = disks::rollenkarte(platte) else {
+                uefi::println!("NVMe ({vid}): kein Ross-Layout — A/B-Bahn aus.");
+                return;
+            };
+            let Some(state_lba) = karte.state else {
+                uefi::println!("NVMe ({vid}): keine State-Rolle — A/B-Bahn aus.");
+                return;
+            };
+            let mut zustand = match Bootzustand::lies(platte, state_lba) {
+                Some(z) => z,
+                None => {
+                    uefi::println!(
+                        "NVMe ({vid}): A/B-Zustand: keins gelesen — Annahme Slot A (Neutral)."
+                    );
+                    Bootzustand::anfang()
+                }
+            };
+            // Ein anhaengender Versuch: der Zaehler faellt sofort und wird
+            // festgehalten — ein Absturz mitten im Versuch verbraucht ihn.
+            let war_anhaengig = zustand.versuche > 0;
+            if war_anhaengig {
+                zustand.versuche -= 1;
+                zustand.generation += 1;
+                if let Err(f) = zustand.schreibe(platte, state_lba) {
+                    uefi::println!("NVMe ({vid}): A/B: Zustand nicht festgehalten — {f:?}.");
+                    return;
+                }
+            }
+            let lba_von = |s: Slot| karte.root_fuer(s).0;
+            match slot_bild(platte, lba_von(zustand.aktiv)) {
+                Some(text) => {
+                    uefi::println!(
+                        "NVMe ({vid}): A/B-System: Slot {} traegt das Bild ('{text}').",
+                        slot_name(zustand.aktiv)
+                    );
+                    if war_anhaengig {
+                        zustand.gut = zustand.aktiv;
+                        zustand.boden_nonce = zustand.boden_nonce.max(zustand.anhaenge_nonce);
+                        zustand.anhaenge_nonce = 0;
+                        zustand.versuche = 0;
+                        zustand.generation += 1;
+                        match zustand.schreibe(platte, state_lba) {
+                            Ok(()) => uefi::println!(
+                                "NVMe ({vid}): A/B-Update: Slot {} bestaetigt (Boden {}).",
+                                slot_name(zustand.aktiv),
+                                zustand.boden_nonce
+                            ),
+                            Err(f) => uefi::println!(
+                                "NVMe ({vid}): A/B-Update: bestaetigt im RAM, aber der Zustand blieb nicht — {f:?}."
+                            ),
+                        }
+                    }
+                }
+                None if zustand.versuche > 0 => uefi::println!(
+                    "NVMe ({vid}): A/B-Versuch: Slot {} scheitert, {} Versuche bleiben.",
+                    slot_name(zustand.aktiv),
+                    zustand.versuche
+                ),
+                None => {
+                    // Versuche verausgabt: Rettungsstand uebernehmen. Der
+                    // abgelehnte Nonce hebt den Boden — derselbe kaputte
+                    // Build wird nie wieder vorgemerkt.
+                    let bisher = zustand.aktiv;
+                    let ziel = if zustand.gut != bisher {
+                        zustand.gut
+                    } else {
+                        match bisher {
+                            Slot::A => Slot::B,
+                            Slot::B => Slot::A,
+                        }
+                    };
+                    match slot_bild(platte, lba_von(ziel)) {
+                        Some(text) => {
+                            zustand.boden_nonce = zustand.boden_nonce.max(zustand.anhaenge_nonce);
+                            zustand.anhaenge_nonce = 0;
+                            zustand.aktiv = ziel;
+                            zustand.gut = ziel;
+                            zustand.versuche = 0;
+                            zustand.generation += 1;
+                            let boden = zustand.boden_nonce;
+                            if let Err(f) = zustand.schreibe(platte, state_lba) {
+                                uefi::println!(
+                                    "NVMe ({vid}): A/B-Rueckfall: Zustand nicht festgehalten — {f:?}."
+                                );
+                            }
+                            uefi::println!(
+                                "NVMe ({vid}): A/B-Rueckfall: Slot {} bootet nicht — Rettungsstand {} uebernommen (Boden {boden}).",
+                                slot_name(bisher),
+                                slot_name(ziel)
+                            );
+                            uefi::println!(
+                                "NVMe ({vid}): A/B-System: Slot {} traegt das Bild ('{text}').",
+                                slot_name(ziel)
+                            );
+                        }
+                        None => uefi::println!(
+                            "NVMe ({vid}): A/B-Rueckfall: beide Slots unbrauchbar — kein bootfaehiges Bild."
+                        ),
+                    }
+                }
+            }
+            // Depot nur auf ungestoertem Boot anlegen — wer gerade einen
+            // Versuch kaempft oder rueckfaellt, faehrt kein zweites Gleis.
+            if war_anhaengig {
+                return;
+            }
+            depot_anlegen(platte, &karte, &mut zustand, state_lba, vid);
         }
 
         /// Namespace-Liste, Pruefung und IO-Queues — das Paket, das die

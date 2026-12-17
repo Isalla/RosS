@@ -21,12 +21,18 @@ Layout (alles SINGLE, ein Geraet, CRC32C, unkomprimiert):
 Deterministisch: feste Ids, Zeiten null, keine Zufallszahlen — dasselbe
 Skript baut bei jedem Aufruf bytegleich dasselbe Bild.
 
-Nutzung:  python3 scripts/mkbtrfs.py [<out.img>]   (Default: .tools/boot/btrfs.img)
+Nutzung:  python3 scripts/mkbtrfs.py [--v2] [<out.img>]  (Default: .tools/boot/btrfs.img)
 """
 
 import os
 import struct
 import sys
+
+# Flaggen (M2-13): --v2 baut die Inhaltsvariante fuer den A/B-Update-Test —
+# gleiches Geruest, anderer Dateitext. Deterministisch wie alles hier.
+ARGE = sys.argv[1:]
+V2 = "--v2" in ARGE
+POSIS = [a for a in ARGE if not a.startswith("--")]
 
 # ---------------------------------------------------------------- Konstanten
 BTRFS_MAGIC = 0x4D5F53665248425F
@@ -207,7 +213,7 @@ def baum_bauen(eintraege, ebene: int) -> bytearray:
 
 # ------------------------------------------------------------------- Inhalt
 DATEN_MUSTER = bytes((i * 7 + 13) % 251 for i in range(SEKTOREN))
-HALLO = b"Hallo Ross!\n"
+HALLO = b"Hallo Ross! v2\n" if V2 else b"Hallo Ross!\n"
 TIEF = b"tief\n"
 
 # FS-Baum: Inodes, Verweise, Verzeichniseintraege, Extents.
@@ -321,12 +327,12 @@ sb[0:4] = struct.pack("<I", crc32c(sb[32:]))  # Speicherspalte LE32 an [0..4)
 bild[SB_OFF : SB_OFF + SB_SIZE] = sb
 
 # ----------------------------------------------------------------- Ausgabe
-out = sys.argv[1] if len(sys.argv) > 1 else ".tools/boot/btrfs.img"
+out = POSIS[0] if POSIS else ".tools/boot/btrfs.img"
 os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
 with open(out, "wb") as fh:
     fh.write(bild)
 pruef = crc32c(bild)
 print(
     f"btrfs-Bild gebaut: {out} — {DISK_GROESSE} Bytes, "
-    f"{4} Baeume, {2} Chunks, crc32c={pruef:08X}"
+    f"{4} Baeume, {2} Chunks, crc32c={pruef:08X}" + (" (v2)" if V2 else "")
 )

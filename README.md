@@ -37,7 +37,17 @@ rollback) and accessible by design (keyboard, voice, screen reader, controller).
 > [`rossnvme`](rossnvme) speaks NVMe as pure no_std logic — NVM profile
 > gates, PRP caps, MDTS limits, TRIM via Dataset Management, bounded poll
 > loops — proven against a scripted controller as an independent second
-> implementation; the kernel PCIe docking follows.
+> implementation. Since M2-10 the kernel docks it directly (raw PciIo
+> binding, own IO ring past the firmware), M2-11 mounts the Btrfs root from
+> both slot partitions on real media and M2-12 writes through Ross' own
+> ring (scratch fire probe). Since M2-13 the signed A/B update path runs on
+> that media end to end: a persistent boot-state record
+> ([`rossblk::zustand`](rossblk/src/zustand.rs), second implementation
+> `scripts/mkstate.py`), a depot partition carrying one `.rpp` package
+> ([`rossmod::depot`](rossmod/src/depot.rs), built independently by
+> `scripts/mkupdate.py`, golden-image test), staging to the inactive slot,
+> and prove/confirm/rollback with an anti-rollback floor — accepted by a
+> three-boot `boot-qemu.sh` run on state-preserving media.
 > Architecture spec: [`docs/00-zielbild-en.md`](docs/00-zielbild-en.md)
 > (also available [in German](docs/00-zielbild-de.md)); mechanism details:
 > [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md),

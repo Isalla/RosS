@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
-# Ross M0: bootet ross-kernel.efi in der projekt-lokalen QEMU+OVMF-Umgebung
+# Ross Boot-Beweis: ross-kernel.efi in der projekt-lokalen QEMU+OVMF-Umgebung
 # (.tools/qemu, nur entpackt — nichts systemweit installiert).
 #
 # Nutzung:  scripts/boot-qemu.sh [--timeout SEK]
-# Erfolg:   Banner-Zeile in .tools/boot/serial.log UND Bildschirm-Banner als
-#           .tools/boot/screen.png (QEMU-Monitor-Screendump, keine GUI nötig).
+# Erfolg:   alle Selbsttest-Zeilen UND die M2-13-A/B-Bahn ueber drei Boote
+#           auf demselben, im Zustand erhaltenen NVMe-Medium:
+#           Boot 1 — Depot signiert geprueft, Slot B geschrieben, vorgemerkt;
+#           Boot 2 — anhaengiger Versuch: Slot B traegt das neue Bild,
+#                    bestaetigt, Anti-Rollback-Boden hebt sich;
+#           Boot 3 — Fehlerlage (hostseitig gesetzt: Slot-B-Bild geloescht,
+#                    pending B mit Versuchen): Rueckfall auf Rettungsstand A.
+#           Bildschrim-Banner als .tools/boot/screen.png (nur Boot 1).
 set -euo pipefail
 
 ROSS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -23,66 +29,116 @@ echo "== Kernel bauen (uefi-Target, .tools-Toolchain) =="
 "$CARGO_HOME/bin/cargo" build --release --target x86_64-unknown-uefi \
   -p ross-kernel --features efi 2>&1 | tail -1
 
-echo "== Ross-Testplatte bauen (GPT mit Root A/B + Scratch) =="
+echo "== Ross-Testplatte bauen (GPT mit Root A/B + Scratch + State + Depot) =="
 mkdir -p "$BOOT"
 python3 "$ROSS/scripts/mkbtrfs.py" "$BOOT/btrfs.img" >/dev/null
+python3 "$ROSS/scripts/mkbtrfs.py" --v2 "$BOOT/btrfs_v2.img" >/dev/null
+python3 "$ROSS/scripts/mkupdate.py" --in "$BOOT/btrfs_v2.img" --out "$BOOT/depot.bin" >/dev/null
 "$CARGO_HOME/bin/cargo" run --release -q -p rossblk --example mkgpt -- "$BOOT/ross-disk.img" --btrfs "$BOOT/btrfs.img"
 
 echo "== Fremd-Testplatte bauen (ESP + Windows/NTFS + WinRE + Linux/ext) =="
 "$CARGO_HOME/bin/cargo" run --release -q -p rossblk --example mkgpt -- "$BOOT/fremd-disk.img" --fremd
 
-echo "== NVMe-Testplatte bauen (Ross-Layout auf NVMe-Medium) =="
-"$CARGO_HOME/bin/cargo" run --release -q -p rossblk --example mkgpt -- "$BOOT/nvme-disk.img" --btrfs "$BOOT/btrfs.img"
+echo "== NVMe-Testplatte bauen (Ross-Layout + Depot auf NVMe-Medium) =="
+"$CARGO_HOME/bin/cargo" run --release -q -p rossblk --example mkgpt -- "$BOOT/nvme-disk.img" --btrfs "$BOOT/btrfs.img" --depot "$BOOT/depot.bin"
 
 echo "== ESP-Image bauen =="
-mkdir -p "$BOOT"
 EFI="$ROSS/target/x86_64-unknown-uefi/release/ross-kernel.efi"
 python3 "$ROSS/scripts/mkfat.py" "$BOOT/esp.img" "$EFI" EFI/BOOT/BOOTX64.EFI
 cp -f "$PREFIX/usr/share/OVMF/OVMF_CODE_4M.fd" "$BOOT/"
 cp -f "$PREFIX/usr/share/OVMF/OVMF_VARS_4M.fd" "$BOOT/OVMF_VARS_rw.fd"
-rm -f "$BOOT/serial.log" "$BOOT/qmp.sock" "$BOOT/screen.ppm" "$BOOT/screen.png"
+rm -f "$BOOT/serial.log" "$BOOT/serial-1.log" "$BOOT/serial-2.log" "$BOOT/serial-3.log" \
+      "$BOOT/qmp.sock" "$BOOT/screen.ppm" "$BOOT/screen.png"
 
-echo "== QEMU-Start (Screenshot nach ${BOOTWAIT}s, dann stoppen) =="
-# -qmp (nicht -monitor): echter JSON-Protokoll-Sockel, den qmp-shot.py versteht.
-"$PREFIX/usr/bin/qemu-system-x86_64" \
-  -L "$PREFIX/usr/share/qemu" \
-  -machine q35 -m 256 -display none -vga std -no-reboot -net none \
-  -qmp "unix:$BOOT/qmp.sock,server=on,wait=off" \
-  -serial file:"$BOOT/serial.log" \
-  -drive if=pflash,format=raw,readonly=on,file="$BOOT/OVMF_CODE_4M.fd" \
-  -drive if=pflash,format=raw,file="$BOOT/OVMF_VARS_rw.fd" \
-  -drive format=raw,file="$BOOT/esp.img" \
-  -drive format=raw,if=virtio,file="$BOOT/ross-disk.img" \
-  -drive format=raw,if=virtio,file="$BOOT/fremd-disk.img" \
-  -drive if=none,id=nvm0,format=raw,file="$BOOT/nvme-disk.img" \
-  -device nvme,serial=ROSSNVME01,drive=nvm0 \
-  ${ROSS_QEMU_EXTRA:-} &  # optionale Zusatz-argumente, z. B. -trace ...
-QPID=$!
-sleep "$BOOTWAIT"
-# Screenshot ist Beiwerk — ein Fehler hier darf den Boot-Nachweis nicht kippen.
-python3 "$ROSS/scripts/qmp-shot.py" "$BOOT/qmp.sock" "$BOOT/screen.ppm" "$BOOT/screen.png" \
-  || echo "(Screenshot fehlgeschlagen — Boot-Prüfung läuft trotzdem)"
-# Kernel laeuft in Endlosschleife (M0), also QEMU gezielt beenden: QMP quit, dann Signale.
-python3 "$ROSS/scripts/qmp-shot.py" "$BOOT/qmp.sock" --quit 2>/dev/null || true
-kill "$QPID" 2>/dev/null || true
-for _ in 1 2 3 4 5; do kill -0 "$QPID" 2>/dev/null || break; sleep 1; done
-kill -9 "$QPID" 2>/dev/null || true
-wait "$QPID" 2>/dev/null || true
+# Ein QEMU-Durchlauf auf den unveraendert liegenbleibenden Medien — der
+# Boot-Zustand lebt auf dem NVMe-Bild selbst, nicht in QEMU. Mit demselben
+# Bild bootet der naechste Aufruf also genau dort weiter, wo Ross aufgehört
+# hat. Screenshot/QMP nur, wenn einer verlangt wird.
+boot_durchlauf() {
+  local name="$1" screenshot="$2"
+  local qmp="unix:$BOOT/qmp.sock,server=on,wait=off"
+  "$PREFIX/usr/bin/qemu-system-x86_64" \
+    -L "$PREFIX/usr/share/qemu" \
+    -machine q35 -m 256 -display none -vga std -no-reboot -net none \
+    -qmp "$qmp" \
+    -serial file:"$BOOT/serial-$name.log" \
+    -drive if=pflash,format=raw,readonly=on,file="$BOOT/OVMF_CODE_4M.fd" \
+    -drive if=pflash,format=raw,file="$BOOT/OVMF_VARS_rw.fd" \
+    -drive format=raw,file="$BOOT/esp.img" \
+    -drive format=raw,file="$BOOT/ross-disk.img",if=virtio \
+    -drive format=raw,file="$BOOT/fremd-disk.img",if=virtio \
+    -drive format=raw,file="$BOOT/nvme-disk.img",if=none,id=nvm0 \
+    -device nvme,drive=nvm0,serial=ROSSNVME01 \
+    ${ROSS_QEMU_EXTRA:-} &
+  local qpid=$!
+  sleep "$BOOTWAIT"
+  if [[ "$screenshot" == "screenshot" ]]; then
+    # Screenshot ist Beiwerk — ein Fehler hier darf den Boot-Nachweis nicht kippen.
+    python3 "$ROSS/scripts/qmp-shot.py" "$BOOT/qmp.sock" "$BOOT/screen.ppm" "$BOOT/screen.png" \
+      || echo "(Screenshot fehlgeschlagen — Boot-Prüfung läuft trotzdem)"
+  fi
+  # Kernel laeuft in Endlosschleife, also QEMU gezielt beenden: QMP quit, dann Signale.
+  python3 "$ROSS/scripts/qmp-shot.py" "$BOOT/qmp.sock" --quit 2>/dev/null || true
+  kill "$qpid" 2>/dev/null || true
+  for _ in 1 2 3 4 5; do kill -0 "$qpid" 2>/dev/null || break; sleep 1; done
+  kill -9 "$qpid" 2>/dev/null || true
+  wait "$qpid" 2>/dev/null || true
+  rm -f "$BOOT/qmp.sock"
+}
 
-echo "== Serielle Ausgabe =="
-cat "$BOOT/serial.log" 2>/dev/null || echo "(leer!)"
-if grep -q "Long Mode erreicht" "$BOOT/serial.log" 2>/dev/null \
-  && grep -q "Modul-Mechanismus: Selbsttest OK" "$BOOT/serial.log" 2>/dev/null \
-  && grep -q "Speicher/GPT: Selbsttest OK (gpt+slot-plan+read-only-root+zram+scratch+btrfs)" "$BOOT/serial.log" 2>/dev/null \
-  && grep -q "Ross-Layout" "$BOOT/serial.log" 2>/dev/null \
-  && grep -q "MS basic data (Windows) — NTFS" "$BOOT/serial.log" 2>/dev/null \
-  && grep -q "Linux-Daten (ext/xfs/btrfs ...) — ext2/3/4" "$BOOT/serial.log" 2>/dev/null \
-  && grep -q "Inhalt: FAT" "$BOOT/serial.log" 2>/dev/null \
-  && grep -q "eigener Treiber steht" "$BOOT/serial.log" 2>/dev/null \
-  && grep -q "NVMe (eigen):.*Ross-Layout" "$BOOT/serial.log" 2>/dev/null \
-  && grep -q "Btrfs-Root (Slot A)" "$BOOT/serial.log" 2>/dev/null \
-  && grep -q "Schreibpfad OK" "$BOOT/serial.log" 2>/dev/null; then
-  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet (Bildschirm: $BOOT/screen.png) <<<"
+echo "== Boot 1: Erstdiagnose, Depot anlegen (Vormerkung Slot B) =="
+boot_durchlauf 1 screenshot
+
+echo "== Boot 2: erhaltener Zustand — Versuch Slot B bestehen und bestaetigen =="
+boot_durchlauf 2 keine
+
+# Fehlerlage fuer Boot 3 (hostseitig, kein Boot erzeugt sie selbst): der
+# angehaengende Slot B traegt kein Bild mehr, der Zustand weist drei
+# verbleibende Versuche einem Nonce 9 zu. Ross muss den Rettungsstand A
+# uebernehmen und den abgelehnten Nonce in den Boden aufnehmen.
+echo "== Fehlerlage einbauen: Slot-B-Bild loeschen, Zustand pending B (nonce 9) =="
+python3 - "$BOOT/nvme-disk.img" <<'PYEOF'
+import sys
+weg = sys.argv[1]
+with open(weg, "r+b") as fh:
+    fh.seek(12294 * 512)          # Root-B-Partition: Bild 3 MiB loeschen
+    fh.write(bytes(6144 * 512))
+PYEOF
+python3 "$ROSS/scripts/mkstate.py" "$BOOT/nvme-disk.img" --lba 24582 \
+  --aktiv B --gut A --versuche 1 --boden 7 --anhaenge 9 --generation 5 >/dev/null
+
+echo "== Boot 3: Rueckfall auf den Rettungsstand =="
+boot_durchlauf 3 keine
+
+S1="$BOOT/serial-1.log"; S2="$BOOT/serial-2.log"; S3="$BOOT/serial-3.log"
+echo "== Boot 1 — serielle Ausgabe =="; cat "$S1" 2>/dev/null || echo "(leer!)"
+echo "== Boot 2 — serielle Ausgabe =="; cat "$S2" 2>/dev/null || echo "(leer!)"
+echo "== Boot 3 — serielle Ausgabe =="; cat "$S3" 2>/dev/null || echo "(leer!)"
+cp -f "$S1" "$BOOT/serial.log"  # Haertling der fruheren Skript-Auslage
+
+# jede Zeile hat genau einen Urheber-Boot — Pruefung pro Datei, nicht gegeneinander verrechnet.
+if grep -q "Long Mode erreicht" "$S1" \
+  && grep -q "Modul-Mechanismus: Selbsttest OK" "$S1" \
+  && grep -q "Speicher/GPT: Selbsttest OK (gpt+slot-plan+read-only-root+zram+scratch+btrfs)" "$S1" \
+  && grep -q "Ross-Layout" "$S1" \
+  && grep -q "MS basic data (Windows) — NTFS" "$S1" \
+  && grep -q "Linux-Daten (ext/xfs/btrfs ...) — ext2/3/4" "$S1" \
+  && grep -q "Inhalt: FAT" "$S1" \
+  && grep -q "eigener Treiber steht" "$S1" \
+  && grep -q "NVMe (eigen):.*Ross-Layout" "$S1" \
+  && grep -q "Btrfs-Root (Slot A)" "$S1" \
+  && grep -q "Schreibpfad OK" "$S1" \
+  && grep -q "A/B-System: Slot A traegt das Bild ('Hallo Ross!')" "$S1" \
+  && grep -q "nonce 7 ueber Boden 0" "$S1" \
+  && grep -q "Slot B geschrieben und zurueckgelesen" "$S1" \
+  && grep -q "Slot B vorgemerkt (3 Versuche)" "$S1" \
+  && grep -q "Slot B traegt das Bild ('Hallo Ross! v2')" "$S2" \
+  && grep -q "Slot B bestaetigt (Boden 7)" "$S2" \
+  && grep -q "Slot B bootet nicht" "$S3" \
+  && grep -q "Rueckfall" "$S3" \
+  && grep -q "Rettungsstand A uebernommen (Boden 9)" "$S3" \
+  && grep -q "A/B-System: Slot A traegt das Bild ('Hallo Ross!')" "$S3"; then
+  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet, A/B-Update-Bahn beweisen: Depot signiert, Slot B vorgemerkt, Versuch bestaetigt, Rueckfall auf Rettungsstand (Bildschirm: $BOOT/screen.png) <<<"
 else
   echo ">>> Banner oder Selbsttest nicht gefunden — Kernel nicht korrekt gestartet <<<"
   exit 1

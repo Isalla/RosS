@@ -12,6 +12,7 @@
 extern crate alloc;
 
 pub mod container;
+pub mod depot;
 pub mod identity;
 pub mod ipc;
 pub mod lifecycle;

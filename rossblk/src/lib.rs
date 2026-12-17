@@ -15,6 +15,7 @@
 pub mod gpt;
 pub mod plan;
 pub mod probe;
+pub mod zustand;
 
 /// Bytes je LBA — GPT-Grundmass (4Kn-Geraete exponieren ihre Sektoren
 /// ebenfalls als 512-Byte-LBAs, so wie es die Firmware tut).

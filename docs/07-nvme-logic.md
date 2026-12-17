@@ -152,6 +152,15 @@ und Linux verifiziert im Code kommentiert:
 - **Btrfs-Root (M2-11, erledigt):** mountet über `BlockDevice`, gleichgültig
   ob die Bytes von Firmware, virtio oder NVMe kommen — bewiesen auf allen
   drei Pfaden in einem Boot.
+- **A/B-Bahn auf eigenem Ring (M2-13, erledigt):** der Schreibpfad trägt jetzt
+  die §8-Update-Bahn — der Kernel legt das geprüfte Depot-Paket (Prüfsumme →
+  Signatur → Struktur → Anti-Rollback, in dieser Reihenfolge) über denselben
+  Prallpuffer-Ring auf den inaktiven Slot, liest es ganz zurück und vergleicht
+  byteweise, ehe er den Boot-Zustand vormerkt (`rossblk::zustand`, ein LBA,
+  Rücklese-Bestätigung). Ziel ist, grundgesetzlich, nur der inaktive Slot; die
+  laufende Root bleibt read-only. Abnahme im Dreifachstart desselben Mediums
+  (`boot-qemu.sh`): Anlegen → Bestätigen → Rückfall bei hostseitig
+  injizierter Fehlerlage.
 
 ## Tests
 

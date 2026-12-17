@@ -74,6 +74,7 @@ the browser guest via virtio-sound (M6), speech output (§21).
 | zRAM pool + LZ77 + scratch slots (cleared every boot, §7) | ✅ `rosszram` (M2-6, [docs/04](04-zram-and-scratch.md)) |
 | network ports | M2 — needs device stack |
 | NVMe host logic (PRP, MDTS, TRIM, bounded polls) | ✅ `rossnvme` (M2-9, [docs/07](07-nvme-logic.md)) + Kernel-Andock (M2-10): handgezeichnete PciIo-Rohbindung, eigener Ring bis zur Partitionstafel — abgenommen an QEMU `-device nvme` (`boot-qemu.sh`-Verdict); Schreibpfad auf echtem Medium seit M2-12 (Scratch-Feuerprobe) |
+| signierte A/B-Updates auf echtem Medium | ✅ M2-13: Boot-Zustand auf State-Partition (`rossblk::zustand`, 48-B-Datensatz + CRC-32, Zweit-Implementierung `scripts/mkstate.py`), Update-Depot auf Depot-Partition (`rossmod::depot` + `scripts/mkupdate.py`, Goldbild-Test `rossmod/tests/depot_gold.rs`), Payload auf den inaktiven Slot durch den eigenen NVMe-Ring, Rücklesevergleich, Vormerkung → Versuch → Bestätigung/Rückfall mit Anti-Rollback-Boden — Dreifachstart mit zustandserhaltenem Medium in `boot-qemu.sh` bewiesen (Anlegen, Bestätigen, Rückfall auf Rettungsstand bei injizierter Fehlerlage). Signatur-Backend: dokumentierter Platzhalter (FNV-1a-Toy, wie die Container-Tests); echtes Krypto folgt mit Crate-Freigabe, Format und Pfade bleiben |
 | device drivers (HDA/USB sound) | M2 |
 | GUI toolkit (egui) with a11y tree + string keys (§21) | 🟨 `rossgui` (M2-8, [docs/06](06-gui-grundfundament.md)) — a11y tree + i18n core done; egui backend needs GPU/compositor (M3) |
 
@@ -85,3 +86,15 @@ signature-first order, ghost targets and noops, busy rejection; mixer:
 capability-gated docking, saturation both directions, gain/master fixed-point
 math, underrun accounting, realtime-full vs buffered-drop, undock cleanup,
 size caps.
+
+Since M2-13 the depot has its own golden-image test (`rossmod/tests/depot_gold.rs`,
+3 tests): the byte-exact depot built by the independent `scripts/mkupdate.py`
+(second implementation) must be read back by the Rust parser — head-to-head
+header, package checksum, then signature-before-structure order, the parsed
+Kernel descriptor with its nonce, and a single flipped payload byte breaking
+verification. The container/depot/signature machinery itself is unchanged; the
+placeholder backend (FNV-1a toy, key `verlag-1`) is the same one the container
+tests already trust, and the kernel uses it verbatim until the real crypto
+crates are released — the mechanics (order, floor, rollback) are proven on
+real media; only the backend's strength awaits the crate swap, the format does
+not change.

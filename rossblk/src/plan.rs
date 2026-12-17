@@ -21,13 +21,27 @@ pub const T_ROOT_B: crate::Guid = crate::Guid(*b"ROSS-root-B\0\0\0\0\0");
 /// Typ-GUID der Scratch-Partition (§13 Speicherschonung).
 pub const T_SCRATCH: crate::Guid = crate::Guid(*b"ROSS-scratch\0\0\0\0");
 
+/// Typ-GUID des Boot-Zustands (§8, M2-13): der kleine schreibbare Ort, an
+/// dem Ross Selektion (aktiver/guter Slot), Versuchszaehler und
+/// Anti-Rollback-Boden persistent ablegt. Fehlt die Rolle, gibt es keine
+/// Update-Bahn — Layout und Root bleiben davon unabhaengig gueltig.
+pub const T_STATE: crate::Guid = crate::Guid(*b"ROSS-state\0\0\0\0\0\0");
+
+/// Typ-GUID des Update-Depots (M2-13): roher Ablageplatz fuer ein signiertes
+/// `.rpp`-Paket (rossmod::container), das der Kernel auf den inaktiven Slot
+/// schreibt. Wie die State-Rolle optional.
+pub const T_DEPOT: crate::Guid = crate::Guid(*b"ROSS-depot\0\0\0\0\0\0");
+
 /// Auf einer Ross-Platte existiert genau dieses Trio — hier in seiner
-/// einzigen erlaubten Zahl.
+/// einzigen erlaubten Zahl. State und Depot (§8-Update-Bahn, M2-13) sind
+/// optional: alte Platten kennen sie nicht, neue genau je einmal.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Layout {
     pub root_a: Part,
     pub root_b: Part,
     pub scratch: Part,
+    pub state: Option<Part>,
+    pub depot: Option<Part>,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -50,6 +64,10 @@ pub fn rollen_name(typ: crate::Guid) -> Option<&'static str> {
         Some("Ross Root B")
     } else if typ == T_SCRATCH {
         Some("Ross Scratch")
+    } else if typ == T_STATE {
+        Some("Ross Boot-Zustand")
+    } else if typ == T_DEPOT {
+        Some("Ross Update-Depot")
     } else {
         None
     }
@@ -79,7 +97,27 @@ pub fn resolve(gpt: &Gpt) -> Result<Layout, PlanError> {
             PlanError::MissingScratch,
             PlanError::Duplicate("scratch"),
         )?,
+        state: hoechstens_eine(gpt, T_STATE, "state")?,
+        depot: hoechstens_eine(gpt, T_DEPOT, "depot")?,
     })
+}
+
+/// Optionale Rolle: fehlend ist Normalzustand (aeltere Platte), doppelt ist
+/// eine kaputte Platte — zwei Zustandspartitionen waehlen keinen Slot aus.
+fn hoechstens_eine(
+    gpt: &Gpt,
+    typ: crate::Guid,
+    was: &'static str,
+) -> Result<Option<Part>, PlanError> {
+    let mut treffer = gpt.parts_of(typ);
+    let erste = match treffer.next() {
+        Some(p) => *p,
+        None => return Ok(None),
+    };
+    if treffer.next().is_some() {
+        return Err(PlanError::Duplicate(was));
+    }
+    Ok(Some(erste))
 }
 
 fn genau_eine(
@@ -159,6 +197,82 @@ mod tests {
         let dev = ImageDisk::new(disk).expect("bild");
         let t = gpt::parse(&dev).expect("parst");
         resolve(&t).expect("plan")
+    }
+
+    #[test]
+    fn state_und_depot_sind_optional_und_einzahlig() {
+        // Alte Platte ohne die neuen Rollen: Layout gueltig, Felder leer.
+        let l = layout_von(&scheibe());
+        assert_eq!((l.state, l.depot), (None, None));
+        // Neue Platte mit genau je einem State und Depot.
+        let mut disk = [0u8; 34 * crate::LBA_BYTES];
+        let teile = [
+            PartSpec {
+                type_guid: T_ROOT_A,
+                guid: Guid(*b"ROSS-part-A\0\0\0\0\0"),
+                first_lba: 6,
+                last_lba: 9,
+                attrs: 0,
+                name: "ross-root-a",
+            },
+            PartSpec {
+                type_guid: T_ROOT_B,
+                guid: Guid(*b"ROSS-part-B\0\0\0\0\0"),
+                first_lba: 10,
+                last_lba: 13,
+                attrs: 0,
+                name: "ross-root-b",
+            },
+            PartSpec {
+                type_guid: T_SCRATCH,
+                guid: Guid(*b"ROSS-scr\0\0\0\0\0\0\0\0"),
+                first_lba: 14,
+                last_lba: 19,
+                attrs: 0,
+                name: "ross-scratch",
+            },
+            PartSpec {
+                type_guid: T_STATE,
+                guid: Guid(*b"ROSS-state\0\0\0\0\0\0"),
+                first_lba: 20,
+                last_lba: 21,
+                attrs: 0,
+                name: "ross-state",
+            },
+            PartSpec {
+                type_guid: T_DEPOT,
+                guid: Guid(*b"ROSS-depot\0\0\0\0\0\0"),
+                first_lba: 22,
+                last_lba: 27,
+                attrs: 0,
+                name: "ross-depot",
+            },
+        ];
+        gpt::build(&mut disk, &teile, Guid(*b"ROSS-test\0\0\0\0\0\0\0")).expect("baut");
+        let l = layout_von(&disk);
+        assert_eq!(l.state.map(|p| p.first_lba), Some(20));
+        assert_eq!(l.depot.map(|p| p.first_lba), Some(22));
+        // Doppelter Zustand: zwei Wahl-Zeugen sind eine kaputte Platte.
+        let mut zweifach = [0u8; 40 * crate::LBA_BYTES];
+        let staige = [
+            teile[0],
+            teile[1],
+            teile[2],
+            teile[3],
+            PartSpec {
+                type_guid: T_STATE,
+                guid: Guid(*b"ROSS-stzwilling\0"),
+                first_lba: 28,
+                last_lba: 29,
+                attrs: 0,
+                name: "ross-state-zwilling",
+            },
+            teile[4],
+        ];
+        gpt::build(&mut zweifach, &staige, Guid(*b"ROSS-test\0\0\0\0\0\0\0")).expect("baut");
+        let dev = ImageDisk::new(&zweifach).expect("bild");
+        let t = gpt::parse(&dev).expect("parst");
+        assert_eq!(resolve(&t), Err(PlanError::Duplicate("state")));
     }
 
     #[test]
