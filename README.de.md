@@ -47,7 +47,10 @@ Controller).
 > einer jeden Ross-Platte mounten über Firmware-BlockIO wie über Ross'
 > eigenen NVMe-Ring — der leere Slot wird an der Prüfsumme abgewiesen,
 > nicht durch Vertrauen übersehen
-> ([docs/05](docs/05-btrfs-lesen.md)).
+> ([docs/05](docs/05-btrfs-lesen.md)). Seit M2-12 schreibt Ross auch
+> übers eigene Blech: der NVMe-Ring beweist seinen Schreibweg bei jedem
+> Boot an der Scratch-Partition — das Schreibziel der Update-Bahn (§8)
+> wird nur der inaktive Slot sein.
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
 > (auch [auf Englisch](docs/00-zielbild-en.md)); Details:
 > [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md),

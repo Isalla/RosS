@@ -407,6 +407,16 @@ mod efi {
             }
         }
 
+        /// Anfang der Scratch-Partition (LBA), falls diese Platte ein
+        /// Ross-Layout traegt — Ross' eigenes Schreibgebiet (§7: bei jedem
+        /// Boot geleert, kein Verlust durch Schreiben).
+        pub fn scratch_anfang(dev: &dyn BlockDevice) -> Option<u64> {
+            gpt::parse(dev)
+                .ok()
+                .and_then(|t| plan::resolve(&t).ok())
+                .map(|l| l.scratch.first_lba)
+        }
+
         /// Alle BlockIO-Geraete aufraeumen und jedem eine Ross-GPT-Pruefung
         /// antun. Meldungen gehen auf die serielle Konsole; ein Fehler hier
         /// kippt den Boot nie — Unwissenheit ist heute noch erlaubter Zustand,
@@ -738,7 +748,39 @@ mod efi {
                 }
                 Ok(())
             }
-            // Kein write_blocks: Ross schreibt spaeter selbst — Read-only-Ansicht (M2).
+            // M2-12: Schreibpfad — der Treiber kann, was er beim Lesen schon
+            // bewies: Stueck um Stueck durch den Prallpuffer. Ross' Update-
+            // Bahn (§8) schreibt spaeter nur in inaktive Slots und Scratch;
+            // die Read-only-Wurzel bleibt Sache der Aufrufer-Disziplin.
+            fn write_blocks(&mut self, first_lba: u64, data: &[u8]) -> Result<(), BlockError> {
+                if data.is_empty() || !data.len().is_multiple_of(self.block) {
+                    return Err(BlockError::BadLength);
+                }
+                let gesamt = data.len() / self.block;
+                let ende = first_lba
+                    .checked_add(gesamt as u64)
+                    .ok_or(BlockError::OutOfRange)?;
+                if ende > self.nsze {
+                    return Err(BlockError::OutOfRange);
+                }
+                let kap = (PRALL_SEITEN * 4096) / self.block;
+                let mut treiber = self.treiber.borrow_mut();
+                let mut lba = first_lba;
+                let mut rest = data;
+                while !rest.is_empty() {
+                    let n = usize::min(kap, rest.len() / self.block);
+                    let stueck = n * self.block;
+                    let prall =
+                        unsafe { core::slice::from_raw_parts_mut(self.prall as *mut u8, stueck) };
+                    prall.copy_from_slice(&rest[..stueck]);
+                    treiber
+                        .schreibeblocke(lba, n as u64, self.prall)
+                        .map_err(|_| BlockError::Io)?;
+                    rest = &rest[stueck..];
+                    lba += n as u64;
+                }
+                Ok(())
+            }
         }
 
         /// Suche nach NVMe-Controllern und Vorfuehrung des eigenen Treibers:
@@ -834,13 +876,44 @@ mod efi {
                     return;
                 }
             };
-            let platte = NvmePlatte {
+            let mut platte = NvmePlatte {
                 treiber: RefCell::new(treiber),
                 prall,
                 block: ns.block_groesse,
                 nsze: ns.nsze,
             };
             disks::platten_nennen(&platte, "NVMe (eigen)");
+            schreibpfad_feuerprobe(&mut platte, &vid);
+        }
+
+        /// M2-12 Feuerprobe des Schreibwegs: 4 KiB Muster durch Ross'
+        /// eigenen IO-Ring in die Scratch-Partition (LBA) schreiben und
+        /// zuruecklesen — nur Bytes-Gleichheit beweist, dass DMA-write,
+        /// Tueren und Phasen auch in Gegenrichtung sitzen. Scratch ist
+        /// Ross' eigenes, fluechtiges Gebiet (§7), darum ist der Test
+        /// verlustfrei. Alles andere als Gleichheit bleibt benannt.
+        fn schreibpfad_feuerprobe(platte: &mut NvmePlatte<'_>, vid: &str) {
+            let Some(scratch) = disks::scratch_anfang(platte) else {
+                uefi::println!("NVMe ({vid}): kein Ross-Layout — Schreibpfad ungeprueft.");
+                return;
+            };
+            let muster: alloc::vec::Vec<u8> = (0..4096u32).map(|i| (i * 7 + 13) as u8).collect();
+            if let Err(f) = platte.write_blocks(scratch, &muster) {
+                uefi::println!("NVMe ({vid}): Schreibpfad gescheitert — {f:?}.");
+                return;
+            }
+            let mut zurueck = alloc::vec![0u8; 4096];
+            if let Err(f) = platte.read_blocks(scratch, &mut zurueck) {
+                uefi::println!("NVMe ({vid}): Ruecklesung gescheitert — {f:?}.");
+                return;
+            }
+            if zurueck != muster {
+                uefi::println!("NVMe ({vid}): Schreibpfad-Trugschluss — Ruecklesebild weicht ab.");
+                return;
+            }
+            uefi::println!(
+                "NVMe ({vid}): Schreibpfad OK — 4 KiB Muster in Scratch (LBA {scratch}) geschrieben und zurueckgelesen."
+            );
         }
 
         /// Namespace-Liste, Pruefung und IO-Queues — das Paket, das die

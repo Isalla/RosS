@@ -73,7 +73,7 @@ the browser guest via virtio-sound (M6), speech output (§21).
 | Btrfs root mount on real devices | ✅ M2-11: Kernel mountet beide Slot-Partitionen jeder Ross-Platte (BlockIO + eigener NVMe-Ring); leerer Slot scheitert benannt an der Prüfsumme |
 | zRAM pool + LZ77 + scratch slots (cleared every boot, §7) | ✅ `rosszram` (M2-6, [docs/04](04-zram-and-scratch.md)) |
 | network ports | M2 — needs device stack |
-| NVMe host logic (PRP, MDTS, TRIM, bounded polls) | ✅ `rossnvme` (M2-9, [docs/07](07-nvme-logic.md)) + Kernel-Andock (M2-10): handgezeichnete PciIo-Rohbindung, eigener Ring bis zur Partitionstafel — abgenommen an QEMU `-device nvme` (`boot-qemu.sh`-Verdict) |
+| NVMe host logic (PRP, MDTS, TRIM, bounded polls) | ✅ `rossnvme` (M2-9, [docs/07](07-nvme-logic.md)) + Kernel-Andock (M2-10): handgezeichnete PciIo-Rohbindung, eigener Ring bis zur Partitionstafel — abgenommen an QEMU `-device nvme` (`boot-qemu.sh`-Verdict); Schreibpfad auf echtem Medium seit M2-12 (Scratch-Feuerprobe) |
 | device drivers (HDA/USB sound) | M2 |
 | GUI toolkit (egui) with a11y tree + string keys (§21) | 🟨 `rossgui` (M2-8, [docs/06](06-gui-grundfundament.md)) — a11y tree + i18n core done; egui backend needs GPU/compositor (M3) |
 

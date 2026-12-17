@@ -141,8 +141,17 @@ und Linux verifiziert im Code kommentiert:
 - **§7-TRIM:** `bereiche_verwerfen` ist die einzige Schreibart außer dem
   Dateisystem selbst; der Scratch-Ordner (M2-6) kann sie nach dem Löschen
   füttern.
-- **Btrfs-Root (M3):** mountet über `BlockDevice`, gleichgültig ob die
-  Bytes von Firmware, virtio oder NVMe kommen.
+- **Schreibpfad (M2-12, erledigt):** `schreibeblocke` ist seit M2-9
+  mock-geprüft; M2-12 bewies ihn auf echtem Blech — `NvmePlatte`
+  implementiert `write_blocks` über denselben Prallpuffer-Weg wie das Lesen
+  und die Boot-Feuerprobe schreibt und liest 4 KiB Muster durch die
+  Scratch-Partition zurück (`Schreibpfad OK`, Abnahme-Grep). Ross schreibt
+  damit über den eigenen Treiber, nicht über die Firmware — Voraussetzung
+  der §8-Update-Bahn (M2-13: Ziel ist nur der inaktive Slot, nie die
+  laufende Root).
+- **Btrfs-Root (M2-11, erledigt):** mountet über `BlockDevice`, gleichgültig
+  ob die Bytes von Firmware, virtio oder NVMe kommen — bewiesen auf allen
+  drei Pfaden in einem Boot.
 
 ## Tests
 

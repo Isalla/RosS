@@ -55,6 +55,10 @@ there `rosslib::Bootset` decides: `system_fuer` = active slot, `update_ziel`
   will too.
 - `rossmod::update` writes new kernels into `plan::update_ziel` once the
   NVMe driver (M2) provides a writable device.
+- Writable device: since M2-12 the kernel's own NVMe driver writes
+  (`NvmePlatte::write_blocks`, scratch-proven at boot); the firmware
+  `UefiDisk` stays read-only by design. The signed A/B write-over-real-
+  media flow itself is M2-13.
 - The Btrfs root mount (M2-11) opens each slot's partition through the
   read-only `&dyn BlockDevice` view: the mount cannot write by construction.
 

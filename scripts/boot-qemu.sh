@@ -80,8 +80,9 @@ if grep -q "Long Mode erreicht" "$BOOT/serial.log" 2>/dev/null \
   && grep -q "Inhalt: FAT" "$BOOT/serial.log" 2>/dev/null \
   && grep -q "eigener Treiber steht" "$BOOT/serial.log" 2>/dev/null \
   && grep -q "NVMe (eigen):.*Ross-Layout" "$BOOT/serial.log" 2>/dev/null \
-  && grep -q "Btrfs-Root (Slot A)" "$BOOT/serial.log" 2>/dev/null; then
-  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen, Btrfs-Root gemountet (Bildschirm: $BOOT/screen.png) <<<"
+  && grep -q "Btrfs-Root (Slot A)" "$BOOT/serial.log" 2>/dev/null \
+  && grep -q "Schreibpfad OK" "$BOOT/serial.log" 2>/dev/null; then
+  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet (Bildschirm: $BOOT/screen.png) <<<"
 else
   echo ">>> Banner oder Selbsttest nicht gefunden — Kernel nicht korrekt gestartet <<<"
   exit 1
