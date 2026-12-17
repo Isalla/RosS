@@ -12,13 +12,16 @@ AI assistant) is a **signed, installable module** (`.rpp`). Built for **x86_64 +
 UEFI**, secure by design (Secure Boot, ed25519 signatures, A/B updates with
 rollback) and accessible by design (keyboard, voice, screen reader, controller).
 
-> ⚠️ **Status: early development (milestone M1)** — the first `ross-kernel.efi`
-> (PE32+ EFI app) **boots in QEMU/UEFI** and reports from long mode; the module
-> mechanism (`.rpp` format, signature chain, lifecycle, broker/IPC, identities)
-> is implemented and host-tested in [`rossmod`](rossmod).
+> ⚠️ **Status: early development (milestone M2)** — the `ross-kernel.efi`
+> (PE32+ EFI app) **boots in QEMU/UEFI**; the module mechanism (`.rpp`,
+> signature chain, lifecycle, broker/IPC, identities) and the A/B update
+> machine with anti-rollback plus the audio mixer core are implemented and
+> host-tested in [`rossmod`](rossmod)/[`rossaudio`](rossaudio); device drivers
+> (disk, sound, net) and the GUI toolkit build on top in M2.
 > Architecture spec: [`docs/00-zielbild-en.md`](docs/00-zielbild-en.md)
-> (also available [in German](docs/00-zielbild-de.md)); module details:
-> [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md).
+> (also available [in German](docs/00-zielbild-de.md)); mechanism details:
+> [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md),
+> [`docs/02-updates-and-audio.md`](docs/02-updates-and-audio.md).
 
 ## What makes Ross different
 
@@ -49,8 +52,8 @@ rollback) and accessible by design (keyboard, voice, screen reader, controller).
 | Milestone | Deliverable |
 |---|---|
 | **M0** ✅ | Bootloader (UEFI+CSM, A/B slots, OS detection) + minimal UEFI kernel, bootable in QEMU |
-| **M1** 🔨 | Module mechanism (`.rpp`, signatures, lifecycle, IPC, rollback) + identities |
-| **M2** | Btrfs + read-only root + zRAM + audio/network + signed A/B updates |
+| **M1** ✅ | Module mechanism (`.rpp`, signatures, lifecycle, IPC, rollback) + identities |
+| **M2** 🔨 | Btrfs + read-only root + zRAM + audio/network + signed A/B updates |
 | **M3** | Desktop shell, Explorer, settings, installer, rescue system |
 | **M4** | AI module (`ai.inference`) + voice control / screen reader |
 | **M5–M7** | GPU compute (Vulkan, multihead) → guests via passthrough → gaming module |

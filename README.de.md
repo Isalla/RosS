@@ -14,14 +14,16 @@ sicher per Design (Secure Boot, ed25519-Signaturen, A/B-Updates mit
 Rückrollen) und barrierefrei per Design (Tastatur, Sprache, Screenreader,
 Controller).
 
-> ⚠️ **Status: frühe Entwicklung (Meilenstein M1)** — das erste
-> `ross-kernel.efi` (PE32+ EFI-App) **bootet in QEMU/UEFI** und meldet sich im
-> Long Mode; der Modul-Mechanismus (`.rpp`-Format, Signatur-Kette, Lifecycle,
-> Broker/IPC, Identitäten) ist in [`rossmod`](rossmod) umgesetzt und auf dem
-> Host getestet.
+> ⚠️ **Status: frühe Entwicklung (Meilenstein M2)** — das `ross-kernel.efi`
+> (PE32+ EFI-App) **bootet in QEMU/UEFI**; Modul-Mechanismus (`.rpp`,
+> Signatur-Kette, Lifecycle, Broker/IPC, Identitäten), die A/B-Update-Maschine
+> mit Anti-Rollback und der Audio-Mischerkern sind in
+> [`rossmod`](rossmod)/[`rossaudio`](rossaudio) umgesetzt und host-getestet;
+> in M2 wachsen Gerätetreiber (Platte, Ton, Netz) und GUI-Toolkit darauf.
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
-> (auch [auf Englisch](docs/00-zielbild-en.md)); Modul-Details:
-> [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md).
+> (auch [auf Englisch](docs/00-zielbild-en.md)); Details:
+> [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md),
+> [`docs/02-updates-and-audio.md`](docs/02-updates-and-audio.md).
 
 ## Was Ross anders macht
 
@@ -54,8 +56,8 @@ Controller).
 | Meilenstein | Ergebnis |
 |---|---|
 | **M0** ✅ | Bootloader (UEFI+CSM, A/B-Slots, OS-Erkennung) + Minimal-UEFI-Kernel, bootbar in QEMU |
-| **M1** 🔨 | Modul-Mechanismus (`.rpp`, Signaturen, Lifecycle, IPC, Rollback) + Identitäten |
-| **M2** | Btrfs + Read-only-Root + zRAM + Audio/Netzwerk + signierte A/B-Updates |
+| **M1** ✅ | Modul-Mechanismus (`.rpp`, Signaturen, Lifecycle, IPC, Rollback) + Identitäten |
+| **M2** 🔨 | Btrfs + Read-only-Root + zRAM + Audio/Netzwerk + signierte A/B-Updates |
 | **M3** | Desktop-Shell, Explorer, Einstellungen, Installer, Rescue-System |
 | **M4** | KI-Modul (`ai.inference`) + Sprachsteuerung / Screenreader |
 | **M5–M7** | GPU-Compute (Vulkan, Multihead) → Gäste per Passthrough → Gaming-Modul |

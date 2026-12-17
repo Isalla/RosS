@@ -76,6 +76,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rossaudio"
+version = "0.0.0"
+dependencies = [
+ "rosslib",
+ "rossmod",
+]
+
+[[package]]
 name = "rosslib"
 version = "0.0.0"
 

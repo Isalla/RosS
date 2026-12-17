@@ -17,6 +17,7 @@ pub mod ipc;
 pub mod lifecycle;
 pub mod manifest;
 pub mod policy;
+pub mod update;
 
 pub use container::{Digester, Entry, Package, SignatureVerifier, Signer};
 pub use identity::{Role, User};

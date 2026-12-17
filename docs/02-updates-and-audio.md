@@ -1,0 +1,81 @@
+# Ross — Signed A/B updates & audio core (M2, part 1)
+
+Two M2 carriers are pure policy/logic and are finished ahead of the device
+drivers they will later feed: the **update machine** (`rossmod::update`) and
+the **mixer core** (`rossaudio`). Spec basis: §8 (A/B), §15 (anti-rollback),
+§21 (accessibility audio), §22 (docking rules).
+
+## A/B updates (`rossmod::update`)
+
+An update package is an ordinary `.rpp` container whose manifest carries the
+update descriptor instead of the module descriptor:
+
+```toml
+target = "kernel"        # or a reverse-dotted module name
+version = "0.2.0"        # semver, same strict rules as module manifests
+nonce = 7                # monotonic anti-rollback counter
+```
+
+Unknown keys are rejected (same strictness as module manifests). The state
+machine has **no exit-less state** — the classic way update systems die:
+
+```
+Idle ─stage()→ Staged ─activate()→ Pending(attempts=3) ─confirm()→ Idle(ground up)
+ │                                       │
+ └─ signature/nonce/noop fail → refuse   └─ boot_failed()×3 → fallback to good slot
+```
+
+- `stage()` verifies the signature **first**, then structure, then anti-
+  rollback (`nonce > floor`), then sense (noop/refuse ghost target). A valid
+  signature is never enough to skip the floor.
+- `activate()` moves `Bootset.active` to the staged (inactive) slot and arms
+  3 boot attempts.
+- `confirm()` — only after a successful boot — raises the floor and marks the
+  slot good. A failed, never-confirmed activation raises **nothing**.
+- `boot_failed()` counts down; exhausted attempts flip `active` back to
+  `good`. `force_fallback_if_exhausted()` covers the crash-before-report case
+  (boot path calls it before loading anything).
+- Uninstalled modules keep their floor: a deleted app cannot be reborn as an
+  older, revoked nonce.
+- Kernel/core targets are not uninstallable (same `rosslib::deinstallierbar`
+  rule as the lifecycle).
+
+## Audio core (`rossaudio`)
+
+The single mixer every sound client docks into: media player (M3), games (M7),
+the browser guest via virtio-sound (M6), speech output (§21).
+
+- **Docking is policy, not plumbing (§22):** `dock(class, allow_list, …)`
+  mints a stream only if the class holds the `audio` capability — the very
+  `AllowList` the broker uses for ports. There is no “connect for testing”.
+- **Integer mixing with saturation:** i16 in, i32 accumulate, clamp out —
+  30000 + 30007 becomes 32767, never −32768.
+- **Two latency policies, testable:**
+  - `Realtime` (game/call): 512-frame reserved ring, `submit` at capacity
+    returns `Full` — **no silent sample loss**, the client must pace.
+  - `Buffered` (background/media): 8192-frame ring, overflow drops the
+    *oldest* samples (`dropped_frames` counts) — freshness over completeness.
+- **Underruns are counted, never noise:** missing samples render as silence
+  and increment `underruns`; the daemon (later) tunes buffer sizes from this.
+- Device driver docks at the bottom at `pull(period)`: one call = one period,
+  hard size caps (`submit_cap`, ring size) everywhere.
+
+## What lands where (M2 remainder)
+
+| piece | status |
+|---|---|
+| update machine + anti-rollback (host logic) | ✅ this crate |
+| mixer core + docking rules (host logic) | ✅ `rossaudio` |
+| Btrfs driver, read-only root mount, zRAM, scratch partition | M2 — needs device stack |
+| network ports | M2 — needs device stack |
+| device drivers (HDA/USB sound, NVMe) + block layer | M2 |
+| GUI toolkit (egui) with a11y tree + string keys (§21) | M2 |
+
+## Tests
+
+`cargo test -p rossmod -p rossaudio` — 12 new tests on top of the existing 46:
+crash-loop fallback, anti-rollback floor (including after uninstall),
+signature-first order, ghost targets and noops, busy rejection; mixer:
+capability-gated docking, saturation both directions, gain/master fixed-point
+math, underrun accounting, realtime-full vs buffered-drop, undock cleanup,
+size caps.

@@ -1,0 +1,14 @@
+[package]
+name = "rossaudio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ross-Audio-Kern (M2): Mixer mit Latenzpfad, Ringpuffer, andockbare Clients (§22) — host-baubar ohne Fremd-Crates"
+
+[lib]
+name = "rossaudio"
+path = "src/lib.rs"
+
+[dependencies]
+rosslib = { path = "../rosslib" }
+rossmod = { path = "../rossmod" }
