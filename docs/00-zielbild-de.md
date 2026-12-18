@@ -199,6 +199,17 @@ Rescue = *Werkzeug*. Kann: Hauptsystem einhängen (ro-Default), **Slot/Boot-Satz
 nachladen** (signiert) übers Netz, Dateisystem prüfen. **Sicherheit:** Rescue = physikalischer
 Zugriff → Hauptsystem **verschlüsselt (FDE)**; Rescue öffnet nur mit Nutzer-Key (Enterprise: FDE an).
 
+**Rescue-Mini-Build (M3-8, Implementierung).** Das Werkzeug liegt als reine
+`no_std`-Logik in `rossrecovery` (Bestand, Inventur ro, Rollback, Sperrliste,
+Paketprüfung), der autarke Mini-Build `ross-rescue.efi` dockt es an der
+Firmware-BlockIO und bootet als zweites EFI; die Modulsperrliste wohnt auf
+`state.first_lba + 2` in derselben Satz-Mechanik wie Boot-Zustand und
+Kontentop. Bewiesen am echten Medium: Bestand einer hängenden Lage,
+Sperrliste, Rollback B→A mit Rücklesung — die Anti-Rollback-Böden bleiben
+unverändert; ein Rescue, der den Boden senkte, wäre ein Einbrecher mit
+Werkzeug. Das Netz-Nachladen (M3-9) und das Konsumieren der Sperrliste durch
+den Boot folgen; Details: [`docs/19-rescue.md`](docs/19-rescue.md).
+
 ## 10. Ersteinrichtung, Login, Targets & „normales OS"
 
 **Ersteinrichtung (geleitet):** Disk/Partition (+ FDE optional/an) → **mind. 1 Admin**

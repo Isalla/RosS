@@ -25,10 +25,34 @@ def flag(name, standard):
 
 
 if not ARGE or ARGE[0].startswith("--"):
-    print("nutzung: mkstate.py BILD --lba N [...]", file=sys.stderr)
+    print("nutzung: mkstate.py BILD --lba N [--zeigen | ...]", file=sys.stderr)
     sys.exit(2)
 BILD = ARGE[0]
 LBA = int(flag("--lba", "0"))
+
+if "--zeigen" in ARGE:
+    # Ruecklesung eines vorhandenen Satzes — dieselbe Zweit-Implementierung
+    # wie beim Schreiben, damit der Abnahmelauf einen Boot-Befund (etwa den
+    # Rollback des Rescue) am Bild nachpruefen kann, nicht nur behauptet.
+    with open(BILD, "rb") as fh:
+        fh.seek(LBA * 512)
+        satz = fh.read(48)
+    if len(satz) < 48 or satz[0:4] != b"OZT1":
+        print(f"kein Boot-Zustand @LBA {LBA} in {BILD}", file=sys.stderr)
+        sys.exit(1)
+    crc = struct.unpack_from("<I", satz, 32)[0]
+    if zlib.crc32(bytes(satz[:32])) != crc:
+        print(f"Boot-Zustand @LBA {LBA} — CRC FEHLERHAFT", file=sys.stderr)
+        sys.exit(1)
+    aktiv, gut, versuche = satz[5], satz[6], satz[7]
+    boden, anhaenge, generation = struct.unpack_from("<QQQ", satz, 8)
+    print(
+        f"Boot-Zustand @LBA {LBA}: aktiv={'AB'[aktiv]} gut={'AB'[gut]} "
+        f"versuche={versuche} boden={boden} anhaenge={anhaenge} "
+        f"gen={generation}"
+    )
+    sys.exit(0)
+
 SLOT = {"A": 0, "B": 1}
 AKTIV = SLOT[flag("--aktiv", "A")]
 GUT = SLOT[flag("--gut", "A")]

@@ -95,10 +95,12 @@ Screenshot bewiesen.
    Koerper und Grund der Schlusskarte an den Stellen, die die serielle
    Zeile selbst nennt — die Karte wird nachgeprueft, nicht geraten
    (Aufloesung 1280×800 getroffen, Koordinaten dynamisch gelesen).
-8. **M3-8 — Rescue-Mini-Build (§9).** `rossrecovery` als eigener
+8. **M3-8 ✅ — Rescue-Mini-Build (§9).** `rossrecovery` als eigener
    signierter Build + geschützter Boot-Eintrag: Hauptsystem ro
    einhängen, Slot-Rollback, Modul deaktivieren, Diagnose, Nachladen
-   über Netz. Teilpakete:
+   über Netz. (Nachladen über Netz dockt in M3-9 an — `paket::pruefen`
+   steht; der Kernel, der die Sperrliste beim Modul-Boot konsumiert,
+   und der Firmware-NVRAM-Eintrag folgen mit dem M3-Gate.) Teilpakete:
    **M3-8a** ✅ `rossrecovery` — das Werkzeug als reine `no_std`-Logik
    auf dem Block-Trait, host-geprüft: `bestand` (Plan + Boot-Zustand +
    Konto- und Sperrliste, Schäden benannt statt verschwiegen),
@@ -115,9 +117,16 @@ Screenshot bewiesen.
    Inventur (ro) + Taste (`r` Rollback, `s` Sperrliste, ESC Ende, Budget
    60 s); Leihkonflikt-Muster wie die Anschlagtafel — nichts über die
    Schleife halten.
-   **M3-8c** Boot-Beweis: `ross-rescue.efi` als zweiter ESP-Eintrag der
-   Prüfstandplatte — Bestand, Sperren, Rollback B→A am echten Medium;
-   geschützter Boot-Eintrag `Ross Rescue`.
+   **M3-8c** ✅ Boot-Beweis im Volltrieb: `ross-rescue.efi` bootet von
+   zweiter ESP auf einer Kopie der Installer-Platte — haengende Lage
+   (aktiv B, gut A, Versuche 2/3, Gen 5) erkannt, Inventur read-only bis
+   zur `login.wav`, Sperrliste `netz.e1000` am echten Medium gezeigt,
+   Rollback per Taste mit Ruecklesung am Bild bewiesen
+   (`aktiv=A gut=A versuche=0 boden=7 anhaenge=9 gen=6` — Boeden
+   unveraendert). Der geschuetzte Firmware-Eintrag auf echter Hardware
+   folgt mit dem M3-Gate; das Host-Werkzeug `sperretafel` und
+   `mkstate.py --zeigen` halten die Nachpruefung secondengut
+   ([docs/19](19-rescue.md)).
 9. **M3-9 — Modul-/Programmverwaltung + Paketmanager (UI + CLI).**
    Rechtklick-Pfade aus §10, Ersteinrichtungs-Dialog (§17 Konsent),
    Paket-Operationen über `rossmod`-Depot.

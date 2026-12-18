@@ -14,6 +14,9 @@
 #           Installer selbst gebaut hat: Anmeldung an der Karte (mit
 #           login.wav durch den DMA), Verriegelung nach fuenf Fehlschlaegen,
 #           Anmeldung an der Konsole ohne GOP.
+#           Und der Rescue-Mini-Build (M3-8c) von zweiter ESP auf einer
+#           Kopie dieser Platte: haengende Lage B, Inventur read-only,
+#           Sperrliste, Rollback B→A mit Ruecklesung am Bild.
 #           Bildschrim-Banner als .tools/boot/screen.png (nur Boot 1),
 #           Schlusskarte als .tools/boot/login-screen.png.
 set -euo pipefail
@@ -34,6 +37,10 @@ echo "== Kernel bauen (uefi-Target, .tools-Toolchain) =="
 "$CARGO_HOME/bin/cargo" build --release --target x86_64-unknown-uefi \
   -p ross-kernel --features efi 2>&1 | tail -1
 
+echo "== Rescue-Mini-Build (M3-8) =="
+"$CARGO_HOME/bin/cargo" build --release --target x86_64-unknown-uefi \
+  -p ross-rescue --features efi 2>&1 | tail -1
+
 echo "== Ross-Testplatte bauen (GPT mit Root A/B + Scratch + State + Depot) =="
 mkdir -p "$BOOT"
 python3 "$ROSS/scripts/mkbtrfs.py" "$BOOT/btrfs.img" >/dev/null
@@ -50,10 +57,16 @@ echo "== NVMe-Testplatte bauen (Ross-Layout + Depot auf NVMe-Medium) =="
 echo "== ESP-Image bauen =="
 EFI="$ROSS/target/x86_64-unknown-uefi/release/ross-kernel.efi"
 python3 "$ROSS/scripts/mkfat.py" "$BOOT/esp.img" "$EFI" EFI/BOOT/BOOTX64.EFI
+# Zweite ESP fuer den Rescue-Mini-Build (M3-8c): dieselbe Fallage
+# EFI/BOOT/BOOTX64.EFI, aber mit ross-rescue.efi — der Pruefstand haelt
+# die Eintraege als eigene Bilder, damit jeder Boot eine klare Fallage hat.
+REFI="$ROSS/target/x86_64-unknown-uefi/release/ross-rescue.efi"
+python3 "$ROSS/scripts/mkfat.py" "$BOOT/esp-rescue.img" "$REFI" EFI/BOOT/BOOTX64.EFI
 cp -f "$PREFIX/usr/share/OVMF/OVMF_CODE_4M.fd" "$BOOT/"
 cp -f "$PREFIX/usr/share/OVMF/OVMF_VARS_4M.fd" "$BOOT/OVMF_VARS_rw.fd"
 rm -f "$BOOT/serial.log" "$BOOT/serial-1.log" "$BOOT/serial-2.log" "$BOOT/serial-3.log" \
       "$BOOT/serial-login.log" "$BOOT/serial-sperre.log" "$BOOT/serial-konsole.log" \
+      "$BOOT/serial-rescue.log" \
       "$BOOT/qmp.sock" "$BOOT/screen.ppm" "$BOOT/screen.png" \
       "$BOOT/login-screen.ppm" "$BOOT/login-screen.png"
 
@@ -220,14 +233,101 @@ anmelde_durchlauf sperre std keine sperre
 echo "== Anschlagtafel C: Konsole ohne GOP (§18) =="
 anmelde_durchlauf konsole none keine erfolg
 
+# — Rescue-Mini-Build (M3-8c) —
+#
+# Der Rettungsfall wird auf einer KoPIE der Installer-Platte gelegt, damit
+# die Anschlagtafel-Protokolle unangetastet bleiben: Slot traegt das Bild,
+# der Zustand haengt auf B (zwei Fehlversuche, Nonce 9 vorgemerkt), und
+# die Sperrliste nennt netz.e1000 — geschrieben vom Host-Werkzeug
+# `sperretafel` durch dieselbe rossrecovery-Bibliothek, die der Mini-Build
+# liest. Dann bootet ross-rescue.efi von der zweiten ESP und zeigt
+# Bestand, Inventur (ro) und Sperren; die Tasten s und r pruefen die
+# Sperrliste am echten Medium und setzen den Rettungsstand zurueck.
+echo "== Rescue (M3-8c): haengende Lage auf der Pruefstandplatte =="
+cp -f "$BOOT/login-disk.img" "$BOOT/rescue-disk.img"
+# Vorgemerkt wie nach einem fehlgeschlagenen Update: Slot B traegt ein
+# Bild (dasselbe Login-Goldbild), der Zustand haengt auf B — der Rescue
+# soll den Rettungsstand A wieder einsetzen koennen.
+dd if="$BOOT/btrfs_login.img" of="$BOOT/rescue-disk.img" \
+  seek=12294 bs=512 conv=notrunc status=none
+python3 "$ROSS/scripts/mkstate.py" "$BOOT/rescue-disk.img" --lba 24582 \
+  --aktiv B --gut A --versuche 2 --boden 7 --anhaenge 9 --generation 5 >/dev/null
+"$CARGO_HOME/bin/cargo" run --release -q -p rossrecovery --example sperretafel -- \
+  "$BOOT/rescue-disk.img" --state-lba 24582 --sperren netz.e1000
+
+# Ein Boot-Lauf nur fuer den Rescue: $1 Logname. Gewartet wird kausal —
+# erst die Angebotszeile, dann Tippen; nach dem Rollback endet der Bau
+# von selbst und die Firmware faehrt fort (fiel auf kein System — egal).
+rescue_durchlauf() {
+  local name="$1"
+  local qmp="unix:$BOOT/qmp.sock,server=on,wait=off"
+  rm -f "$BOOT/qmp.sock"
+  "$PREFIX/usr/bin/qemu-system-x86_64" \
+    -L "$PREFIX/usr/share/qemu" \
+    -machine q35 -m 256 -display none -vga std -no-reboot \
+    -qmp "$qmp" \
+    -serial file:"$BOOT/serial-$name.log" \
+    -drive if=pflash,format=raw,readonly=on,file="$BOOT/OVMF_CODE_4M.fd" \
+    -drive if=pflash,format=raw,file="$BOOT/OVMF_VARS_rw.fd" \
+    -drive format=raw,file="$BOOT/esp-rescue.img" \
+    -drive format=raw,file="$BOOT/rescue-disk.img",if=virtio \
+    -audiodev none,id=n0 \
+    -netdev user,id=lan0 -device e1000,netdev=lan0,romfile= \
+    ${ROSS_QEMU_EXTRA:-} &
+  local qpid=$!
+  local waited=0
+  until grep -q "r = Rollback" "$BOOT/serial-$name.log" 2>/dev/null \
+     || [ "$waited" -ge 90 ]; do
+    sleep 1; waited=$(( waited + 1 ))
+  done
+  # Erst die Sperrliste zeigen lassen, dann den Rollback befehlen —
+  # kausal: auf jede Antwort wird im Protokoll gewartet.
+  python3 "$ROSS/scripts/qmp-tippen.py" "$BOOT/qmp.sock" --wort s \
+    || echo "(Sperrliste nicht getippt)"
+  local waited=0
+  until grep -q "Rescue: Sperrliste" "$BOOT/serial-$name.log" 2>/dev/null \
+     || [ "$waited" -ge 20 ]; do
+    sleep 1; waited=$(( waited + 1 ))
+  done
+  python3 "$ROSS/scripts/qmp-tippen.py" "$BOOT/qmp.sock" --wort r \
+    || echo "(Rollback nicht getippt)"
+  local waited=0
+  until grep -q "Mini-Build endet" "$BOOT/serial-$name.log" 2>/dev/null \
+     || [ "$waited" -ge 30 ]; do
+    sleep 1; waited=$(( waited + 1 ))
+  done
+  python3 "$ROSS/scripts/qmp-shot.py" "$BOOT/qmp.sock" --quit 2>/dev/null || true
+  kill "$qpid" 2>/dev/null || true
+  for _ in 1 2 3 4 5; do kill -0 "$qpid" 2>/dev/null || break; sleep 1; done
+  kill -9 "$qpid" 2>/dev/null || true
+  wait "$qpid" 2>/dev/null || true
+  rm -f "$BOOT/qmp.sock"
+}
+
+echo "== Rescue: Mini-Build bootet, zeigt und rollt zurueck =="
+rescue_durchlauf rescue
+
+# Nachpruefung am Bild (Zweit-Implementierung mkstate.py + Ruecklesung der
+# Sperrliste durch rossrecovery selbst): der Rollback gilt erst, was die
+# Scheibe zurueckmeldet — genau das wird hier von aussen verifiziert.
+echo "== Rescue: Nachpruefung auf der Scheibe =="
+sr_rueckgabe=$(python3 "$ROSS/scripts/mkstate.py" "$BOOT/rescue-disk.img" \
+  --lba 24582 --zeigen)
+echo "$sr_rueckgabe"
+sr_sperren=$("$CARGO_HOME/bin/cargo" run --release -q -p rossrecovery \
+  --example sperretafel -- "$BOOT/rescue-disk.img" --state-lba 24582 --lesen)
+echo "$sr_sperren"
+
 S1="$BOOT/serial-1.log"; S2="$BOOT/serial-2.log"; S3="$BOOT/serial-3.log"
 SL="$BOOT/serial-login.log"; SS="$BOOT/serial-sperre.log"; SK="$BOOT/serial-konsole.log"
+SR="$BOOT/serial-rescue.log"
 echo "== Boot 1 — serielle Ausgabe =="; cat "$S1" 2>/dev/null || echo "(leer!)"
 echo "== Boot 2 — serielle Ausgabe =="; cat "$S2" 2>/dev/null || echo "(leer!)"
 echo "== Boot 3 — serielle Ausgabe =="; cat "$S3" 2>/dev/null || echo "(leer!)"
 echo "== Anschlagtafel A (Karte) — serielle Ausgabe =="; cat "$SL" 2>/dev/null || echo "(leer!)"
 echo "== Anschlagtafel B (Sperre) — serielle Ausgabe =="; cat "$SS" 2>/dev/null || echo "(leer!)"
 echo "== Anschlagtafel C (Konsole) — serielle Ausgabe =="; cat "$SK" 2>/dev/null || echo "(leer!)"
+echo "== Rescue (Mini-Build) — serielle Ausgabe =="; cat "$SR" 2>/dev/null || echo "(leer!)"
 cp -f "$S1" "$BOOT/serial.log"  # Haertling der fruheren Skript-Auslage
 
 # Pixel-Beweis im Screenshot (M3-3): das Schlussbild muss den Goldring des
@@ -381,9 +481,20 @@ if grep -q "Long Mode erreicht" "$S1" \
   && grep -q "Login: Schlusskarte gemalt" "$SL" \
   && grep -q "Login: keine Anmeldung — gesperrt" "$SS" \
   && grep -q "Login (Konsole): anna (Admin)" "$SK" \
+  && grep -q "Rescue: Ross-Platte .*Rettungsstand A" "$SR" \
+  && grep -q "Boot: aktiv B, gut A, Versuche 2/3, Boden 7, anhaengig 9 (Gen 5)" "$SR" \
+  && grep -q "Konten: 2" "$SR" \
+  && grep -q "Gesperrte Module: netz.e1000" "$SR" \
+  && grep -q "Rescue: Inventur (ro)" "$SR" \
+  && grep -q "Rescue:   login.wav" "$SR" \
+  && grep -q "Rescue: Sperrliste — 1 Modul(e): netz.e1000" "$SR" \
+  && grep -q "Rescue: Rollback auf A — gut A (Gen 6)" "$SR" \
+  && grep -q "Rescue: Mini-Build endet" "$SR" \
+  && printf '%s\n' "$sr_rueckgabe" | grep -q "aktiv=A gut=A versuche=0 boden=7 anhaenge=9 gen=6" \
+  && printf '%s\n' "$sr_sperren" | grep -q "netz.e1000" \
   && [ "$pixel_ok" = ja ] \
   && [ "$login_pixel" = ja ]; then
-  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet, A/B-Update-Bahn beweisen: Depot signiert, Slot B vorgemerkt, Versuch bestaetigt, Rueckfall auf Rettungsstand, Audio-Geraet per eigenem Treiber: Codec 1af4:0022 gefunden und Wiedergabe-DMA rollt (LPIB + Positionspuffer), Desktop (M3-3): rossdisplay-Rahmen auf echtem GOP zurueckgelesen, Startmenue auf echten Tastendruck geoeffnet, Goldring im Screenshot-Pixel bewiesen (Bildschirm: $BOOT/screen.png), Netzwerk (M3-4): IPv4/UDP-Datagramm per eigenem Treiber durch den echten Ring gedrahtet (DD quittiert), Medien (M3-5): ton.wav von der Btrfs-Root durch Decoder, Mischer und HDA-DMA gespielt (LPIB verzeichnet vollen Verzehr), Film (M3-6): drei JPEG-Blenden per eigenem Intra-Decoder, Blendenwechsel am Audio-Verzehrszaehler synchron, Filmkarte als letzter Blt im Screenshot-Pixel bewiesen, Anmeldung (M3-7): Zielplatte durch den Installer (Fluss + Kontentop) gebaut, Anschlagtafel gegen das Kontentop der State-Partition — Karte UND Konsole angemeldet, login.wav durch den HDA-DMA gespielt, Schlusskarte im Screenshot-Pixel bewiesen, fuenf Fehlschlaege verriegelt <<<"
+  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet, A/B-Update-Bahn beweisen: Depot signiert, Slot B vorgemerkt, Versuch bestaetigt, Rueckfall auf Rettungsstand, Audio-Geraet per eigenem Treiber: Codec 1af4:0022 gefunden und Wiedergabe-DMA rollt (LPIB + Positionspuffer), Desktop (M3-3): rossdisplay-Rahmen auf echtem GOP zurueckgelesen, Startmenue auf echten Tastendruck geoeffnet, Goldring im Screenshot-Pixel bewiesen (Bildschirm: $BOOT/screen.png), Netzwerk (M3-4): IPv4/UDP-Datagramm per eigenem Treiber durch den echten Ring gedrahtet (DD quittiert), Medien (M3-5): ton.wav von der Btrfs-Root durch Decoder, Mischer und HDA-DMA gespielt (LPIB verzeichnet vollen Verzehr), Film (M3-6): drei JPEG-Blenden per eigenem Intra-Decoder, Blendenwechsel am Audio-Verzehrszaehler synchron, Filmkarte als letzter Blt im Screenshot-Pixel bewiesen, Anmeldung (M3-7): Zielplatte durch den Installer (Fluss + Kontentop) gebaut, Anschlagtafel gegen das Kontentop der State-Partition — Karte UND Konsole angemeldet, login.wav durch den HDA-DMA gespielt, Schlusskarte im Screenshot-Pixel bewiesen, fuenf Fehlschlaege verriegelt, Rescue (M3-8): Mini-Build als zweites EFI auf echtem Medium — haengende Lage erkannt, Inventur read-only gemountet, Sperrliste am Bild gelesen und Rollback B→A mit Ruecklesung bewiesen <<<"
 else
   echo ">>> Banner oder Selbsttest nicht gefunden — Kernel nicht korrekt gestartet <<<"
   exit 1

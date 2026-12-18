@@ -103,7 +103,13 @@ Controller).
 > Zielplatte des Boot-Beweises — Anmeldung an Karte und Konsole,
 > `login.wav` durch den HDA-DMA und die Schlusskarte im Screenshot-Pixel
 > bewiesen, fünf Fehlschläge verriegeln ([docs/17](docs/17-anmeldung-und-login.md),
-> [docs/18](docs/18-desktop-anwendung.md)); der Paketplan für M3
+> [docs/18](docs/18-desktop-anwendung.md)); seit M3-8 steht Ross ein
+> eigener Rettungsbau zur Seite: `rossrecovery` als host-geprüftes Werkzeug
+> (Bestand, Inventur read-only, Rollback ohne Boden-Senkung,
+> Modulsperrliste, Paketprüfung) und `ross-rescue.efi` als zweites
+> Mini-Build-EFI — Bestand einer hängenden Lage, Sperrliste und Rollback
+> B→A mit Rücklesung am echten Medium bewiesen
+> ([docs/19](docs/19-rescue.md)); der Paketplan für M3
 > steht in [docs/10](docs/10-m3-arbeitspakete.md).
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
 > (auch [auf Englisch](docs/00-zielbild-en.md)); Details:
@@ -123,7 +129,9 @@ Controller).
 > [`docs/14-udp-ring.md`](docs/14-udp-ring.md),
 > [`docs/15-media-pfad.md`](docs/15-media-pfad.md),
 > [`docs/16-video-pfad.md`](docs/16-video-pfad.md),
-> [`docs/17-anmeldung-und-login.md`](docs/17-anmeldung-und-login.md).
+> [`docs/17-anmeldung-und-login.md`](docs/17-anmeldung-und-login.md),
+> [`docs/18-desktop-anwendung.md`](docs/18-desktop-anwendung.md),
+> [`docs/19-rescue.md`](docs/19-rescue.md).
 
 ## Was Ross anders macht
 
