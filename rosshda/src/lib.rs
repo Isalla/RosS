@@ -47,6 +47,7 @@
 //!   ist nur die Konstante anzufassen, nicht die Maschine.
 
 #![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
 
 pub mod regs;
 pub mod treiber;

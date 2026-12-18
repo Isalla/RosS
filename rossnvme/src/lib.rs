@@ -25,6 +25,7 @@
 //! Identitaetsspeicher aus; im Test antwortet ein Skript-Controller.
 
 #![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
 
 extern crate alloc;
 

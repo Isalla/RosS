@@ -8,6 +8,7 @@
 //! kette/Lifecycle), §17 (Erststart-Consent), §22 (Andocken ≠ Hochprivilegierung).
 
 #![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
 
 extern crate alloc;
 

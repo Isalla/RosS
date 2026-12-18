@@ -112,7 +112,7 @@ Controller).
 |---|---|
 | **M0** ✅ | Bootloader (UEFI+CSM, A/B-Slots, OS-Erkennung) + Minimal-UEFI-Kernel, bootbar in QEMU |
 | **M1** ✅ | Modul-Mechanismus (`.rpp`, Signaturen, Lifecycle, IPC, Rollback) + Identitäten |
-| **M2** 🔨 | Btrfs + Read-only-Root + zRAM + Audio/Netzwerk + signierte A/B-Updates |
+| **M2** ✅ | Btrfs + Read-only-Root + zRAM + Audio/Netzwerk + signierte A/B-Updates — bewiesen an NVMe, intel-hda und e1000 unter QEMU |
 | **M3** | Desktop-Shell, Explorer, Einstellungen, Installer, Rescue-System |
 | **M4** | KI-Modul (`ai.inference`) + Sprachsteuerung / Screenreader |
 | **M5–M7** | GPU-Compute (Vulkan, Multihead) → Gäste per Passthrough → Gaming-Modul |

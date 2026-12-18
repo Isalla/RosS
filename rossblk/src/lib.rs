@@ -11,6 +11,7 @@
 //! haelt, kann nicht schreiben.
 
 #![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
 
 pub mod gpt;
 pub mod plan;

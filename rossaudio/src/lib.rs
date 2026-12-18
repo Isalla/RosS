@@ -17,6 +17,7 @@
 //! die Mechanik hier ist host-testbar und treiberfrei.
 
 #![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
 
 extern crate alloc;
 

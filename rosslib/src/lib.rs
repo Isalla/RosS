@@ -3,6 +3,7 @@
 //! Siehe docs/00-zielbild-de.md §5 (Schutzklassen), §8 (A/B).
 
 #![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
 
 /// Schutzklassen (§5). `core`/`system` sind geschuetzt, nicht deinstallierbar.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
