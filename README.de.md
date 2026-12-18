@@ -68,12 +68,12 @@ Controller).
 > die RX-Tür nach jedem RCTL-Griff eine Sekunde zu; der Filter läuft
 > gegen das RA-Feld bei 0x5400) und abgenommen an `-device e1000` im
 > User-Mode-Netz ([docs/09](docs/09-netz-e1000.md)). Und seit M3-1 steht
-> die Desktop-Domäne: [`rossshell`](rossshell) hält Sitzung/Targets,
-> App-Raster, Verknüpfungen im Nutzerordner, Explorer-Sicht nach Rolle
-> und das Einstellungs-Schema als einzige API — Konfig-Parität heißt:
-> GUI und CLI rufen exakt dieselbe Funktion auf; 13 Goldproben belegen
-> jede §5/§6/§10/§18/§19-Regel einzeln
-> ([docs/11](docs/11-shell-domane.md)).
+> die Desktop-Domäne [`rossshell`](rossshell): Targets, App-Raster,
+> Verknüpfungen im Nutzerordner, Explorer-Sicht nach Rolle und das
+> Einstellungs-Schema als einzige API (§18 Konfig-Parität) — 13
+> Goldproben, je eine pro §5/§6/§10/§18/§19-Regel
+> ([docs/11](docs/11-shell-domane.md)); der Paketplan für M3 steht in
+> [docs/10](docs/10-m3-arbeitspakete.md).
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
 > (auch [auf Englisch](docs/00-zielbild-en.md)); Details:
 > [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md),
