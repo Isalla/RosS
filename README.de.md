@@ -77,7 +77,11 @@ Controller).
 > (kein geliehenes Asset) Pixel, die die Goldproben **mit Namen und
 > Stelle** verlangen — Fokus ist immer das vorderste Fenster,
 > Überlappung entscheidet die Ordnung, unbekannte Zeichen werden
-> sichtbar ([docs/12](docs/12-compositor.md)); der Paketplan für M3
+> sichtbar ([docs/12](docs/12-compositor.md)); und seit M3-3 steht der
+> Desktop auf echtem GOP: Rücklese-Guard statt Wunschpuffer, das
+> Startmenü öffnet auf **echten Tastendruck** (QEMU-HMP-Injektion), und
+> die Pixelprobe im Screenshot verlangt Gold und Randgrau an benannten
+> Stellen ([docs/13](docs/13-desktop-andock.md)); der Paketplan für M3
 > steht in [docs/10](docs/10-m3-arbeitspakete.md).
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
 > (auch [auf Englisch](docs/00-zielbild-en.md)); Details:
@@ -92,7 +96,8 @@ Controller).
 > [`docs/09-netz-e1000.md`](docs/09-netz-e1000.md),
 > [`docs/10-m3-arbeitspakete.md`](docs/10-m3-arbeitspakete.md),
 > [`docs/11-shell-domane.md`](docs/11-shell-domane.md),
-> [`docs/12-compositor.md`](docs/12-compositor.md).
+> [`docs/12-compositor.md`](docs/12-compositor.md),
+> [`docs/13-desktop-andock.md`](docs/13-desktop-andock.md).
 
 ## Was Ross anders macht
 

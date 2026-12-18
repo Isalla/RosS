@@ -25,9 +25,11 @@ Screenshot bewiesen.
    (`rossgui`) → linearer Framebuffer: eigener Bitmap-Font
    (Ross-Design, GPL-rein), Rechtecke/Fokus, ein Fenster-Stapel.
    Host-Goldtest: erwartete Pixel.
-3. **M3-3 — Kernel-Andock Desktop.** GOP-Framebuffer + SimpleText-
+3. **M3-3 ✅ — Kernel-Andock Desktop.** GOP-Framebuffer + SimpleText-
    Eingabe → `rossshell`-Zustand sichtbar und bedienbar; Abnahme:
-   QMP-Screenshot zeigt Startmenü nach Tastendruck.
+   QMP-Screenshot zeigt Startmenü nach Tastendruck — bewiesen durch
+   Rücklese-Guard, drei serielle Tore und Pixelprobe
+   ([docs/13](docs/13-desktop-andock.md)).
 4. **M3-4 — Netzwerk-Stack (`rossnet` wächst).** ARP → IPv4/UDP/TCP
    (pure Logik + Mock); Stream-Auftritt erst damit möglich.
 5. **M3-5 — `rossmedia`: Musikspieler.** WAV (16-Bit-PCM) dekodieren →
@@ -53,5 +55,7 @@ Gate (§13): nach M3-9 — Sicherheits-/Bug-Check des M3-Zuwachses,
 README-Tafel M3 ✅.
 
 Siehe [`docs/11-shell-domane.md`](docs/11-shell-domane.md) für die
-Domänenregeln von M3-1 und [`docs/12-compositor.md`](docs/12-compositor.md)
-für Font/Fläche/Stapel von M3-2.
+Domänenregeln von M3-1, [`docs/12-compositor.md`](docs/12-compositor.md)
+für Font/Fläche/Stapel von M3-2 und
+[`docs/13-desktop-andock.md`](docs/13-desktop-andock.md) für die
+Andock-Lektionen von M3-3.

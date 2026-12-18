@@ -25,8 +25,27 @@ def qmp_call(w, r, cmd, args=None):
             raise SystemExit("QMP: Verbindung vor Antwort beendet")
         m = json.loads(line)
         if "error" in m:
-            raise SystemExit(f"QMP-Fehler bei {cmd}: {m['error']['message']}")
+            raise SystemExit(
+                f"QMP-Fehler bei {cmd}: {json.dumps(m['error'])}"
+            )
         if m.get("event") is None and "return" in m:
+            return m
+
+
+def qmp_try(w, r, cmd, args=None):
+    """Wie qmp_call, bricht aber bei einem Fehler nicht ab — antwortet
+    mit der Rohtaste, damit der Aufrufer auf einen Fallback schalten kann."""
+    msg = {"execute": cmd}
+    if args:
+        msg["arguments"] = args
+    w.write(json.dumps(msg) + "\n")
+    w.flush()
+    while True:
+        line = r.readline()
+        if not line:
+            raise SystemExit(f"QMP: Verbindung vor Antwort von {cmd} beendet")
+        m = json.loads(line)
+        if m.get("event") is None and ("return" in m or "error" in m):
             return m
 
 
@@ -71,9 +90,12 @@ def ppm_to_png(ppm_path, png_path):
 
 def main():
     if len(sys.argv) not in (3, 4):
-        sys.exit("usage: qmp-shot.py <qmp.sock> (<out.ppm> <out.png> | --quit)")
+        sys.exit("usage: qmp-shot.py <qmp.sock> (<out.ppm> <out.png> | --quit | --sendkey KEY)")
     sock_path = sys.argv[1]
     quit_only = sys.argv[2] == "--quit"
+    sendkey = sys.argv[2] == "--sendkey"
+    if not quit_only and not sendkey and len(sys.argv) != 4:
+        sys.exit("usage: qmp-shot.py <qmp.sock> <out.ppm> <out.png>")
     s = socket.socket(socket.AF_UNIX)
     s.settimeout(20)
     s.connect(sock_path)
@@ -86,6 +108,25 @@ def main():
             qmp_call(w, r, "quit")
         except SystemExit:
             pass  # quit fuehrt zum Socket-Ende — gewuenscht
+        s.close()
+        return
+    if sendkey:
+        # Echte Taste fuer den Gast (M3-3 Desktop-Nachweis). Diese
+        # projekt-lokale QEMU-Fassung fuehrt sendkey NICHT als QMP-Befehl
+        # (diagnostiziert: CommandNotFound) — der HMP-Weg ueber
+        # human-monitor-command wirkt dagegen. Erst QMP versuchen, dann
+        # HMP-Fallback; beide Fehlschlaege werden benannt.
+        key = sys.argv[3]
+        m = qmp_try(w, r, "sendkey", {"key": key})
+        if "error" in m:
+            h = qmp_try(
+                w, r, "human-monitor-command", {"command-line": f"sendkey {key}"}
+            )
+            if "error" in h:
+                raise SystemExit(
+                    f"Taste nicht uebergeben: QMP {json.dumps(m['error'])} / "
+                    f"HMP {json.dumps(h['error'])}"
+                )
         s.close()
         return
     ppm_path, png_path = sys.argv[2], sys.argv[3]

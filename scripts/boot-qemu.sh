@@ -74,7 +74,18 @@ boot_durchlauf() {
     -netdev user,id=lan0 -device e1000,netdev=lan0,romfile= \
     ${ROSS_QEMU_EXTRA:-} &
   local qpid=$!
-  sleep "$BOOTWAIT"
+  # Ross-Desktop (M3-3) wartet auf eine echte Taste — kausal statt
+  # Zeitratelei: erst die Desktop-Zeile im seriellen Protokoll abwarten,
+  # DANN per QMP senden; Ross pollt dann schon (read_key alle 10 ms).
+  local waited=0
+  until grep -q "Desktop (rossdisplay):" "$BOOT/serial-$name.log" 2>/dev/null \
+     || [ "$waited" -ge $(( BOOTWAIT - 10 )) ]; do
+    sleep 1; waited=$(( waited + 1 ))
+  done
+  python3 "$ROSS/scripts/qmp-shot.py" "$BOOT/qmp.sock" --sendkey ret \
+    || echo "(Taste per QMP nicht uebergeben)"
+  # Phase 3 abwarten: Menue-Rahmen malen, bliten, zuruecklesen, melden.
+  sleep 7
   if [[ "$screenshot" == "screenshot" ]]; then
     # Screenshot ist Beiwerk — ein Fehler hier darf den Boot-Nachweis nicht kippen.
     python3 "$ROSS/scripts/qmp-shot.py" "$BOOT/qmp.sock" "$BOOT/screen.ppm" "$BOOT/screen.png" \
@@ -119,6 +130,41 @@ echo "== Boot 2 — serielle Ausgabe =="; cat "$S2" 2>/dev/null || echo "(leer!)
 echo "== Boot 3 — serielle Ausgabe =="; cat "$S3" 2>/dev/null || echo "(leer!)"
 cp -f "$S1" "$BOOT/serial.log"  # Haertling der fruheren Skript-Auslage
 
+# Pixel-Beweis im Screenshot (M3-3): das Schlussbild muss den Goldring des
+# Startmenues bei (8,8) und die verblasste Konsole bei (40,159) zeigen —
+# nicht nur die serielle Behauptung, sondern die Pixel selbst.
+pixel_ok=nein
+if [[ -f "$BOOT/screen.ppm" ]] && python3 - "$BOOT/screen.ppm" <<'PYEOF'
+import sys
+d = open(sys.argv[1], "rb").read()
+if d[:2] != b"P6":
+    sys.exit("keine P6-PPM aus QEMU")
+pos, feld = 2, []
+while len(feld) < 3:
+    while d[pos:pos + 1].isspace():
+        pos += 1
+    start = pos
+    while not d[pos:pos + 1].isspace():
+        pos += 1
+    feld.append(d[start:pos])
+w, h = int(feld[0]), int(feld[1])
+pix = d[pos + 1:]
+def rgb(x, y):
+    i = (y * w + x) * 3
+    return tuple(pix[i:i + 3])
+gold = rgb(8, 8) == (224, 176, 48)     # FOKUS-Ring des Startmenues
+grau = rgb(40, 159) == (96, 96, 112)   # RAND der Konsole (unterm Menue frei)
+if gold and grau:
+    sys.exit(0)
+print(f"Pixelprobe: (8,8)={rgb(8, 8)} erwartet (224,176,48); "
+      f"(40,159)={rgb(40, 159)} erwartet (96,96,112)")
+sys.exit(1)
+PYEOF
+then
+  pixel_ok=ja
+fi
+echo "Screenshot-Pixelprobe (Goldring/Rand): $pixel_ok"
+
 # jede Zeile hat genau einen Urheber-Boot — Pruefung pro Datei, nicht gegeneinander verrechnet.
 if grep -q "Long Mode erreicht" "$S1" \
   && grep -q "Modul-Mechanismus: Selbsttest OK" "$S1" \
@@ -145,8 +191,12 @@ if grep -q "Long Mode erreicht" "$S1" \
   && grep -q "Wiedergabe rollt — LPIB" "$S3" \
   && grep -q "eigener Treiber steht — MAC" "$S3" \
   && grep -q "Austausch rollt — ARP-Antwort von 10.0.2.2" "$S3" \
-  && grep -q "Als Nächstes: Interrupts, erster Task." "$S3"; then
-  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet, A/B-Update-Bahn beweisen: Depot signiert, Slot B vorgemerkt, Versuch bestaetigt, Rueckfall auf Rettungsstand, Audio-Geraet per eigenem Treiber: Codec 1af4:0022 gefunden und Wiedergabe-DMA rollt (LPIB + Positionspuffer) (Bildschirm: $BOOT/screen.png) <<<"
+  && grep -q "Als Nächstes: Interrupts, erster Task." "$S3" \
+  && grep -q "Desktop (rossdisplay):.*Goldring" "$S1" \
+  && grep -q "Desktop: Startmenue offen" "$S1" \
+  && grep -q "auf Tastendruck" "$S1" \
+  && [ "$pixel_ok" = ja ]; then
+  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet, A/B-Update-Bahn beweisen: Depot signiert, Slot B vorgemerkt, Versuch bestaetigt, Rueckfall auf Rettungsstand, Audio-Geraet per eigenem Treiber: Codec 1af4:0022 gefunden und Wiedergabe-DMA rollt (LPIB + Positionspuffer), Desktop (M3-3): rossdisplay-Rahmen auf echtem GOP zurueckgelesen, Startmenue auf echten Tastendruck geoeffnet, Goldring im Screenshot-Pixel bewiesen (Bildschirm: $BOOT/screen.png) <<<"
 else
   echo ">>> Banner oder Selbsttest nicht gefunden — Kernel nicht korrekt gestartet <<<"
   exit 1

@@ -75,11 +75,13 @@ dependencies = [
  "rossaudio",
  "rossblk",
  "rossbtrfs",
+ "rossdisplay",
  "rosshda",
  "rosslib",
  "rossmod",
  "rossnet",
  "rossnvme",
+ "rossshell",
  "rosszram",
  "uefi",
 ]

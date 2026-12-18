@@ -90,6 +90,12 @@ mod efi {
             uefi::println!("GOP: kein zeichenbarer Bildschirm — serieller Leitstand bleibt.");
         }
 
+        // M3-3: der Desktop dockt an — rossdisplay malt, rossshell
+        // entscheidet, GOP ist die Leinwand, ConIn die Taste. Er kommt
+        // nach dem Banner: jeder spatere println malt Firmware-Text ueber
+        // den Rahmen, das Schlussbild wird dafuer bewusst zuletzt geblitt.
+        desktop::desktop_beweis(&mut st);
+
         // M0 steht bewusst hier: kein Reboot, kein Panic. Der Scheduler-Rahmen
         // (M1) wird spaeter an dieser Stelle aufgespannt; stall() haelt die
         // Firmware-aetige Kontrolle, ohne die CPU heiss zu drehen.
@@ -1753,6 +1759,254 @@ mod efi {
                     uefi::println!("Netz ({vid}): keine ARP-Antwort im Budget — Austausch aus.");
                 }
             }
+        }
+    }
+
+    // — Ross Desktop (M3-3) —
+
+    /// Ross' Desktop-Pfad: `rossdisplay` malt, `rossshell` entscheidet —
+    /// hier docken sie zusammen: GOP als Leinwand, ConIn als Taste.
+    /// Dieselbe Architektur wie die Treiber-Module: die Logik liegt in
+    /// den host-geprüften Crates, hier wohnen nur Andock und Beweis.
+    ///
+    /// Der Beweis ist der Rücklese-Guard (M2-Lektion: glauben ist keine
+    /// Prüfung): nach jedem Blt holt `VideoToBuffer` die Pixel vom
+    /// **echten** Framebuffer zurück und verlangt Gold am richtigen Fleck
+    /// — erst dann meldet der Desktop Stand.
+    mod desktop {
+        use super::{vec, BltOp, BltPixel, BltRegion, GraphicsOutput};
+        use alloc::string::String;
+        use alloc::vec::Vec;
+        use rossdisplay::{Farbe, Fenster, Flaeche, Stapel, DUNKEL, FOKUS, RAND, TEXT, TITEL_BAND};
+        use rosslib::{Class, Scope};
+        use rossmod::{Role, User};
+        use rossshell::{App, Entdecker, Huelle, Raster, Ziel};
+        use uefi::prelude::*;
+        use uefi::table::SystemTable;
+
+        /// Budget für die echte Taste: 12 s — das Boot-Skript sendet sie
+        /// per QMP; kommt keine, öffnet Ross das Startmenü als Vorstellung
+        /// und sagt es ehrlich in der Meldung.
+        const TASTEN_BUDGET_MS: u64 = 12_000;
+        /// Poll-Abstand: stall in 100-ns-Einheiten (10 ms).
+        const POLL: usize = 100_000;
+
+        /// Flaeche -> BltPuffer: Ross' RGBA in das BGRX der Firmware.
+        fn puffer(flaeche: &Flaeche) -> Vec<BltPixel> {
+            let (w, h) = (flaeche.breite() as usize, flaeche.höhe() as usize);
+            let mut buf = vec![BltPixel::new(0, 0, 0); w * h];
+            for y in 0..h {
+                for x in 0..w {
+                    if let Some([r, g, b, _]) = flaeche.pixel(x as u32, y as u32) {
+                        buf[y * w + x] = BltPixel::new(r, g, b);
+                    }
+                }
+            }
+            buf
+        }
+
+        /// Video -> Puffer: die Realitätsprobe — was der Framebuffer
+        /// wirklich zeigt. Fehlerpfad benennt, warum; ein Panic nie.
+        fn lese_zurueck(gop: &mut GraphicsOutput, w: usize, h: usize) -> Result<Vec<BltPixel>, ()> {
+            let mut buf = vec![BltPixel::new(0, 0, 0); w * h];
+            gop.blt(BltOp::VideoToBltBuffer {
+                buffer: &mut buf,
+                src: (0, 0),
+                dest: BltRegion::Full,
+                dims: (w, h),
+            })
+            .map_err(|_| ())?;
+            Ok(buf)
+        }
+
+        fn pixel_ist(buf: &[BltPixel], w: usize, x: usize, y: usize, farbe: Farbe) -> bool {
+            let idx = match y.checked_mul(w).and_then(|v| v.checked_add(x)) {
+                Some(i) => i,
+                None => return false,
+            };
+            buf.get(idx)
+                .is_some_and(|p| p.red == farbe[0] && p.green == farbe[1] && p.blue == farbe[2])
+        }
+
+        fn app(name: &str, klasse: Class) -> App {
+            App {
+                name: name.into(),
+                hersteller: "Ross".into(),
+                klasse,
+                scope: Scope::System,
+                faehigkeiten: vec![String::from("datei.lesen")],
+                icon_dabei: false,
+                bereit: true,
+            }
+        }
+
+        pub fn desktop_beweis(st: &mut SystemTable<Boot>) {
+            // — Phase 1: erster Rahmen auf echtem Bildschirm —
+            let bs = st.boot_services();
+            let Ok(handle) = bs.get_handle_for_protocol::<GraphicsOutput>() else {
+                uefi::println!("Desktop: kein Bildschirm — serieller Leitstand bleibt.");
+                return;
+            };
+            // GOP exklusiv: dieselbe, in M0 bewiesene Regel wie beim
+            // Splash-Banner — der Bildschirm ist hier Ross' Arbeitsgerät.
+            let Ok(mut gop) = bs.open_protocol_exclusive::<GraphicsOutput>(handle) else {
+                uefi::println!("Desktop: Bildschirm nicht oeffnbar — serieller Leitstand bleibt.");
+                return;
+            };
+            let (w, h) = gop.current_mode_info().resolution();
+            if w < 80 || h < 80 {
+                uefi::println!("Desktop: Bildschirm zu klein ({w}x{h}) — kein Stapel.");
+                return;
+            }
+
+            // Domäne: Sitzung + Apps + Startmenue-Regeln (rossshell).
+            let Some(nutzer) = User::new("anna", Role::Admin).ok() else {
+                uefi::println!("Desktop: Anmelde-Form invalid — kein Desktop.");
+                return;
+            };
+            let mut huelle = Huelle::neu(Raster::neu(), Entdecker::neu(&["anna"]));
+            huelle.anmelden(nutzer, Ziel::Desktop);
+            for (name, klasse) in [
+                ("speicher.ross", Class::System),
+                ("ton.ross", Class::System),
+                ("netz.ross", Class::System),
+            ] {
+                if huelle.installieren(app(name, klasse), Role::Admin).is_err() {
+                    uefi::println!("Desktop: App-Aufnahme fehlgeschlagen — Boot kippt nicht.");
+                }
+            }
+
+            // Rahmen: Fensterstapel (rossdisplay), erst malen dann bliten.
+            let mut stapel = Stapel::neu();
+            if stapel
+                .öffnen(Fenster::neu(1, "Konsole", 40, 40, 240, 120))
+                .is_err()
+            {
+                uefi::println!("Desktop: Fensterannahme fehlgeschlagen — Boot kippt nicht.");
+                return;
+            }
+            let mut flaeche = Flaeche::neu(w as u32, h as u32, DUNKEL);
+            stapel.zeichne(&mut flaeche);
+            let buf = puffer(&flaeche);
+            if gop
+                .blt(BltOp::BufferToVideo {
+                    buffer: &buf,
+                    src: BltRegion::Full,
+                    dest: (0, 0),
+                    dims: (w, h),
+                })
+                .is_err()
+            {
+                uefi::println!("Desktop: Blt verweigert — serieller Leitstand bleibt.");
+                return;
+            }
+            // Ruecklese-Guard: der Goldring des fokussierten Fensters muss
+            // im echten Framebuffer stehen — nicht im Wunschpuffer.
+            let ankunft = match lese_zurueck(&mut gop, w, h) {
+                Ok(zurueck) => pixel_ist(&zurueck, w, 40, 40, FOKUS),
+                Err(_) => false,
+            };
+            if !ankunft {
+                uefi::println!("Desktop: Goldring nicht zurueckgelesen — Blt kommt nicht an.");
+                return;
+            }
+            let fokus_titel = stapel.fokussiert().map(|f| f.titel.as_str()).unwrap_or("?");
+            uefi::println!(
+                "Desktop (rossdisplay): {w}x{h} — Fensterstapel steht, Fokus '{fokus_titel}', Goldring bei (40,40) zurueckgelesen."
+            );
+
+            // — Phase 2: die echte Taste (ConIn), bis Budget —
+            // GOP vorher schliessen: Phase 2 braucht nur ConIn.
+            drop(gop);
+            let mut taste_gesehen = false;
+            let mut verstrichen: u64 = 0;
+            while verstrichen < TASTEN_BUDGET_MS {
+                if let Ok(Some(_)) = st.stdin().read_key() {
+                    taste_gesehen = true;
+                    break;
+                }
+                let _ = st.boot_services().stall(POLL);
+                verstrichen += 10;
+            }
+
+            // — Phase 3: Startmenue aus der Domäne, Schlussbild —
+            let punkte: Vec<String> = huelle
+                .startmenue()
+                .map(|liste| {
+                    liste
+                        .iter()
+                        .map(|a| String::from(a.name.as_str()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let zahl = punkte.len();
+            let (mx, my) = (8u32, 8u32);
+            let (mb, mh) = (200u32, 72u32);
+            stapel
+                .öffnen(Fenster::neu(2, "Startmenue", mx, my, mb, mh))
+                .ok();
+            stapel.zeichne(&mut flaeche);
+            // Menuepunkte in den Koerper malen (rossgui-Baeume folgen M3-4).
+            for (i, zeile) in punkte.iter().enumerate() {
+                let y = my + TITEL_BAND + 2 + (i as u32) * 9;
+                if y + 7 < my + mh {
+                    flaeche.text(mx + 3, y, zeile, TEXT);
+                }
+            }
+            let bs = st.boot_services();
+            let Ok(handle) = bs.get_handle_for_protocol::<GraphicsOutput>() else {
+                uefi::println!("Desktop: Bildschirm (Phase 3) verschwunden — Boot kippt nicht.");
+                return;
+            };
+            let Ok(mut gop) = bs.open_protocol_exclusive::<GraphicsOutput>(handle) else {
+                uefi::println!("Desktop: Bildschirm (Phase 3) nicht oeffnbar — Boot kippt nicht.");
+                return;
+            };
+            let buf = puffer(&flaeche);
+            if gop
+                .blt(BltOp::BufferToVideo {
+                    buffer: &buf,
+                    src: BltRegion::Full,
+                    dest: (0, 0),
+                    dims: (w, h),
+                })
+                .is_err()
+            {
+                uefi::println!("Desktop: Menue-Blt verweigert — Boot kippt nicht.");
+                return;
+            }
+            // Wieder der Guard: Goldring jetzt bei (8,8) (Menue vorn und
+            // fokussiert). Die Konsole-Marke sitzt bei (40,159) — ihrem
+            // unteren linken Eck: die obere Haelfte der Konsole liegt
+            // unter dem Menue und wird korrekt von dessen Koerper
+            // ueberdeckt, nur unten darf das verblasste Grau erscheinen.
+            let sitz = match lese_zurueck(&mut gop, w, h) {
+                Ok(zurueck) => {
+                    pixel_ist(&zurueck, w, 8, 8, FOKUS) && pixel_ist(&zurueck, w, 40, 159, RAND)
+                }
+                Err(_) => false,
+            };
+            let ursprung = if taste_gesehen {
+                "auf Tastendruck"
+            } else {
+                "Vorstellung ohne Taste"
+            };
+            if sitz {
+                uefi::println!(
+                    "Desktop: Startmenue offen — {zahl} Apps, Fokus gewandert (Goldring (8,8), Konsole bei (40,159) verblasst), {ursprung}."
+                );
+            } else {
+                uefi::println!("Desktop: Menue-Beweis unvollstaendig — Rueckleseguard schlug an.");
+            }
+            // Schlussbild: derselbe Puffer ein zweites Mal — die Status-
+            // zeilen malte die Firmware ueber die oberen Zeilen; der letzte
+            // Rahmen gehoert dem Desktop (darauf zielt der Screenshot).
+            let _ = gop.blt(BltOp::BufferToVideo {
+                buffer: &buf,
+                src: BltRegion::Full,
+                dest: (0, 0),
+                dims: (w, h),
+            });
         }
     }
 }

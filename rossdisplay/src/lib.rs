@@ -24,6 +24,6 @@ pub mod flaeche;
 pub mod font;
 pub mod stapel;
 
-pub use flaeche::{Farbe, Flaeche, DUNKEL, FOKUS, KOERPER, RAND, TITEL};
+pub use flaeche::{Farbe, Flaeche, DUNKEL, FOKUS, KOERPER, RAND, TEXT, TITEL};
 pub use font::{glyph, ERSETZUNG, GLYPH_BREITE, GLYPH_HOEHE, ZELLE_BREITE, ZELLE_HOEHE};
 pub use stapel::{Fehler, Fenster, Stapel, TITEL_BAND};
