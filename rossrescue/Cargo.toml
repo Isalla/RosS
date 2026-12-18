@@ -1,0 +1,27 @@
+[package]
+name = "ross-rescue"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ross Rescue (M3-8, §9): der autarke Mini-Build als zweites .efi — Bestand, Inventur (ro), Rollback und Sperrliste auf der echten Platte; dues Andock an Firmware-BlockIO, Logik liegt in rossrecovery."
+
+[[bin]]
+name = "ross-rescue"
+path = "src/main.rs"
+# Der .efi-Einstieg wird nur auf dem UEFI-Target gebaut — der Workspace
+# bleibt auf dem Host testbar (Muster wie beim Kernel).
+required-features = ["efi"]
+
+[features]
+default = []
+efi = ["dep:uefi"]
+
+[dependencies]
+rossblk = { path = "../rossblk" }
+rosslib = { path = "../rosslib" }
+rossrecovery = { path = "../rossrecovery" }
+
+[target.'cfg(target_os = "uefi")'.dependencies]
+# panic_handler + global_allocator uebernimmt das uefi-Crate — Ross schreibt
+# hier keinen eigenen (Muster wie beim Kernel).
+uefi = { version = "0.30", optional = true, features = ["panic_handler", "global_allocator"] }

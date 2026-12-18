@@ -109,10 +109,15 @@ Screenshot bewiesen.
    Magie/Fassung/Reservat/CRC wie das Kontentop, Namen streng, Doppelung
    abgelehnt), `bericht`/`rollen_text` (Diagnose-Text), `paket::pruefen`
    (Signatur → Struktur → Deskriptor, Stufen benannt); 12 Goldproben.
-   **M3-8b** Kernel-Andock: `rossrecovery.efi` als eigener Build,
-   geschützter Boot-Eintrag `Ross Rescue` auf der ESP.
-   **M3-8c** Boot-Beweis: Rescue-Boot auf der Installer-Platte —
-   Bestand, Sperren, Rollback B→A am echten Medium.
+   **M3-8b** ✅ `ross-rescue` — der Mini-Build als eigenes `no_std`/`no_main`
+   `.efi` (zweiter Bootneben dem Kernel): Firmware-BlockIO als schreibende
+   Ross-Scheibe, Platten suche über GPT-Plan mit State-Rolle, Aufnahme +
+   Inventur (ro) + Taste (`r` Rollback, `s` Sperrliste, ESC Ende, Budget
+   60 s); Leihkonflikt-Muster wie die Anschlagtafel — nichts über die
+   Schleife halten.
+   **M3-8c** Boot-Beweis: `ross-rescue.efi` als zweiter ESP-Eintrag der
+   Prüfstandplatte — Bestand, Sperren, Rollback B→A am echten Medium;
+   geschützter Boot-Eintrag `Ross Rescue`.
 9. **M3-9 — Modul-/Programmverwaltung + Paketmanager (UI + CLI).**
    Rechtklick-Pfade aus §10, Ersteinrichtungs-Dialog (§17 Konsent),
    Paket-Operationen über `rossmod`-Depot.

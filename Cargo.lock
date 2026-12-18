@@ -90,6 +90,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ross-rescue"
+version = "0.0.0"
+dependencies = [
+ "rossblk",
+ "rosslib",
+ "rossrecovery",
+ "uefi",
+]
+
+[[package]]
 name = "rossaudio"
 version = "0.0.0"
 dependencies = [
