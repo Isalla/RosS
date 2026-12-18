@@ -48,7 +48,7 @@ Screenshot bewiesen.
    `scripts/mkmjpeg.py`, 10 Goldproben), Blendenwechsel am
    Audio-Verzehrszähler, Filmkarte als letzter Blt mit Blauprobe,
    Boot Exit 0 ([docs/16](docs/16-video-pfad.md)).
-7. **M3-7 — Installer + Ersteinrichtung + Login (§10).** 🔨 Ross-Layout
+7. **M3-7 — Installer + Ersteinrichtung + Login (§10).** ✅ Ross-Layout
    auf leere Platte (GPT+Slots+Depot über den eigenen NVMe-Schreibweg
    M2-12), geleiteter Flow (Disk → Admin → Nutzer/Rollen → Zeit/Land →
    Ziel), Login Konsole + grafisch je Target. Nach erfolgreichem
@@ -83,7 +83,18 @@ Screenshot bewiesen.
    Pruefsummen-Steine, Bild waechst auf 5 MiB) — eine gebogene Byte bricht
    mit `Pruefsumme`; 5 Goldproben der Anschlagtafel
    ([docs/17](docs/17-anmeldung-und-login.md)).
-   **M3-7d** Boot-Beweis auf leerer Platte.
+   **M3-7d** ✅ Boot-Beweis auf leerer Platte: `rossinstall/examples/
+   plattenbauer.rs` baut die Zielplatte durch denselben gefuehrten Flow
+   (kein Skript legt hinterruecks Partitionen an) und prueft das geschriebene
+   Kontentop zurueck; `scripts/qmp-tippen.py` tippt echte Zeichenfolgen ueber
+   QMP (unbekanntes Zeichen = Abbruch, kein Rateversuch). Drei Boote in
+   `scripts/boot-qemu.sh`: Anmeldung an der Karte (Kontentop gelesen,
+   `login.wav` durch den HDA-DMA: 460 800 Rahmen, 1 843 200 B verzehrt,
+   0 Underruns), fuenf Fehlschlaege verriegeln bis zum Neustart, Anmeldung
+   an der Konsole ohne GOP (§18-Beweis-Zwilling). Pixelbeweis: Rand,
+   Koerper und Grund der Schlusskarte an den Stellen, die die serielle
+   Zeile selbst nennt — die Karte wird nachgeprueft, nicht geraten
+   (Aufloesung 1280×800 getroffen, Koordinaten dynamisch gelesen).
 8. **M3-8 — Rescue-Mini-Build (§9).** `rossrecovery` als eigener
    signierter Build + geschützter Boot-Eintrag: Hauptsystem ro
    einhängen, Slot-Rollback, Modul deaktivieren, Diagnose, Nachladen

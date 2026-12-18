@@ -2587,7 +2587,14 @@ mod efi {
                 let Some(state) = layout.state else {
                     continue;
                 };
-                match Kontentop::lies(dev, state.first_lba + KONTO_LBA_ABSTAND) {
+                // Geprüft addiert: eine korrupte Tabelle mit first_lba nahe
+                // u64::MAX darf nicht still umlaufen (Debug-Panik, Release
+                // läse eine Scheibe jenseits aller LBAs).
+                let Some(konto_lba) = state.first_lba.checked_add(KONTO_LBA_ABSTAND) else {
+                    uefi::println!("Login: State-Anfang unplausibel — Konto-LBA überlaufend.");
+                    continue;
+                };
+                match Kontentop::lies(dev, konto_lba) {
                     Ok(Some(top)) => return Some(top),
                     Ok(None) => {}
                     Err(f) => uefi::println!("Login: Kontentop-Block unlesbar — {f:?}."),
@@ -2650,21 +2657,15 @@ mod efi {
             (w as usize >= KARTE_B && h as usize >= KARTE_H).then_some((w, h))
         }
 
-        /// Rahmen um die Karte: vier Streifen — die Flaeche kennt nur Full-Rects.
-        fn rand(f: &mut Flaeche, x: u32, y: u32, b: u32, h: u32) {
-            f.rechteck(x, y, b, 1, RAND);
-            f.rechteck(x, y + h - 1, b, 1, RAND);
-            f.rechteck(x, y, 1, h, RAND);
-            f.rechteck(x + b - 1, y, 1, h, RAND);
-        }
-
+        /// Der Rahmen: die Flaeche kennt `rand` selbst — hier nur der
+        /// Aufruf mit Ross' Randfarbe.
         fn karte(f: &mut Flaeche) -> (u32, u32) {
             let (w, h) = (f.breite(), f.höhe());
             f.rechteck(0, 0, w, h, DUNKEL);
             let kx = (w as usize - KARTE_B) as u32 / 2;
             let ky = (h as usize - KARTE_H) as u32 / 2;
             f.rechteck(kx, ky, KARTE_B as u32, KARTE_H as u32, KOERPER);
-            rand(f, kx, ky, KARTE_B as u32, KARTE_H as u32);
+            f.rand(kx, ky, KARTE_B as u32, KARTE_H as u32, RAND);
             f.text(kx + 8, ky + 6, "Ross Login", FOKUS);
             (kx, ky)
         }
@@ -2789,12 +2790,15 @@ mod efi {
                 let _ = st.boot_services().stall(POLL);
             }
             let Some((name, rolle)) = ergebnis else {
-                maschine.verriegeln();
+                // Der Grund wird VOR der Sperre notiert: verriegeln() setzt
+                // dieselbe Flagge, die den Fall "zu viele Versuche" meldet —
+                // sonst erklaert die Verfalls-Meldung sich selbst zur Sperre.
                 let grund = if maschine.ist_gesperrt() {
                     "gesperrt nach zu vielen Versuchen"
                 } else {
                     "Budget abgelaufen"
                 };
+                maschine.verriegeln();
                 uefi::println!("Login: keine Anmeldung — {grund}; Boot bleibt arbeitsfaehig.");
                 return;
             };
@@ -2852,6 +2856,13 @@ mod efi {
             };
             let mut f = Flaeche::neu(w, h, DUNKEL);
             male_schluss(&mut f, name, rolle, geklungen);
+            // Meldung VOR dem Blt — jedes spaetere println malt
+            // Firmware-Text ueber das Schlussbild. Die Lage kommt in die
+            // Zeile, damit der Screenshot-Beweis (M3-7d) sie abliest,
+            // statt sie zu raten; die Flaeche deckt den Text danach zu.
+            let kx = (w - KARTE_B as u32) / 2;
+            let ky = (h - KARTE_H as u32) / 2;
+            uefi::println!("Login: Schlusskarte gemalt — {KARTE_B}x{KARTE_H} bei ({kx},{ky}).");
             blite(&mut gop, &f);
             true
         }

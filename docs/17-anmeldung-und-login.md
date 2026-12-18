@@ -91,7 +91,9 @@ Bewiesen (Host): 5 Goldproben der Anschlagtafel, die login.wav-Goldprobe in
 (Kontentop + login.wav im eingebetteten Bild), UEFI-Bau des Kernels mit
 Login-Modul.
 
-Offen (M3-7d): der Boot-Beweis auf leerer Platte — Zielplatte durch den
-Installierer bauen, per QMP Name und Kennwort tippen, Verriegelung und
-Vertagung antesten, Pixelprobe auf der Schlusskarte. Die Karte ist als
-letzter Blt des Bootes gesetzt, damit der Screenshot sie trifft.
+Beweisen (M3-7d): `scripts/boot-qemu.sh` baut die Zielplatte durch den
+Installierer (`examples/plattenbauer.rs`, kein Skript legt hinterruecks
+Partitionen an), tippt per `scripts/qmp-tippen.py` Name und Kennwort,
+laesst fuenf Fehlschlaege die Verriegelung holen und meldet die Anmeldung
+zusatzlich auf der Konsole ohne GOP. Die Pixelprobe liest die Kartenlage
+aus der seriellen Zeile — bewiesen bei 1280×800, nicht geraten.

@@ -99,8 +99,11 @@ Controller).
 > Karte, prüft gegen das Kontentop der State-Partition und verriegelt nach
 > fünf Fehlschlägen bis zum Neustart — nach gelungener Anmeldung spielt
 > `login.wav` von der Btrfs-Root (erstes mehrsektriges EXTENT im Goldbild,
-> 451 Prüfsummen-Steine), der Boot-Beweis auf leerer Platte steht noch aus
-> ([docs/17](docs/17-anmeldung-und-login.md)); der Paketplan für M3
+> 451 Prüfsummen-Steine); seit M3-7d baut der Installierer selbst die
+> Zielplatte des Boot-Beweises — Anmeldung an Karte und Konsole,
+> `login.wav` durch den HDA-DMA und die Schlusskarte im Screenshot-Pixel
+> bewiesen, fünf Fehlschläge verriegeln ([docs/17](docs/17-anmeldung-und-login.md),
+> [docs/18](docs/18-desktop-anwendung.md)); der Paketplan für M3
 > steht in [docs/10](docs/10-m3-arbeitspakete.md).
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
 > (auch [auf Englisch](docs/00-zielbild-en.md)); Details:

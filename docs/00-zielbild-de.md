@@ -652,3 +652,11 @@ sofort, und jede KI-Nutzung bleibt protokolliert (§22). Der
 „komplett aus"-Zustand ist dabei kein Trick, sondern der Auslieferungszustand
 — Datenschutz durch Weglassen, nicht durch Versprechen.
 
+
+**Anschlagtafel (M3-7c, Implementierung).** Die Login-Maschine liegt als
+reiner Zeichen-Automat in `rossinstall::anmeldung` und wird von Konsole und
+Desktop geteilt (§18-Doktrin): beide Wege prüfen gegen dasselbe Kontentop und
+dieselbe Verriegelung. Fund aus dem Boot-Beweis: die GOP-Leinwand hängt an
+`&BootServices`, die Konsole an `&mut SystemTable` — die Taste wird deshalb
+als Wert (`Key` ist `Copy`) gelesen und die Leinwand pro Rahmen neu geholt,
+statt einen GOP-Handle über die Schleife zu halten.

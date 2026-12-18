@@ -10,7 +10,12 @@
 #                    bestaetigt, Anti-Rollback-Boden hebt sich;
 #           Boot 3 — Fehlerlage (hostseitig gesetzt: Slot-B-Bild geloescht,
 #                    pending B mit Versuchen): Rueckfall auf Rettungsstand A.
-#           Bildschrim-Banner als .tools/boot/screen.png (nur Boot 1).
+#           Dazu die Anschlagtafel (M3-7d) auf einer Platte, die der
+#           Installer selbst gebaut hat: Anmeldung an der Karte (mit
+#           login.wav durch den DMA), Verriegelung nach fuenf Fehlschlaegen,
+#           Anmeldung an der Konsole ohne GOP.
+#           Bildschrim-Banner als .tools/boot/screen.png (nur Boot 1),
+#           Schlusskarte als .tools/boot/login-screen.png.
 set -euo pipefail
 
 ROSS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -48,7 +53,9 @@ python3 "$ROSS/scripts/mkfat.py" "$BOOT/esp.img" "$EFI" EFI/BOOT/BOOTX64.EFI
 cp -f "$PREFIX/usr/share/OVMF/OVMF_CODE_4M.fd" "$BOOT/"
 cp -f "$PREFIX/usr/share/OVMF/OVMF_VARS_4M.fd" "$BOOT/OVMF_VARS_rw.fd"
 rm -f "$BOOT/serial.log" "$BOOT/serial-1.log" "$BOOT/serial-2.log" "$BOOT/serial-3.log" \
-      "$BOOT/qmp.sock" "$BOOT/screen.ppm" "$BOOT/screen.png"
+      "$BOOT/serial-login.log" "$BOOT/serial-sperre.log" "$BOOT/serial-konsole.log" \
+      "$BOOT/qmp.sock" "$BOOT/screen.ppm" "$BOOT/screen.png" \
+      "$BOOT/login-screen.ppm" "$BOOT/login-screen.png"
 
 # Ein QEMU-Durchlauf auf den unveraendert liegenbleibenden Medien — der
 # Boot-Zustand lebt auf dem NVMe-Bild selbst, nicht in QEMU. Mit demselben
@@ -130,10 +137,97 @@ python3 "$ROSS/scripts/mkstate.py" "$BOOT/nvme-disk.img" --lba 24582 \
 echo "== Boot 3: Rueckfall auf den Rettungsstand =="
 boot_durchlauf 3 keine
 
+# — Anschlagtafel (M3-7d) —
+#
+# Die Zielplatte baut der Installer selbst: `plattenbauer` faehrt den
+# gefuehrten Fluss (Scheibe → Admin → Weitere → Zeit/Land → Ziel) und
+# schreibt Layout, Systembild (mit login.wav) und Kontentop — kein Skript
+# legt hier hinterruecks eine Partition an. Drei Boote beweisen die
+# Anschlagtafel: Anmeldung an der Karte, Verriegelung nach fuenf
+# Fehlschlaegen, Anmeldung an der Konsole (ohne GOP, §18-Beweis-Zwilling).
+echo "== Anschlagtafel: Zielplatte durch den Installer (Fluss + Kontentop) =="
+python3 "$ROSS/scripts/mkbtrfs.py" --login "$ROSS/scripts/fixtures/login.wav" \
+  "$BOOT/btrfs_login.img" >/dev/null
+"$CARGO_HOME/bin/cargo" run --release -q -p rossinstall --example plattenbauer -- \
+  "$BOOT/login-disk.img" --groesse 32 --bild "$BOOT/btrfs_login.img" \
+  --admin anna/sicher-geheim --nutzer bob/standard/klein-1234
+
+# Ein Boot-Lauf nur fuer die Login-Platte: $1 Logname, $2 vga-Geraet,
+# $3 screenshot/keine, $4 erfolg/sperre. Gewartet wird kausal — erst die
+# Zeile "Anschlagtafel offen", dann wird getippt (Ross pollt ConIn alle
+# 10 ms, die Desktop-Taste von oben ist langst verbraucht).
+anmelde_durchlauf() {
+  local name="$1" vga="$2" shot="$3" modus="$4"
+  local qmp="unix:$BOOT/qmp.sock,server=on,wait=off"
+  rm -f "$BOOT/qmp.sock"
+  "$PREFIX/usr/bin/qemu-system-x86_64" \
+    -L "$PREFIX/usr/share/qemu" \
+    -machine q35 -m 256 -display none -vga "$vga" -no-reboot \
+    -qmp "$qmp" \
+    -serial file:"$BOOT/serial-$name.log" \
+    -drive if=pflash,format=raw,readonly=on,file="$BOOT/OVMF_CODE_4M.fd" \
+    -drive if=pflash,format=raw,file="$BOOT/OVMF_VARS_rw.fd" \
+    -drive format=raw,file="$BOOT/esp.img" \
+    -drive format=raw,file="$BOOT/login-disk.img",if=virtio \
+    -audiodev none,id=n0 -device intel-hda -device hda-duplex,audiodev=n0 \
+    -netdev user,id=lan0 -device e1000,netdev=lan0,romfile= \
+    ${ROSS_QEMU_EXTRA:-} &
+  local qpid=$!
+  local waited=0
+  until grep -q "Anschlagtafel offen" "$BOOT/serial-$name.log" 2>/dev/null \
+     || [ "$waited" -ge 150 ]; do
+    sleep 1; waited=$(( waited + 1 ))
+  done
+  if [ "$modus" = erfolg ]; then
+    python3 "$ROSS/scripts/qmp-tippen.py" "$BOOT/qmp.sock" \
+      --wort anna --ret --wort sicher-geheim --ret \
+      || echo "(Anmeldung nicht getippt)"
+  else
+    python3 "$ROSS/scripts/qmp-tippen.py" "$BOOT/qmp.sock" \
+      --wort anna --ret \
+      --wort daneben --ret --wort daneben --ret --wort daneben --ret \
+      --wort daneben --ret --wort daneben --ret \
+      || echo "(Fehlschlaege nicht getippt)"
+  fi
+  # Der Gruessungsklang (bis 12 s Wanduhr) liegt zwischen Anmeldung und
+  # Schlusskarte — also kausal auf das Ende warten, nicht auf Sekunden.
+  local waited=0
+  until grep -q "Schlusskarte gemalt\|keine Anmeldung\|Ross steht bereit" \
+        "$BOOT/serial-$name.log" 2>/dev/null \
+     || [ "$waited" -ge 60 ]; do
+    sleep 1; waited=$(( waited + 1 ))
+  done
+  sleep 2
+  if [ "$shot" = screenshot ]; then
+    # Screenshot ist Beiwerk — ein Fehler hier darf den Nachweis nicht kippen.
+    python3 "$ROSS/scripts/qmp-shot.py" "$BOOT/qmp.sock" "$BOOT/login-screen.ppm" "$BOOT/login-screen.png" \
+      || echo "(Login-Screenshot fehlgeschlagen)"
+  fi
+  python3 "$ROSS/scripts/qmp-shot.py" "$BOOT/qmp.sock" --quit 2>/dev/null || true
+  kill "$qpid" 2>/dev/null || true
+  for _ in 1 2 3 4 5; do kill -0 "$qpid" 2>/dev/null || break; sleep 1; done
+  kill -9 "$qpid" 2>/dev/null || true
+  wait "$qpid" 2>/dev/null || true
+  rm -f "$BOOT/qmp.sock"
+}
+
+echo "== Anschlagtafel A: Anmeldung an der Karte + Gruessungsklang =="
+anmelde_durchlauf login std screenshot erfolg
+
+echo "== Anschlagtafel B: fuenf Fehlschlaege verriegeln =="
+anmelde_durchlauf sperre std keine sperre
+
+echo "== Anschlagtafel C: Konsole ohne GOP (§18) =="
+anmelde_durchlauf konsole none keine erfolg
+
 S1="$BOOT/serial-1.log"; S2="$BOOT/serial-2.log"; S3="$BOOT/serial-3.log"
+SL="$BOOT/serial-login.log"; SS="$BOOT/serial-sperre.log"; SK="$BOOT/serial-konsole.log"
 echo "== Boot 1 — serielle Ausgabe =="; cat "$S1" 2>/dev/null || echo "(leer!)"
 echo "== Boot 2 — serielle Ausgabe =="; cat "$S2" 2>/dev/null || echo "(leer!)"
 echo "== Boot 3 — serielle Ausgabe =="; cat "$S3" 2>/dev/null || echo "(leer!)"
+echo "== Anschlagtafel A (Karte) — serielle Ausgabe =="; cat "$SL" 2>/dev/null || echo "(leer!)"
+echo "== Anschlagtafel B (Sperre) — serielle Ausgabe =="; cat "$SS" 2>/dev/null || echo "(leer!)"
+echo "== Anschlagtafel C (Konsole) — serielle Ausgabe =="; cat "$SK" 2>/dev/null || echo "(leer!)"
 cp -f "$S1" "$BOOT/serial.log"  # Haertling der fruheren Skript-Auslage
 
 # Pixel-Beweis im Screenshot (M3-3): das Schlussbild muss den Goldring des
@@ -201,6 +295,53 @@ then
 fi
 echo "Screenshot-Pixelprobe (Goldring/Rand/Spielerkarte/Filmkarte): $pixel_ok"
 
+# Pixel-Beweis der Login-Karte (M3-7d): Rand, Koerper und Grund an den
+# Stellen, die die serielle Zeile "Schlusskarte gemalt — BxH bei (x,y)"
+# selbst nennt — die Karte wird nicht geraten, sie wird nachgeprueft.
+login_pixel=nein
+if [[ -f "$BOOT/login-screen.ppm" ]] && python3 - "$BOOT/login-screen.ppm" "$SL" <<'PYEOF'
+import re
+import sys
+d = open(sys.argv[1], "rb").read()
+if d[:2] != b"P6":
+    sys.exit("keine P6-PPM aus QEMU")
+pos, feld = 2, []
+while len(feld) < 3:
+    while d[pos:pos + 1].isspace():
+        pos += 1
+    start = pos
+    while not d[pos:pos + 1].isspace():
+        pos += 1
+    feld.append(d[start:pos])
+w, h = int(feld[0]), int(feld[1])
+pix = d[pos + 1:]
+def rgb(x, y):
+    i = (y * w + x) * 3
+    return tuple(pix[i:i + 3])
+log = open(sys.argv[2], "rb").read().decode("utf-8", "replace")
+m = re.search(r"Schlusskarte gemalt — (\d+)x(\d+) bei \((\d+),(\d+)\)", log)
+if not m:
+    sys.exit("Login: keine Zeile 'Schlusskarte gemalt' im Protokoll")
+kw, kh, kx, ky = (int(g) for g in m.groups())
+rand = rgb(kx, ky) == (96, 96, 112)        # RAND des Kartenrahmens
+korper = rgb(kx + 3, ky + 18) == (42, 42, 56)   # KOERPER links oben in der Karte
+sitz = kx + kw <= w and ky + kh <= h and kx >= 20 and ky >= 20
+# Der Grund ausserhalb der Karte — nur geprueft, wenn die Lage spaetig
+# genug ist, sonst griffe der Index nach hinten herum.
+grund = sitz and rgb(kx - 20, ky - 20) == (16, 16, 24)   # DUNKEL neben der Karte
+if rand and korper and grund and sitz:
+    sys.exit(0)
+print(f"Login-Pixelprobe: rand({kx},{ky})={rgb(kx, ky)} erwartet (96,96,112); "
+      f"koerper({kx + 3},{ky + 18})={rgb(kx + 3, ky + 18)} erwartet (42,42,56); "
+      f"grund({kx - 20},{ky - 20})={rgb(kx - 20, ky - 20)} erwartet (16,16,24); "
+      f"sitz={sitz} bild={w}x{h} karte={kw}x{kh}")
+sys.exit(1)
+PYEOF
+then
+  login_pixel=ja
+fi
+echo "Login-Pixelprobe (Rand/Koerper/Grund der Schlusskarte): $login_pixel"
+
 # jede Zeile hat genau einen Urheber-Boot — Pruefung pro Datei, nicht gegeneinander verrechnet.
 if grep -q "Long Mode erreicht" "$S1" \
   && grep -q "Modul-Mechanismus: Selbsttest OK" "$S1" \
@@ -234,8 +375,15 @@ if grep -q "Long Mode erreicht" "$S1" \
   && grep -q "Desktop (rossdisplay):.*Goldring" "$S1" \
   && grep -q "Desktop: Startmenue offen" "$S1" \
   && grep -q "auf Tastendruck" "$S1" \
-  && [ "$pixel_ok" = ja ]; then
-  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet, A/B-Update-Bahn beweisen: Depot signiert, Slot B vorgemerkt, Versuch bestaetigt, Rueckfall auf Rettungsstand, Audio-Geraet per eigenem Treiber: Codec 1af4:0022 gefunden und Wiedergabe-DMA rollt (LPIB + Positionspuffer), Desktop (M3-3): rossdisplay-Rahmen auf echtem GOP zurueckgelesen, Startmenue auf echten Tastendruck geoeffnet, Goldring im Screenshot-Pixel bewiesen (Bildschirm: $BOOT/screen.png), Netzwerk (M3-4): IPv4/UDP-Datagramm per eigenem Treiber durch den echten Ring gedrahtet (DD quittiert), Medien (M3-5): ton.wav von der Btrfs-Root durch Decoder, Mischer und HDA-DMA gespielt (LPIB verzeichnet vollen Verzehr), Film (M3-6): drei JPEG-Blenden per eigenem Intra-Decoder, Blendenwechsel am Audio-Verzehrszaehler synchron, Filmkarte als letzter Blt im Screenshot-Pixel bewiesen <<<"
+  && grep -q "Login: Kontentop gelesen" "$SL" \
+  && grep -q "Login: anna (Admin) angemeldet" "$SL" \
+  && grep -q "Medien (.*login.wav gespielt" "$SL" \
+  && grep -q "Login: Schlusskarte gemalt" "$SL" \
+  && grep -q "Login: keine Anmeldung — gesperrt" "$SS" \
+  && grep -q "Login (Konsole): anna (Admin)" "$SK" \
+  && [ "$pixel_ok" = ja ] \
+  && [ "$login_pixel" = ja ]; then
+  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet, A/B-Update-Bahn beweisen: Depot signiert, Slot B vorgemerkt, Versuch bestaetigt, Rueckfall auf Rettungsstand, Audio-Geraet per eigenem Treiber: Codec 1af4:0022 gefunden und Wiedergabe-DMA rollt (LPIB + Positionspuffer), Desktop (M3-3): rossdisplay-Rahmen auf echtem GOP zurueckgelesen, Startmenue auf echten Tastendruck geoeffnet, Goldring im Screenshot-Pixel bewiesen (Bildschirm: $BOOT/screen.png), Netzwerk (M3-4): IPv4/UDP-Datagramm per eigenem Treiber durch den echten Ring gedrahtet (DD quittiert), Medien (M3-5): ton.wav von der Btrfs-Root durch Decoder, Mischer und HDA-DMA gespielt (LPIB verzeichnet vollen Verzehr), Film (M3-6): drei JPEG-Blenden per eigenem Intra-Decoder, Blendenwechsel am Audio-Verzehrszaehler synchron, Filmkarte als letzter Blt im Screenshot-Pixel bewiesen, Anmeldung (M3-7): Zielplatte durch den Installer (Fluss + Kontentop) gebaut, Anschlagtafel gegen das Kontentop der State-Partition — Karte UND Konsole angemeldet, login.wav durch den HDA-DMA gespielt, Schlusskarte im Screenshot-Pixel bewiesen, fuenf Fehlschlaege verriegelt <<<"
 else
   echo ">>> Banner oder Selbsttest nicht gefunden — Kernel nicht korrekt gestartet <<<"
   exit 1
