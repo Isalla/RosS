@@ -98,7 +98,21 @@ Screenshot bewiesen.
 8. **M3-8 — Rescue-Mini-Build (§9).** `rossrecovery` als eigener
    signierter Build + geschützter Boot-Eintrag: Hauptsystem ro
    einhängen, Slot-Rollback, Modul deaktivieren, Diagnose, Nachladen
-   über Netz.
+   über Netz. Teilpakete:
+   **M3-8a** ✅ `rossrecovery` — das Werkzeug als reine `no_std`-Logik
+   auf dem Block-Trait, host-geprüft: `bestand` (Plan + Boot-Zustand +
+   Konto- und Sperrliste, Schäden benannt statt verschwiegen),
+   `inventur` (Wurzelverzeichnis eines Slots über denselben Btrfs-Leseweg
+   wie der Boot), `rollback` (Ziel-Slot aktiv und gut, Versuche null,
+   Anti-Rollback-Böden unverändert, Geltung erst nach Rücklesung),
+   `sperren` (Modulsperrliste als eigenes LBA 2 auf der State-Partition —
+   Magie/Fassung/Reservat/CRC wie das Kontentop, Namen streng, Doppelung
+   abgelehnt), `bericht`/`rollen_text` (Diagnose-Text), `paket::pruefen`
+   (Signatur → Struktur → Deskriptor, Stufen benannt); 12 Goldproben.
+   **M3-8b** Kernel-Andock: `rossrecovery.efi` als eigener Build,
+   geschützter Boot-Eintrag `Ross Rescue` auf der ESP.
+   **M3-8c** Boot-Beweis: Rescue-Boot auf der Installer-Platte —
+   Bestand, Sperren, Rollback B→A am echten Medium.
 9. **M3-9 — Modul-/Programmverwaltung + Paketmanager (UI + CLI).**
    Rechtklick-Pfade aus §10, Ersteinrichtungs-Dialog (§17 Konsent),
    Paket-Operationen über `rossmod`-Depot.

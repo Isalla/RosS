@@ -1,0 +1,17 @@
+[package]
+name = "rossrecovery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ross Recovery (M3-8, §9): das Werkzeug des Rescue-Mini-Builds — Bestand, Rollback, Modulsperrliste, Diagnose und Paketprüfung; reine no_std-Logik auf dem Block-Trait, host-geprueft."
+
+[lib]
+name = "rossrecovery"
+path = "src/lib.rs"
+
+[dependencies]
+rosslib = { path = "../rosslib" }
+rossblk = { path = "../rossblk" }
+rossbtrfs = { path = "../rossbtrfs" }
+rossinstall = { path = "../rossinstall" }
+rossmod = { path = "../rossmod" }
