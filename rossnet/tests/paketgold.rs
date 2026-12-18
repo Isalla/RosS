@@ -116,6 +116,22 @@ fn kopfspiele_werden_schicht_um_schicht_abgewiesen() {
 }
 
 #[test]
+fn uebergrosses_gesamt_ueberlebt_ohne_panic() {
+    // Ein Angreifer liefert ein Feld, das groesser ist als ein
+    // Ethernet-Rahmen (z. B. ein Ringpuffer von 4 KiB), mit widerspruchs-
+    // freiem, aber uebergrossem IPv4-Gesamtlaengen-Feld. Ohne die
+    // Rahmen-Obergrenze laeuft der Leser bis in die Pseudokopf-Rechnung
+    // und schneidet `ps[12..12 + ula]` ueber das 1514-Byte-Feld hinaus —
+    // ein Panic, kein Fehler. Die Grenze muss die Ablehnung sein.
+    let (feld, _) = bauen(b"x");
+    let mut gross = vec![0u8; 4096];
+    gross[..feld.len()].copy_from_slice(&feld);
+    // Gesamtlaenge auf 3000 (quer zu jedem Ethernet-Rahmen), IHL bleibt 5.
+    gross[16..18].copy_from_slice(&3000u16.to_be_bytes());
+    assert_eq!(udp_lesen(&gross), Err(PaketFehler::LaengeWiderspruechlich));
+}
+
+#[test]
 fn kopf_pruefsumme_eigenschaft_und_udp_null_durchgewinkt() {
     let (feld, la) = bauen(b"x");
     // RFC-1071-Eigenschaft: ueber dem fertigen Kopffeld steht 0.

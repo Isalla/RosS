@@ -109,7 +109,11 @@ Controller).
 > Modulsperrliste, Paketprüfung) und `ross-rescue.efi` als zweites
 > Mini-Build-EFI — Bestand einer hängenden Lage, Sperrliste und Rollback
 > B→A mit Rücklesung am echten Medium bewiesen
-> ([docs/19](docs/19-rescue.md)); der Paketplan für M3
+> ([docs/19](docs/19-rescue.md)); seit M3-9 nimmt Ross Modulpakete von
+> Scheibe und Depot durch die Prüfkette auf — §10-Regeln, §17-Konsent an
+> Karte und Konsole, Erststart-Wächter — und seit dem M3-Gate liest der
+> Kernel die §9-Sperrliste selbst: gesperrte Module bleiben zu, von der
+> Treibersuche über das Depot bis zur Ablage. Der Paketplan für M3
 > steht in [docs/10](docs/10-m3-arbeitspakete.md).
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
 > (auch [auf Englisch](docs/00-zielbild-en.md)); Details:
@@ -166,7 +170,7 @@ Controller).
 | **M0** ✅ | Bootloader (UEFI+CSM, A/B-Slots, OS-Erkennung) + Minimal-UEFI-Kernel, bootbar in QEMU |
 | **M1** ✅ | Modul-Mechanismus (`.rpp`, Signaturen, Lifecycle, IPC, Rollback) + Identitäten |
 | **M2** ✅ | Btrfs + Read-only-Root + zRAM + Audio/Netzwerk + signierte A/B-Updates — bewiesen an NVMe, intel-hda und e1000 unter QEMU |
-| **M3** 🔨 | Desktop-Shell, Explorer, Einstellungen, Installer, Rescue-System — Arbeitspakete: [`docs/10`](docs/10-m3-arbeitspakete.md) |
+| **M3** ✅ | Desktop-Shell, Explorer, Einstellungen, Installer, Rescue-System + Paketverwaltung mit §17-Konsent und §9-Sperrliste — bewiesen an GOP-Karte, Konsole und echten Medien unter QEMU; Arbeitspakete: [`docs/10`](docs/10-m3-arbeitspakete.md) |
 | **M4** | KI-Modul (`ai.inference`) + Sprachsteuerung / Screenreader |
 | **M5–M7** | GPU-Compute (Vulkan, Multihead) → Gäste per Passthrough → Gaming-Modul |
 

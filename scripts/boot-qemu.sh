@@ -66,7 +66,7 @@ cp -f "$PREFIX/usr/share/OVMF/OVMF_CODE_4M.fd" "$BOOT/"
 cp -f "$PREFIX/usr/share/OVMF/OVMF_VARS_4M.fd" "$BOOT/OVMF_VARS_rw.fd"
 rm -f "$BOOT/serial.log" "$BOOT/serial-1.log" "$BOOT/serial-2.log" "$BOOT/serial-3.log" \
       "$BOOT/serial-login.log" "$BOOT/serial-sperre.log" "$BOOT/serial-konsole.log" \
-      "$BOOT/serial-rescue.log" \
+      "$BOOT/serial-rescue.log" "$BOOT/serial-sperrfilter.log" \
       "$BOOT/qmp.sock" "$BOOT/screen.ppm" "$BOOT/screen.png" \
       "$BOOT/login-screen.ppm" "$BOOT/login-screen.png"
 
@@ -164,6 +164,12 @@ python3 "$ROSS/scripts/mkbtrfs.py" --login "$ROSS/scripts/fixtures/login.wav" --
 "$CARGO_HOME/bin/cargo" run --release -q -p rossinstall --example plattenbauer -- \
   "$BOOT/login-disk.img" --groesse 32 --bild "$BOOT/btrfs_login.img" \
   --admin anna/sicher-geheim --nutzer bob/standard/klein-1234
+# §9 am Pruefstand: die Sperrliste nennt netz.e1000 — geschrieben vom
+# Host-Werkzeug durch dieselbe rossrecovery-Bibliothek, die der Kernel
+# liest. Die Boote dieser Platte beweisen den Treiber-Verbrauch (zu),
+# der Sperr-Vorfilter-Lauf am Ende die Ablage; die Rescue-Kopie erbt.
+"$CARGO_HOME/bin/cargo" run --release -q -p rossrecovery --example sperretafel -- \
+  "$BOOT/login-disk.img" --state-lba 24582 --sperren netz.e1000
 
 # Ein Boot-Lauf nur fuer die Login-Platte: $1 Logname, $2 vga-Geraet,
 # $3 screenshot/keine, $4 erfolg/sperre. Gewartet wird kausal — erst die
@@ -259,9 +265,9 @@ anmelde_durchlauf konsole none keine erfolg
 # Der Rettungsfall wird auf einer KoPIE der Installer-Platte gelegt, damit
 # die Anschlagtafel-Protokolle unangetastet bleiben: Slot traegt das Bild,
 # der Zustand haengt auf B (zwei Fehlversuche, Nonce 9 vorgemerkt), und
-# die Sperrliste nennt netz.e1000 — geschrieben vom Host-Werkzeug
-# `sperretafel` durch dieselbe rossrecovery-Bibliothek, die der Mini-Build
-# liest. Dann bootet ross-rescue.efi von der zweiten ESP und zeigt
+# die Sperrliste nennt netz.e1000 — sie stammt vom Build der
+# Installer-Platte (oben, `sperretafel`) und wird mitgeerbt. Dann bootet
+# ross-rescue.efi von der zweiten ESP und zeigt
 # Bestand, Inventur (ro) und Sperren; die Tasten s und r pruefen die
 # Sperrliste am echten Medium und setzen den Rettungsstand zurueck.
 echo "== Rescue (M3-8c): haengende Lage auf der Pruefstandplatte =="
@@ -273,8 +279,6 @@ dd if="$BOOT/btrfs_login.img" of="$BOOT/rescue-disk.img" \
   seek=12294 bs=512 conv=notrunc status=none
 python3 "$ROSS/scripts/mkstate.py" "$BOOT/rescue-disk.img" --lba 24582 \
   --aktiv B --gut A --versuche 2 --boden 7 --anhaenge 9 --generation 5 >/dev/null
-"$CARGO_HOME/bin/cargo" run --release -q -p rossrecovery --example sperretafel -- \
-  "$BOOT/rescue-disk.img" --state-lba 24582 --sperren netz.e1000
 
 # Ein Boot-Lauf nur fuer den Rescue: $1 Logname. Gewartet wird kausal —
 # erst die Angebotszeile, dann Tippen; nach dem Rollback endet der Bau
@@ -339,9 +343,46 @@ sr_sperren=$("$CARGO_HOME/bin/cargo" run --release -q -p rossrecovery \
   --example sperretafel -- "$BOOT/rescue-disk.img" --state-lba 24582 --lesen)
 echo "$sr_sperren"
 
+# — Sperr-Vorfilter (M3-Gate) —
+#
+# Die Liste greift vor dem ersten Byte der Ablage: auf einer Kopie der
+# Installer-Platte nennt sie zusaetzlich werkzeug.platte — der Kernel
+# darf /Pakete/werkzeug.platte.rpp nicht mehr lesen, und der Vorrat
+# baut sich auf ein Paket (spiele.raider bleibt). Gewartet wird nur
+# bis zur Vorrat-Zeile; der Konsent-Prompt danach bleibt unangetastet.
+echo "== Sperr-Vorfilter (M3-Gate): gesperrtes Ablage-Paket bleibt ungelesen =="
+cp -f "$BOOT/login-disk.img" "$BOOT/sperrfilter-disk.img"
+"$CARGO_HOME/bin/cargo" run --release -q -p rossrecovery --example sperretafel -- \
+  "$BOOT/sperrfilter-disk.img" --state-lba 24582 --sperren werkzeug.platte
+rm -f "$BOOT/qmp.sock"
+"$PREFIX/usr/bin/qemu-system-x86_64" \
+  -L "$PREFIX/usr/share/qemu" \
+  -machine q35 -m 256 -display none -vga std -no-reboot \
+  -qmp "unix:$BOOT/qmp.sock,server=on,wait=off" \
+  -serial file:"$BOOT/serial-sperrfilter.log" \
+  -drive if=pflash,format=raw,readonly=on,file="$BOOT/OVMF_CODE_4M.fd" \
+  -drive if=pflash,format=raw,file="$BOOT/OVMF_VARS_rw.fd" \
+  -drive format=raw,file="$BOOT/esp.img" \
+  -drive format=raw,file="$BOOT/sperrfilter-disk.img",if=virtio \
+  -audiodev none,id=n0 \
+  -device intel-hda -device hda-duplex,audiodev=n0 \
+  -netdev user,id=lan0 -device e1000,netdev=lan0,romfile= &
+sperr_qpid=$!
+sf_waited=0
+until grep -q "Paket: Vorrat gebaut" "$BOOT/serial-sperrfilter.log" 2>/dev/null \
+   || [ "$sf_waited" -ge 240 ]; do
+  sleep 1; sf_waited=$(( sf_waited + 1 ))
+done
+python3 "$ROSS/scripts/qmp-shot.py" "$BOOT/qmp.sock" --quit 2>/dev/null || true
+kill "$sperr_qpid" 2>/dev/null || true
+for _ in 1 2 3 4 5; do kill -0 "$sperr_qpid" 2>/dev/null || break; sleep 1; done
+kill -9 "$sperr_qpid" 2>/dev/null || true
+wait "$sperr_qpid" 2>/dev/null || true
+rm -f "$BOOT/qmp.sock"
+
 S1="$BOOT/serial-1.log"; S2="$BOOT/serial-2.log"; S3="$BOOT/serial-3.log"
 SL="$BOOT/serial-login.log"; SS="$BOOT/serial-sperre.log"; SK="$BOOT/serial-konsole.log"
-SR="$BOOT/serial-rescue.log"
+SR="$BOOT/serial-rescue.log"; SF="$BOOT/serial-sperrfilter.log"
 echo "== Boot 1 — serielle Ausgabe =="; cat "$S1" 2>/dev/null || echo "(leer!)"
 echo "== Boot 2 — serielle Ausgabe =="; cat "$S2" 2>/dev/null || echo "(leer!)"
 echo "== Boot 3 — serielle Ausgabe =="; cat "$S3" 2>/dev/null || echo "(leer!)"
@@ -514,6 +555,12 @@ if grep -q "Long Mode erreicht" "$S1" \
   && grep -q "entfernt: spiele.raider." "$SL" \
   && grep -q "Paket: Startmenue nach Entfernung — 0 App(s)" "$SL" \
   && grep -q "Paket: Pixelprobe der Konsent-Karte: ja" "$SL" \
+  && grep -q "Modul-Sperrliste — 1 Modul(e): netz.e1000" "$SL" \
+  && grep -q "Netz: netz.e1000 steht auf der Sperrliste — Treiber bleibt zu" "$SL" \
+  && grep -q "Netz: netz.e1000 steht auf der Sperrliste — Treiber bleibt zu" "$SK" \
+  && grep -q "Modul-Sperrliste — 2 Modul(e): netz.e1000, werkzeug.platte" "$SF" \
+  && grep -q "Modul steht auf der Sperrliste — gelesen wird es nicht (§9)" "$SF" \
+  && grep -q "Paket: Vorrat gebaut — 1 Paket(e), 0 abgewiesen" "$SF" \
   && grep -q "Paket: Konsent ohne Antwort — spiele.raider bleibt zu" "$SS" \
   && grep -q "Paket (Konsole): spiele.raider 0.2.1 von Ross-Werkstatt" "$SK" \
   && grep -q "Konsent erteilt — spiele.raider ist startbereit" "$SK" \

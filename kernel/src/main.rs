@@ -76,11 +76,23 @@ mod efi {
         // Verb-Ring, Aufzaehlung, Wiedergabe-DMA. Fund wie Fehlschlag
         // werden benannt; der Boot kippt nicht.
         hda::hda_suche(st.boot_services());
+        // §9 zuerst: die Modulsperrliste liegt auf der State-Partition und
+        // gilt, bevor der erste Treiber anfaengt — was auf ihr steht, startet
+        // nicht, gleich gueltig ob aus Systembild, Depot oder Ablage. Der
+        // Rescue ist das Werkzeug, das sie wieder senkt.
+        let sperren = disks::sperren_stand(st.boot_services());
+        if !sperren.namen().is_empty() {
+            uefi::println!(
+                "Modul-Sperrliste — {} Modul(e): {}.",
+                sperren.namen().len(),
+                sperren.namen().join(", ")
+            );
+        }
         // Ross' eigener Netzwerk-Weg (M2-15): Ethernet-Controller per
         // PciIo suchen, dann spricht der rossnet-Treiber den e1000 selbst —
         // EEPROM-MAC, Ringe, ARP-Austausch mit dem Gateway. Fund wie
         // Fehlschlag werden benannt; der Boot kippt nicht.
-        netz::netz_suche(st.boot_services());
+        netz::netz_suche(st.boot_services(), &sperren);
         uefi::println!("Als Nächstes: Interrupts, erster Task.");
 
         // Der Bildschirm-Banner kommt zum Schluss: jeder spaetere println!
@@ -113,7 +125,7 @@ mod efi {
         // denselben Worten. Die Konsent-Karte (§17) braucht eine echte
         // Taste; ohne Antwort bleibt das Programm zu. Vor der Anmeldung:
         // deren Schlusskarte bleibt der letzte Blt des Bootes.
-        pakete::paket_nachweis(&mut st);
+        pakete::paket_nachweis(&mut st, &sperren);
 
         // M3-7c: die Anschlagtafel — Anmeldung gegen das Kontentop der
         // State-Partition (Konsole oder Karte, je nach GOP). Nach gelungener
@@ -315,6 +327,7 @@ mod efi {
         use rossblk::probe;
         use rossblk::{gpt, plan, BlockDevice, BlockError};
         use rossbtrfs::Btrfs;
+        use rossrecovery::sperren::{Sperren, SPERR_LBA_ABSTAND};
         use uefi::proto::media::block::BlockIO;
         use uefi::table::boot::{BootServices, SearchType};
 
@@ -372,6 +385,58 @@ mod efi {
                     .map_err(|_| BlockError::Io)
             }
             // Kein write_blocks: Ross schreibt spaeter selbst — Read-only-Ansicht.
+        }
+
+        /// Die Modulsperrliste (§9) ueber alle Ross-Platten dieses Rechners,
+        /// zusammengelesen: erst lesen, dann verbraucht der Boot sie — eine
+        /// Liste, die niemand liest, ist kein Schutz. Frische Medien melden
+        /// `Ok(None)` (leere Liste), ein beschaedigter Datensatz wird benannt
+        /// (der Rescue kann ihn reparieren) und der Boot laeuft mit dem
+        /// Vertraulichen weiter. Doppelungen zweier Scheiben sind derselbe
+        /// Wille — die Liste nimmt sie ohnehin nur einmal auf.
+        pub fn sperren_stand(bs: &BootServices) -> Sperren {
+            let mut gesamt = Sperren::leer();
+            let Ok(handles) = bs.locate_handle_buffer(SearchType::from_proto::<BlockIO>()) else {
+                return gesamt;
+            };
+            for &handle in handles.iter() {
+                let Ok(io) = bs.open_protocol_exclusive::<BlockIO>(handle) else {
+                    continue;
+                };
+                let Some(dev) = UefiDisk::new(&io) else {
+                    continue;
+                };
+                let dev = &dev as &dyn BlockDevice;
+                let Ok(tabelle) = gpt::parse(dev) else {
+                    continue;
+                };
+                let Ok(layout) = plan::resolve(&tabelle) else {
+                    continue;
+                };
+                let Some(state) = layout.state else {
+                    continue;
+                };
+                // Geprüft addiert wie beim Kontentop: eine korrupte Tabelle
+                // mit first_lba nahe u64::MAX darf nicht umlaufen.
+                let Some(lba) = state.first_lba.checked_add(SPERR_LBA_ABSTAND) else {
+                    uefi::println!("Sperrliste: State-Anfang unplausibel — Scheibe uebergangen.");
+                    continue;
+                };
+                match Sperren::lies(dev, lba) {
+                    Ok(Some(liste)) => {
+                        for name in liste.namen() {
+                            let _ = gesamt.sperren(name);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(f) => {
+                        uefi::println!(
+                            "Sperrliste: Datensatz unlesbar ({f:?}) — Scheibe uebergangen."
+                        )
+                    }
+                }
+            }
+            gesamt
         }
 
         /// Groesse einer Platte in MiB — fuer Meldungen, nie fuer Grenzen.
@@ -1613,7 +1678,7 @@ mod efi {
                 // little-endian, der Rechner auch — to_ne_bytes passt).
                 let mut rahmen = [0i16; 1024];
                 mixer.pull(&mut rahmen);
-                for (byte, sample) in ziel.chunks_exact_mut(2).zip(rahmen.iter()) {
+                for (byte, sample) in ziel.as_chunks_mut::<2>().0.iter_mut().zip(rahmen.iter()) {
                     byte.copy_from_slice(&sample.to_ne_bytes());
                 }
             };
@@ -1978,6 +2043,9 @@ mod efi {
         /// `titel` nennt das Stueck in der Meldung, `budget_ms` ist die
         /// aeusserste Wanduhr — der kurze Beweiston braucht 3 s, der
         /// 9,6-s-Gruessungsklang (M3-7) bekommt 12 s.
+        // Die Media-Plumbing-Naht: alle Felder sind je Aufruf
+        // verschieden — ein Parameterbündel waere Zeremonie ohne Sinn.
+        #[allow(clippy::too_many_arguments)]
         fn suche_controller(
             bs: &BootServices,
             mixer: &mut Mixer,
@@ -2047,6 +2115,9 @@ mod efi {
         /// ganz verschlungen hat; erst dann ist der letzte Rahmen wirklich
         /// durch den Controller geflossen. Seit M3-6 haelt dieselbe
         /// Schleife den Film: was der DMA verzehrt hat, stellt die Blende.
+        // wie oben: die Wiedergabe-Naht traegt Ton, Film und Karte
+        // in festen Händen — ein Bundel waere Zeremonie ohne Sinn.
+        #[allow(clippy::too_many_arguments)]
         fn spiele(
             steuer: &mut Steuerwerk<UefiGeraet<'_>>,
             mixer: &mut Mixer,
@@ -2091,7 +2162,12 @@ mod efi {
                 }
                 let mut gemischt = [0i16; PERIODE_PROBEN];
                 mixer.pull(&mut gemischt[..n]);
-                for (byte, probe) in ziel.chunks_exact_mut(2).zip(gemischt[..n].iter()) {
+                for (byte, probe) in ziel
+                    .as_chunks_mut::<2>()
+                    .0
+                    .iter_mut()
+                    .zip(gemischt[..n].iter())
+                {
                     byte.copy_from_slice(&probe.to_ne_bytes());
                 }
             };
@@ -2366,7 +2442,15 @@ mod efi {
         }
 
         /// Suche nach Ethernet-Controllern; Fund wie Fehlschlag benannt.
-        pub fn netz_suche(bs: &BootServices) {
+        /// Die Sperrliste (§9) spricht zuerst: ein gesperrter Controller
+        /// wird nicht einmal gesucht — die Liste entscheidet vor der Arbeit.
+        pub fn netz_suche(bs: &BootServices, sperren: &rossrecovery::Sperren) {
+            if sperren.ist_gesperrt("netz.e1000") {
+                uefi::println!(
+                    "Netz: netz.e1000 steht auf der Sperrliste — Treiber bleibt zu (§9)."
+                );
+                return;
+            }
             let handles = match bs.locate_handle_buffer(SearchType::from_proto::<PciIo>()) {
                 Ok(h) => h,
                 Err(_) => {
@@ -2813,7 +2897,7 @@ mod efi {
                     break;
                 }
                 verstrichen += SCHRITT_MS;
-                let _ = st.boot_services().stall(POLL);
+                st.boot_services().stall(POLL);
             }
             let Some((name, rolle)) = ergebnis else {
                 // Der Grund wird VOR der Sperre notiert: verriegeln() setzt
@@ -2991,8 +3075,11 @@ mod efi {
                 return None;
             }
             // Der Body wird in Sektorenrunden gelesen (BlockDevice-Regel):
-            // kopf_lesen garantiert paket_len <= (lbas-1)*bs, also passt
-            // die Aufrundung stets noch in die Partition.
+            // kopf_lesen garantiert paket_len + KOPF_GROESSE <= lbas*bs.
+            // Die Aufrundung kann am Rand (paket_len knapp unter der
+            // Kapazitaet) ueber den letzten Sektor hinausragen — dann meldet
+            // die Blockebene OutOfRange und depot_bytes verwirft das Depot
+            // sauber, ein Panic liegt ausserhalb dieses Pfads.
             let runde = dev.block_size();
             let gepolstert = (kopf.paket_len as usize).next_multiple_of(runde);
             let mut puffer = vec![0u8; gepolstert];
@@ -3005,8 +3092,13 @@ mod efi {
         /// Alle Paket-Bytes der Ross-Platten an diesem Rechner, je mit
         /// Quellenangabe: Depot-Rolle und die `.rpp`-Dateien aus `/Pakete`
         /// der ersten lesbaren Root. Pruefen tut später allein die
-        /// Aufnahme — hier wird nur gelesen, was das Medium hergibt.
-        fn platten_bytes(bs: &BootServices) -> Vec<(String, Vec<u8>)> {
+        /// Aufnahme — hier wird nur gelesen, was das Medium hergibt. Die
+        /// Sperrliste (§9) steht am Eingang: eine Datei eines gesperrten
+        /// Moduls wird nicht einmal gelesen, ihr Name steht im Dateistamm.
+        fn platten_bytes(
+            bs: &BootServices,
+            sperren: &rossrecovery::Sperren,
+        ) -> Vec<(String, Vec<u8>)> {
             let mut funde = Vec::new();
             let Ok(handles) = bs.locate_handle_buffer(SearchType::from_proto::<BlockIO>()) else {
                 return funde;
@@ -3044,7 +3136,7 @@ mod efi {
                     let Ok(eintraege) = fs.liste(ABLAGE) else {
                         break;
                     };
-                    eintrage_lesen(&fs, &mut funde, &eintraege);
+                    eintrage_lesen(&fs, &mut funde, &eintraege, sperren);
                     break;
                 }
                 if !wurzel_geoeffnet {
@@ -3060,6 +3152,7 @@ mod efi {
             fs: &Btrfs<&dyn BlockDevice>,
             funde: &mut Vec<(String, Vec<u8>)>,
             eintraege: &[Direintrag],
+            sperren: &rossrecovery::Sperren,
         ) {
             for e in eintraege {
                 let Some(name) = core::str::from_utf8(&e.name).ok() else {
@@ -3070,6 +3163,15 @@ mod efi {
                     continue;
                 }
                 if !name.ends_with(".rpp") {
+                    continue;
+                }
+                // §9 vor dem ersten Byte: im Dateistamm steht der Modul-
+                // name — was auf der Liste steht, wird nicht gelesen.
+                let stamm = &name[..name.len() - ".rpp".len()];
+                if sperren.ist_gesperrt(stamm) {
+                    uefi::println!(
+                        "Paket: {ABLAGE}/{name} — Modul steht auf der Sperrliste — gelesen wird es nicht (§9)."
+                    );
                     continue;
                 }
                 if e.groesse < 12 || e.groesse > ABLAGE_MAX {
@@ -3239,13 +3341,13 @@ mod efi {
         /// Der Nachweis: Vorrat von der Scheibe, §10-Uebung durch die
         /// Huelle, Konsent an der Karte (oder als Konsolenbefehl),
         /// Erststart-Waechter davor und dahinter.
-        pub fn paket_nachweis(st: &mut SystemTable<Boot>) {
+        pub fn paket_nachweis(st: &mut SystemTable<Boot>, sperren: &rossrecovery::Sperren) {
             let mut v = Verwaltung::neu();
             if v.verleger.aufnehmen(b"verlag-1", "Ross-Werkstatt").is_err() {
                 uefi::println!("Paket: Verlegerliste ablehnend — Paketverwaltung ruht.");
                 return;
             }
-            let funde = platten_bytes(st.boot_services());
+            let funde = platten_bytes(st.boot_services(), sperren);
             if funde.is_empty() {
                 uefi::println!(
                     "Paket: keine geprüften Paket-Bytes auf den Scheiben — Verwaltung ruht."
@@ -3259,7 +3361,20 @@ mod efi {
                     &super::nvme::Verlagspruefer,
                     &super::nvme::Platzhalter,
                 ) {
-                    Ok(a) => uefi::println!("Paket: {quelle} — {anzeige}", anzeige = a.anzeige()),
+                    Ok(a) => {
+                        // §9 am Depot-Angebot: die Bytes tragen keinen
+                        // Dateinamen, den Namen kennt erst die Aufnahme —
+                        // was auf der Liste steht, nimmt die Liste zurueck.
+                        if sperren.ist_gesperrt(&a.name) {
+                            v.vorrat_entnehmen(&a.name);
+                            uefi::println!(
+                                "Paket: {quelle} — {} steht auf der Sperrliste — Angebot zurueckgenommen (§9).",
+                                a.name
+                            );
+                        } else {
+                            uefi::println!("Paket: {quelle} — {anzeige}", anzeige = a.anzeige());
+                        }
+                    }
                     Err(f) => {
                         abgewiesen += 1;
                         uefi::println!(
@@ -3682,7 +3797,7 @@ mod efi {
                     taste_gesehen = true;
                     break;
                 }
-                let _ = st.boot_services().stall(POLL);
+                st.boot_services().stall(POLL);
                 verstrichen += 10;
             }
 

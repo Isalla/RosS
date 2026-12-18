@@ -189,7 +189,12 @@ pub fn udp_lesen(feld: &[u8]) -> Result<Datagramm<'_>, PaketFehler> {
         return Err(PaketFehler::KopfSatzFalsch);
     }
     let gesamt = u16::from_be_bytes([ip[2], ip[3]]) as usize;
-    if gesamt < IPV4_KOPF_B || gesamt > ip.len() {
+    // Obergrenze Rahmen: der Leser stapelt Pseudokoepfe in ein
+    // RAHMEN_MAX-Feld — ein widerspruchsfreier, aber uebergrosser Kopf
+    // (jenseits jedes Ethernet-Rahmens) ist ein benannter Widerspruch,
+    // nie ein Abschneiden. Vor dem Kopieren geprueft, damit die
+    // Pufferrechnung unterhalb immer traegt.
+    if gesamt < IPV4_KOPF_B || gesamt > ip.len() || gesamt > RAHMEN_MAX - ET_KOPF_B {
         return Err(PaketFehler::LaengeWiderspruechlich);
     }
     if pruefsumme(&ip[..IPV4_KOPF_B]) != 0 {
@@ -352,7 +357,9 @@ pub fn tcp_lesen(feld: &[u8]) -> Result<Segment<'_>, PaketFehler> {
         return Err(PaketFehler::KopfSatzFalsch);
     }
     let gesamt = u16::from_be_bytes([ip[2], ip[3]]) as usize;
-    if gesamt < IPV4_KOPF_B + TCP_KOPF_B || gesamt > ip.len() {
+    // Dieselbe Rahmen-Obergrenze wie im UDP-Leser (s. dort): der
+    // Pseudokopf-Stapel braucht Platz im RAHMEN_MAX-Feld.
+    if gesamt < IPV4_KOPF_B + TCP_KOPF_B || gesamt > ip.len() || gesamt > RAHMEN_MAX - ET_KOPF_B {
         return Err(PaketFehler::LaengeWiderspruechlich);
     }
     if pruefsumme(&ip[..IPV4_KOPF_B]) != 0 {

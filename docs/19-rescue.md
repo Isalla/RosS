@@ -81,7 +81,34 @@ Bewiesen wird in der seriellen Ausgabe:
 
 Das Nachladen signierter Pakete ueber Netz (§9) dockt in M3-9 an
 (`paket::pruefen` steht bereit, die Krypto-Backend sind wie im
-Kernel-Depotweg Platzhalter bis zur Freigabe, docs/08); der Kernel, der
-die Sperrliste beim Modul-Boot konsumiert, und der geschuetzte
-Firmware-Eintrag `Ross Rescue` auf echter Hardware folgen mit dem
-M3-Gate.
+Kernel-Depotweg Platzhalter bis zur Freigabe, docs/08). Seit dem M3-Gate
+liest auch der **Kernel** die Sperrliste: `disks::sperren_stand` sammelt
+sie ueber alle Ross-Platten ein, der Netz-Treiber bleibt bei
+`netz.e1000` zu, Depot- und Ablage-Pakete eines gesperrten Moduls werden
+gar nicht erst gelesen (Vorfilter im Dateistamm) bzw. nach der Aufnahme
+zurueckgenommen (`vorrat_entnehmen`) — Pruefung und Ruecknahme bleiben
+getrennte Stufen. Der Pruefstand beweist es in `boot-qemu.sh` (Zeile
+"Netz: netz.e1000 steht auf der Sperrliste"). Was bleibt: der
+geschuetzte Firmware-Eintrag `Ross Rescue` auf echter Hardware.
+
+## Architektur-Fragen notiert (2026-12-18, Nutzeranfrage)
+
+Eine Kernel-Fassung fuer x86- **und** ARM64-Kerne zur selben Zeit ist
+nicht moeglich
+und die Hardware liefert es auch nicht: ein Binary ist ein Instruction
+Set, und x86- und ARM-Kerne sitzen nie in einem Paket. Was gemeint sein
+kann und was Ross dazu waere — als Follow-ups notiert, nicht als
+Meilenstein gesetzt:
+
+- **Heterogene x86-Kerne (P-/E-Scheduling).** Alder-Lake-artige
+  Mischungen sind ein ISA, nur verschiedene Kerntypen. Ross koennte
+  CPUID/ACPI-Topologie lesen und Faden-Affinitaet setzen — echte
+  Scheduling-Arbeit, passend zu M4 (KI auf CPU), kein Architektur-Mix.
+- **`arch`-Feld im Modulpaket.** Der ehrliche Weg zu „beide Welten" in
+  einer Ablage: der Deskriptor (docs/08, rossmod::manifest) koennte ein
+  optionales Architekturelement bekommen; das Paket traefe dann beide
+  Binars, der Boot nahm den Build-passenden Zweig und verwirfe den
+  anderen mit benanntem Grund. Nur eine Form-Ergaenzung, keine zweite
+  Pruefkette — und nutzlich erst, wenn ein zweiter Ross-Rechner
+  (aarch64-Build) am Netz haengt: Ross auf beiden Maschinen, verbunden
+  per rossnet, ist das Ziel, nicht ein Kernel fuer beide.

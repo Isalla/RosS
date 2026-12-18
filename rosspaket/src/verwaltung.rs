@@ -111,6 +111,18 @@ impl Verwaltung {
             .map(|v| &v.angebot)
     }
 
+    /// Ein Paket zuruecknehmen aus dem Vorrat — das ist der §9-Schalter:
+    /// Ein Modul auf der Sperrliste darf nicht im Regal stehen, auch
+    /// wenn die Scheibe seine Bytes hergab. Pruefung und Rücknahme
+    /// bleiben getrennt: die Aufnahme hat ihre Arbeit schon getan,
+    /// die Liste entscheidet ueber das Angebot, nicht ueber die Bytes.
+    /// `true` heisst: es war da und ist weg; `false`: nichts zurueckzunehmen.
+    pub fn vorrat_entnehmen(&mut self, name: &str) -> bool {
+        let vorher = self.vorrat.len();
+        self.vorrat.retain(|v| v.angebot.name != name);
+        self.vorrat.len() != vorher
+    }
+
     /// Inventar: jedes Paket im Vorrat plus Vermerk, ob das Raster die
     /// App schon traegt.
     pub fn inventar(&self) -> Vec<PaketSicht> {

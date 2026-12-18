@@ -84,6 +84,7 @@ dependencies = [
  "rossnet",
  "rossnvme",
  "rosspaket",
+ "rossrecovery",
  "rossshell",
  "rossvideo",
  "rosszram",

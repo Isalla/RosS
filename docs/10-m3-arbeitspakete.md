@@ -180,8 +180,41 @@ Screenshot bewiesen.
    aus der Stuecklaenge (doppelte Dauer + 5 s Rand); der Volltrieb zeigt
    seither vollen Verzehr: 1843200 B von 1843200 B, Umlaeufe 450.
 
-Gate (§13): nach M3-9 — Sicherheits-/Bug-Check des M3-Zuwachses,
-README-Tafel M3 ✅.
+Gate (§13, nach M3-9): der Sicherheits-/Bug-Check des M3-Zuwachses
+(`f27b8a9..HEAD`, ~15 000 Zeilen) fand und behebt:
+
+1. **rossnet-Leser**: die reine API (`udp_lesen`/`tcp_lesen`) konnte bei
+   einer >1514-B-Scheibe mit übergroßem `gesamt` in eine Rahmenteilung
+   laufen, die die Datei-Doku als „nie ein Panic" verspricht — der
+   Live-Pfad war durch den Treiber-Clamp (0 < laenge ≤ 256) längst
+   sicher, aber die Klammer `gesamt > RAHMEN_MAX - ET_KOPF_B` sitzt now
+   in beiden Lesern; Goldprobe `uebergrosses_gesamt_ueberlebt_ohne_panic`.
+2. **Depot-Rand**: die Kommentar-Zusage, die Sektorenrundung passe
+   „stets" in die Partition, galt am Rand nicht (paket_len knapp unter
+   Kapazitaet); die Blockebene faengt es mit OutOfRange sauber ab — der
+   Kommentar nennt jetzt die echte Garantie aus `kopf_lesen`.
+3. **§9-Verbrauch**: der Kernel liest die Sperrliste endlich selbst —
+   `disks::sperren_stand` ueber alle Ross-Platten (State-LBA
+   pruefend addiert), der Netz-Treiber prueft vor der Suche, die
+   Ablage-Lesung filtert im Dateistamm, und das Depot-Angebot wird nach
+   der Aufnahme zurueckgenommen (`Verwaltung::vorrat_entnehmen`,
+   Host-Goldprobe). Pruefen und Entscheiden bleiben getrennte Stufen.
+   Der Pruefstand schreibt die Liste mit `sperretafel` auf die
+   Installer-Platte; Boote beweisen Liste, „Treiber bleibt zu" (Karte
+   und Konsole) und unangetasteten Login-Pfad bis `login.wav`.
+
+Dazu Hygiene: die sechs alten Clippy-Warnungen des Kernels sind
+geraeumt (`as_chunks_mut` ×2, begruendetes `too_many_arguments` ×2,
+Einheit-`let` der Poll-Stalls ×2). Unsafe-Inventur: drei neue Stellen
+im Kernel, alle belegt; alle Bibliotheken bleiben `forbid(unsafe_code)`.
+Nachbarschaft geproeft und fuer gut befunden: rossinstall (Anmeldungs-
+Kappen 32/64, Drop-nullt Klartext, Scheiben-Raender geprueft),
+rossrecovery (sig-→Struktur→Deskriptor-Reihenfolge, Key-ID-Paritaet
+mit rossmod), rossdisplay/rossshell/rossmedia (leerer Stapel, Division,
+saturierende Rechnungen), Skripte (keine destruktiven Pfade, alles
+quotiert). Follow-ups notiert (docs/19): P/E-Scheduling, `arch`-Feld.
+Host-Gate: 308 Tests, Clippy 0 (Host und UEFI), CJK 0, Volltrieb EXIT=0.
+README-Tafel: M3 ✅.
 
 Siehe [`docs/11-shell-domane.md`](docs/11-shell-domane.md) für die
 Domänenregeln von M3-1, [`docs/12-compositor.md`](docs/12-compositor.md)

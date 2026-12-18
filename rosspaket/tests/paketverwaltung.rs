@@ -470,3 +470,40 @@ fn cli_hilft_bei_leerer_werkstatt() {
         "nein: kein Paket dieses Namens im Vorrat.\n"
     );
 }
+
+// ---------------------------------------------------------------- Sperrliste
+
+#[test]
+fn sperrliste_entnimmt_dem_regal_das_angebot() {
+    // §9: ein Modul auf der Sperrliste darf nicht im Vorrat stehen —
+    // die Scheibe mag die Bytes hergeben, die Liste nimmt das Angebot
+    // zurueck. Nur der Betroffene geht, das Regal bleibt fuer den Rest
+    // wahr; doppelte Ruecknahme ist schweigend erfolglos, nicht bose.
+    let mut v = werkstatt(Role::Standard);
+    v.vorrat_hinlegen(
+        &rpp("spiele.raider", "0.2.1", 1, "optional", &["display"]),
+        &SpielzeugPruefer,
+        &Spielzeug,
+    )
+    .expect("Angebot raider");
+    v.vorrat_hinlegen(
+        &rpp("werkzeug.platte", "1.0.0", 2, "system", &[]),
+        &SpielzeugPruefer,
+        &Spielzeug,
+    )
+    .expect("Angebot platte");
+    assert!(
+        v.vorrat_entnehmen("spiele.raider"),
+        "Angebot ist zuruecknehmbar"
+    );
+    assert!(
+        !v.vorrat_entnehmen("spiele.raider"),
+        "zweites Mal liegt nichts mehr"
+    );
+    assert_eq!(v.angebot("spiele.raider"), None);
+    assert!(
+        v.angebot("werkzeug.platte").is_some(),
+        "der Nachbar bleibt unangetastet"
+    );
+    assert_eq!(v.inventar().len(), 1);
+}
