@@ -83,6 +83,7 @@ dependencies = [
  "rossmod",
  "rossnet",
  "rossnvme",
+ "rosspaket",
  "rossshell",
  "rossvideo",
  "rosszram",

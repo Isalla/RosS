@@ -85,7 +85,8 @@ impl Angebot {
         )
     }
 
-    fn klasse_text(&self) -> &'static str {
+    /// Klassenname in Anzeigeform — Karte und Konsole lesen dasselbe Wort.
+    pub fn klasse_text(&self) -> &'static str {
         match self.klasse {
             Class::Core => "core",
             Class::System => "system",

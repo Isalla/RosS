@@ -106,6 +106,15 @@ mod efi {
         // Fund wie Fehlschlag werden benannt; der Boot kippt nicht.
         media::medien_nachweis(&mut st);
 
+        // M3-9b: die Paketverwaltung dockt an — rohe Paket-Bytes von der
+        // Scheibe (Depot-Partition, /Pakete) werden durch `rosspaket` zu
+        // geprueften Angeboten; die §10-Uebung laeuft durch dieselbe
+        // Huelle wie der Desktop, die Konsole (§18) antwortet in
+        // denselben Worten. Die Konsent-Karte (§17) braucht eine echte
+        // Taste; ohne Antwort bleibt das Programm zu. Vor der Anmeldung:
+        // deren Schlusskarte bleibt der letzte Blt des Bootes.
+        pakete::paket_nachweis(&mut st);
+
         // M3-7c: die Anschlagtafel — Anmeldung gegen das Kontentop der
         // State-Partition (Konsole oder Karte, je nach GOP). Nach gelungener
         // Anmeldung spielt der Player login.wav von der Btrfs-Root und die
@@ -1157,7 +1166,7 @@ mod efi {
         /// Pruefreihenfolge, Pfade, Boden, Rueckfall — ist real und wird
         /// hier auf echtem Medium bewiesen; die Staerke kommt mit dem
         /// Backend-Tausch, das Format bleibt (docs/08).
-        struct Platzhalter;
+        pub(super) struct Platzhalter;
         impl Digester for Platzhalter {
             fn digest(&self, data: &[u8]) -> [u8; 32] {
                 let mut h = 0xcbf2_9ce4_8422_2325u64;
@@ -1171,7 +1180,7 @@ mod efi {
             }
         }
 
-        struct Verlagspruefer;
+        pub(super) struct Verlagspruefer;
         impl SignatureVerifier for Verlagspruefer {
             fn verify(&self, key_id: &[u8], digest: &[u8; 32], sig: &[u8]) -> bool {
                 key_id == b"verlag-1" && sig == digest
@@ -2566,7 +2575,7 @@ mod efi {
 
         /// Das Kontentop der ersten Ross-Platte mit State-Partition. Ein
         /// unlesbares Top ist kein Grund zum Weiterbochen: benannt und weg.
-        fn kontentop_finden(bs: &BootServices) -> Option<Kontentop> {
+        pub(super) fn kontentop_finden(bs: &BootServices) -> Option<Kontentop> {
             let handles = bs
                 .locate_handle_buffer(SearchType::from_proto::<BlockIO>())
                 .ok()?;
@@ -2870,7 +2879,7 @@ mod efi {
         /// Die Firmware meldet druckbare Tasten als `Printable(Char16)`,
         /// Sonderasten (Pfeile, Funktion) als `Special` ohne Zeichen — die
         /// Maschine nimmt Zeichen, also wird hier auf char abgebildet.
-        fn druckbares_zeichen(ev: Key) -> Option<char> {
+        pub(super) fn druckbares_zeichen(ev: Key) -> Option<char> {
             match ev {
                 Key::Printable(c) => char::from_u32(u16::from(c) as u32),
                 Key::Special(_) => None,
@@ -2896,6 +2905,526 @@ mod efi {
                     }
                 }
             }
+        }
+    }
+
+    // — Paketverwaltung (M3-9b) —
+
+    /// Die Paketverwaltung dockt an: rohe `.rpp`-Bytes von der Scheibe
+    /// (Depot-Partition §8, Ablage `/Pakete` auf der Btrfs-Root) werden
+    /// durch `rosspaket` zu geprueften Angeboten; die §10-Uebung laeuft
+    /// durch dieselbe Huelle wie der Desktop, die Konsole nennt
+    /// dasselbe Wort (§18). Die Konsent-Karte (§17) braucht eine echte
+    /// Taste — ohne Antwort bleibt das Programm zu. Dieselbe Architektur
+    /// wie bei Desktop und Anmeldung: die Logik wohnt in den
+    /// host-geprueften Crates, hier wohnen Andock und Beweis.
+    mod pakete {
+        use super::{vec, BltOp, BltPixel, BltRegion, GraphicsOutput};
+        use alloc::format;
+        use alloc::string::{String, ToString};
+        use alloc::vec::Vec;
+        use rossblk::{gpt, plan, BlockDevice};
+        use rossbtrfs::{Art, Btrfs, Direintrag};
+        use rossdisplay::{Farbe, Flaeche, DUNKEL, FOKUS, KOERPER, RAND, TEXT};
+        use rossmod::depot;
+        use rossmod::identity::{Role, User};
+        use rosspaket::{ausfuehren, verwalt_text, Angebot, Antwort, Verwaltung};
+        use rossshell::Ziel;
+        use uefi::prelude::*;
+        use uefi::proto::media::block::BlockIO;
+        use uefi::table::boot::{BootServices, SearchType};
+        use uefi::table::SystemTable;
+
+        /// Zeit fuer die echte Antwort auf der Konsent-Karte: 60 s —
+        /// das Boot-Skript sendet sie per QMP. Kommt keine, bleibt das
+        /// Programm zu (§17: Schweissen ist kein Ja) und der Boot geht
+        /// arbeitsfaehig weiter.
+        const BUDGET_MS: u64 = 60_000;
+        /// Poll-Abstand: stall in 100-ns-Einheiten (10 ms).
+        const POLL: usize = 100_000;
+        /// Poll-Fortschritt in ms — der Zaehler, der BUDGET_MS errechnet.
+        const SCHRITT_MS: u64 = 10;
+        /// Konsent-Karte in Pixeln; der Pixelbeweis greift auf dieser
+        /// Karte zu, weil sie hier steht und nicht irgendwo.
+        const KARTE_B: usize = 440;
+        const KARTE_H: usize = 120;
+        /// Obergrenze fuer Depot-Paketbytes: die Partition selbst ist der
+        /// Rahmen (kopf_lesen prueft gegen sie), die Kappe nur gegen
+        /// Wahnsinnige mit riesigen Layouts.
+        const PAKET_MAX: u64 = 8 << 20;
+        /// Ablagepfad der Modulpakete auf der Root und deren Einzelkappe:
+        /// hier wohnen Programme, keine Scheibenbilder.
+        const ABLAGE: &str = "/Pakete";
+        const ABLAGE_MAX: u64 = 1 << 20;
+
+        // ---------------------------------------------------------------- Lesewege
+
+        /// Depot-Partition -> Paketbytes: Kopf streng, Body nur wenn die
+        /// vom Kopf versprochene Pruefsumme trifft (Transportseite — die
+        /// Bindung prueft danach die Aufnahme). None heisst: hier liegt
+        /// kein glaubwuerdiges Paket, nicht: es ist passiert.
+        fn depot_bytes(dev: &dyn BlockDevice, part: &gpt::Part) -> Option<Vec<u8>> {
+            let lbas = part.last_lba.checked_sub(part.first_lba)?.checked_add(1)?;
+            let kapazitaet = lbas.checked_mul(dev.block_size() as u64)?;
+            let mut kopf = vec![0u8; depot::KOPF_GROESSE];
+            dev.read_blocks(part.first_lba, &mut kopf).ok()?;
+            let kopf = depot::kopf_lesen(&kopf, kapazitaet)?;
+            if kopf.paket_len > PAKET_MAX {
+                return None;
+            }
+            let mut puffer = vec![0u8; kopf.paket_len as usize];
+            let anfang = part.first_lba.checked_add(1)?;
+            dev.read_blocks(anfang, &mut puffer).ok()?;
+            depot::paket_passt(&kopf, &puffer).then_some(puffer)
+        }
+
+        /// Alle Paket-Bytes der Ross-Platten an diesem Rechner, je mit
+        /// Quellenangabe: Depot-Rolle und die `.rpp`-Dateien aus `/Pakete`
+        /// der ersten lesbaren Root. Pruefen tut später allein die
+        /// Aufnahme — hier wird nur gelesen, was das Medium hergibt.
+        fn platten_bytes(bs: &BootServices) -> Vec<(String, Vec<u8>)> {
+            let mut funde = Vec::new();
+            let Ok(handles) = bs.locate_handle_buffer(SearchType::from_proto::<BlockIO>()) else {
+                return funde;
+            };
+            for &handle in handles.iter() {
+                let Ok(io) = bs.open_protocol_exclusive::<BlockIO>(handle) else {
+                    continue;
+                };
+                let Some(dev) = super::disks::UefiDisk::new(&io) else {
+                    continue;
+                };
+                let dev = &dev as &dyn BlockDevice;
+                let Ok(tabelle) = gpt::parse(dev) else {
+                    continue;
+                };
+                let Ok(layout) = plan::resolve(&tabelle) else {
+                    continue;
+                };
+                if let Some(part) = layout.depot {
+                    match depot_bytes(dev, &part) {
+                        Some(bytes) => funde.push(("Depot".to_string(), bytes)),
+                        None => uefi::println!(
+                            "Paket: Depot-Rolle vorhanden, kein glaubwuerdiges Paket darin."
+                        ),
+                    }
+                }
+                // /Pakete: die erste geoeffnete Root zaehlt — die zweite
+                // (Rettungsstand) koennte ein anderes Lager zeigen.
+                let mut wurzel_geoeffnet = false;
+                for part in [&layout.root_a, &layout.root_b] {
+                    let Ok(fs) = Btrfs::oeffnen(dev, part.first_lba) else {
+                        continue;
+                    };
+                    wurzel_geoeffnet = true;
+                    let Ok(eintraege) = fs.liste(ABLAGE) else {
+                        break;
+                    };
+                    eintrage_lesen(&fs, &mut funde, &eintraege);
+                    break;
+                }
+                if !wurzel_geoeffnet {
+                    uefi::println!("Paket: Ross-Layout ohne lesbare Btrfs-Root — keine Ablage.");
+                }
+            }
+            funde
+        }
+
+        /// Die Ablage-Eintraege in geprüften Bytes: nur Dateien mit
+        /// `.rpp`-Endung in den Groessengrenzen; der Rest wird benannt.
+        fn eintrage_lesen(
+            fs: &Btrfs<&dyn BlockDevice>,
+            funde: &mut Vec<(String, Vec<u8>)>,
+            eintraege: &[Direintrag],
+        ) {
+            for e in eintraege {
+                let Some(name) = core::str::from_utf8(&e.name).ok() else {
+                    uefi::println!("Paket: Ablage-Eintrag mit unlesbarer Name — uebergangen.");
+                    continue;
+                };
+                if e.art != Art::Datei {
+                    continue;
+                }
+                if !name.ends_with(".rpp") {
+                    continue;
+                }
+                if e.groesse < 12 || e.groesse > ABLAGE_MAX {
+                    uefi::println!(
+                        "Paket: {ABLAGE}/{name} ausserhalb der Groessenkappe — uebergangen."
+                    );
+                    continue;
+                }
+                let pfad = format!("{ABLAGE}/{name}");
+                let mut puffer = vec![0u8; e.groesse as usize];
+                match fs.lies_datei(&pfad, &mut puffer) {
+                    Ok(n) if n == e.groesse as usize => funde.push((pfad, puffer)),
+                    _ => uefi::println!("Paket: {pfad} nicht vollstaendig gelesen — uebergangen."),
+                }
+            }
+        }
+
+        // ------------------------------------------------------------- Konsole
+
+        /// Ein Befehl durch das CLI-Gegenstueck, die Antwort unveraendert
+        /// auf den Leitstand — so ist die Konsole der Beweis-Zwilling des
+        /// Desktops (§18), Wort fuer Wort.
+        fn konsole_zeile(v: &mut Verwaltung, zeile: &str) {
+            let antwort = ausfuehren(v, zeile);
+            uefi::println!("Paket CLI: {zeile}");
+            uefi::print!("{antwort}");
+        }
+
+        // ----------------------------------------------------------------- Karte
+
+        /// Flaeche -> BltPuffer: Ross' RGBA in das BGRX der Firmware.
+        fn puffer(flaeche: &Flaeche) -> Vec<BltPixel> {
+            let (w, h) = (flaeche.breite() as usize, flaeche.höhe() as usize);
+            let mut buf = vec![BltPixel::new(0, 0, 0); w * h];
+            for y in 0..h {
+                for x in 0..w {
+                    if let Some([r, g, b, _]) = flaeche.pixel(x as u32, y as u32) {
+                        buf[y * w + x] = BltPixel::new(r, g, b);
+                    }
+                }
+            }
+            buf
+        }
+
+        fn blite(gop: &mut GraphicsOutput, f: &Flaeche) {
+            let (w, h) = (f.breite() as usize, f.höhe() as usize);
+            let buf = puffer(f);
+            let _ = gop.blt(BltOp::BufferToVideo {
+                buffer: &buf,
+                src: BltRegion::Full,
+                dest: (0, 0),
+                dims: (w, h),
+            });
+        }
+
+        /// Video -> Puffer: die Realitaetsprobe — was der Framebuffer
+        /// wirklich zeigt, nachdem die Karte geblittet wurde.
+        fn lese_zurueck(gop: &mut GraphicsOutput, w: usize, h: usize) -> Result<Vec<BltPixel>, ()> {
+            let mut buf = vec![BltPixel::new(0, 0, 0); w * h];
+            gop.blt(BltOp::VideoToBltBuffer {
+                buffer: &mut buf,
+                src: (0, 0),
+                dest: BltRegion::Full,
+                dims: (w, h),
+            })
+            .map_err(|_| ())?;
+            Ok(buf)
+        }
+
+        fn pixel_ist(buf: &[BltPixel], w: usize, x: usize, y: usize, farbe: Farbe) -> bool {
+            let idx = match y.checked_mul(w).and_then(|v| v.checked_add(x)) {
+                Some(i) => i,
+                None => return false,
+            };
+            buf.get(idx)
+                .is_some_and(|p| p.red == farbe[0] && p.green == farbe[1] && p.blue == farbe[2])
+        }
+
+        /// Kartenlage auf diesem Bildschirm: None, wenn die Karte nicht
+        /// ganz faesst — dann bleibt es beim Konsolenpfad.
+        fn lage(gop: &GraphicsOutput) -> Option<(u32, u32)> {
+            let (w, h) = gop.current_mode_info().resolution();
+            let (w, h) = (u32::try_from(w).ok()?, u32::try_from(h).ok()?);
+            (w as usize >= KARTE_B && h as usize >= KARTE_H).then_some((w, h))
+        }
+
+        /// Zeilentext auf Kartebreite kuerzen — die Karte luegt nicht,
+        /// indem sie Text abschneidet, ohne es zu zeigen.
+        fn kuerzen(t: &str, zeichen: usize) -> String {
+            if t.chars().count() <= zeichen {
+                return t.to_string();
+            }
+            let mut k: String = t.chars().take(zeichen.saturating_sub(3)).collect();
+            k.push_str("...");
+            k
+        }
+
+        /// Die Konsent-Karte: Angebotszeile aus `rosspaket` (Paritaet mit
+        /// der Konsole), darunter Status. Wer entscheidet, ist die Taste.
+        fn male_karte(f: &mut Flaeche, angebot: &Angebot, status: &str) -> (u32, u32) {
+            let (w, h) = (f.breite(), f.höhe());
+            f.rechteck(0, 0, w, h, DUNKEL);
+            let kx = (w as usize - KARTE_B) as u32 / 2;
+            let ky = (h as usize - KARTE_H) as u32 / 2;
+            f.rechteck(kx, ky, KARTE_B as u32, KARTE_H as u32, KOERPER);
+            f.rand(kx, ky, KARTE_B as u32, KARTE_H as u32, RAND);
+            f.text(kx + 8, ky + 6, "Konsent: was wird erlaubt?", FOKUS);
+            f.text(
+                kx + 8,
+                ky + 24,
+                &kuerzen(
+                    &format!(
+                        "{} {}",
+                        angebot.name,
+                        Angebot::versions_text(&angebot.version)
+                    ),
+                    52,
+                ),
+                TEXT,
+            );
+            f.text(
+                kx + 8,
+                ky + 40,
+                &kuerzen(
+                    &format!(
+                        "von {} / Klasse {}",
+                        angebot.hersteller,
+                        angebot.klasse_text()
+                    ),
+                    52,
+                ),
+                TEXT,
+            );
+            let caps = if angebot.faehigkeiten.is_empty() {
+                String::from("Faehigkeiten: keine")
+            } else {
+                kuerzen(
+                    &format!("Faehigkeiten: {}", angebot.faehigkeiten.join(", ")),
+                    52,
+                )
+            };
+            f.text(kx + 8, ky + 56, &caps, TEXT);
+            f.text(kx + 8, ky + KARTE_H as u32 - 14, &kuerzen(status, 52), RAND);
+            (kx, ky)
+        }
+
+        /// Ein Rahmen der Karte: frische Leinwand, Blt, Leinwand weg —
+        /// dieselbe Leihgabe-Regel wie bei der Login-Karte.
+        fn zeige_karte(
+            st: &mut SystemTable<Boot>,
+            aufloesung: (u32, u32),
+            angebot: &Angebot,
+            status: &str,
+        ) -> (u32, u32) {
+            let (w, h) = aufloesung;
+            let mut lage_karte = (0, 0);
+            if let Some(mut gop) = super::media::leinwand(st.boot_services()) {
+                let mut f = Flaeche::neu(w, h, DUNKEL);
+                lage_karte = male_karte(&mut f, angebot, status);
+                blite(&mut gop, &f);
+            }
+            lage_karte
+        }
+
+        // -------------------------------------------------------------- Nachweis
+
+        /// Der Nachweis: Vorrat von der Scheibe, §10-Uebung durch die
+        /// Huelle, Konsent an der Karte (oder als Konsolenbefehl),
+        /// Erststart-Waechter davor und dahinter.
+        pub fn paket_nachweis(st: &mut SystemTable<Boot>) {
+            let mut v = Verwaltung::neu();
+            if v.verleger.aufnehmen(b"verlag-1", "Ross-Werkstatt").is_err() {
+                uefi::println!("Paket: Verlegerliste ablehnend — Paketverwaltung ruht.");
+                return;
+            }
+            let funde = platten_bytes(st.boot_services());
+            if funde.is_empty() {
+                uefi::println!(
+                    "Paket: keine geprüften Paket-Bytes auf den Scheiben — Verwaltung ruht."
+                );
+                return;
+            }
+            let mut abgewiesen = 0usize;
+            for (quelle, bytes) in &funde {
+                match v.vorrat_hinlegen(
+                    bytes,
+                    &super::nvme::Verlagspruefer,
+                    &super::nvme::Platzhalter,
+                ) {
+                    Ok(a) => uefi::println!("Paket: {quelle} — {anzeige}", anzeige = a.anzeige()),
+                    Err(f) => {
+                        abgewiesen += 1;
+                        uefi::println!(
+                            "Paket: {quelle} abgewiesen — {grund}",
+                            grund = verwalt_text(&f)
+                        );
+                    }
+                }
+            }
+            let inventar = v.inventar();
+            uefi::println!(
+                "Paket: Vorrat gebaut — {} Paket(e), {abgewiesen} abgewiesen.",
+                inventar.len()
+            );
+
+            // Sitzung: wer sitzt, greift — die Rolle kommt ehrlich aus
+            // dem Kontentop, das die Installation geschrieben hat.
+            let Some(top) = super::anmeldung::kontentop_finden(st.boot_services()) else {
+                uefi::println!("Paket: kein Kontentop — kein Sitzender; Paketgriff vertagt (Erstinstallation steht aus).");
+                return;
+            };
+            let Some(konto) = top.konten().iter().find(|k| k.rolle == Role::Standard) else {
+                uefi::println!(
+                    "Paket: kein Standard-Konto auf der Anschlagtafel — §10-Uebung vertagt."
+                );
+                return;
+            };
+            let Ok(nutzer) = User::new(konto.name.als_str(), Role::Standard) else {
+                uefi::println!("Paket: Konto-Name erfuellt die Form nicht — vertagt.");
+                return;
+            };
+            v.huelle.anmelden(nutzer, Ziel::Desktop);
+            uefi::println!(
+                "Paket: Sitzung — {} (Standard), Ziel Desktop.",
+                konto.name.als_str()
+            );
+
+            // — §10-Uebung durch das CLI-Gegenstueck (§18) —
+            konsole_zeile(&mut v, "paket liste");
+            if let Some(k) = inventar
+                .iter()
+                .find(|s| v.angebot(&s.name).is_some_and(|a| a.ist_kernel))
+                .map(|s| s.name.clone())
+            {
+                konsole_zeile(&mut v, &format!("paket installieren {k}"));
+            }
+            if let Some(sys) = inventar
+                .iter()
+                .find(|s| s.klasse == "system" || s.klasse == "core")
+                .map(|s| s.name.clone())
+            {
+                konsole_zeile(&mut v, &format!("paket installieren {sys}"));
+            }
+            let Some(ziel) = inventar
+                .iter()
+                .filter(|s| s.status == rosspaket::PaketStatus::Verfuegbar)
+                .find(|s| s.klasse == "optional" || s.klasse == "standard")
+                .map(|s| s.name.clone())
+            else {
+                uefi::println!(
+                    "Paket: kein ladbares Programm im Vorrat — §17 bleibt ohne Gegenstand."
+                );
+                return;
+            };
+            konsole_zeile(&mut v, &format!("paket installieren {ziel}"));
+
+            // Erststart-Waechter VOR dem Dialog: ohne passenden Konsent
+            // bleibt das Programm zu — derselbe Wächter, der spaeter die
+            // App-Starts im Leben prueft.
+            if v.start_frei(&ziel) {
+                uefi::println!("Erststart: {ziel} war schon frei — Konsent lag vor.");
+                return;
+            }
+            uefi::println!("Erststart: {ziel} bleibt zu — Konsent fehlt (§17).");
+            let Some(angebot) = v.angebot(&ziel).cloned() else {
+                uefi::println!("Paket: Angebot entschwindend — Dialog ohne Gegenstand.");
+                return;
+            };
+
+            // — Der Konsent: Karte mit Taste, oder Konsole mit Befehl —
+            let aufloesung = super::media::leinwand(st.boot_services()).and_then(|g| lage(&g));
+            let antwort: Option<Antwort> = if let Some(aufloesung) = aufloesung {
+                zeige_karte(st, aufloesung, &angebot, "Antwort: j = ja, n = nein");
+                uefi::println!(
+                    "Paket: Konsent-Karte — {zeige}. Antwort j oder n.",
+                    zeige = angebot.anzeige()
+                );
+                taste_warten(st)
+            } else {
+                uefi::println!(
+                    "Paket (Konsole): {zeige} — die Konsole antwortet mit dem Befehl (§18).",
+                    zeige = angebot.anzeige()
+                );
+                konsole_zeile(&mut v, &format!("konsent {ziel} ja"));
+                Some(Antwort::Ja)
+            };
+
+            match antwort {
+                Some(a) => {
+                    if v.konsent(&ziel, a).is_err() {
+                        uefi::println!("Paket: Konsent nicht moeglich — {ziel} bleibt zu.");
+                    } else {
+                        let text = if a == Antwort::Ja { "ja" } else { "nein" };
+                        uefi::println!("Paket: Konsent beantwortet — {ziel}: {text}.");
+                    }
+                }
+                None => uefi::println!("Paket: Konsent ohne Antwort — {ziel} bleibt zu (§17)."),
+            }
+            let frei = v.start_frei(&ziel);
+            uefi::println!(
+                "Erststart: {ziel} {} — {}.",
+                if frei { "frei" } else { "bleibt zu" },
+                if frei {
+                    "Startmenue bereit (§17)"
+                } else {
+                    "Konsent fehlt (§17)"
+                }
+            );
+            if frei {
+                let zahl = v.huelle.startmenue().map(|m| m.len()).unwrap_or(0);
+                uefi::println!("Paket: Startmenue — {zahl} App(s) bereit.");
+                konsole_zeile(&mut v, &format!("paket entfernen {ziel}"));
+                let zahl = v.huelle.startmenue().map(|m| m.len()).unwrap_or(0);
+                uefi::println!("Paket: Startmenue nach Entfernung — {zahl} App(s).");
+            }
+
+            // Schlusskarte mit Pixelbeweis: sie zeigt die Antwort, der
+            // Ruecklese-Guard glaubt dem Blt nicht, sondern dem
+            // Framebuffer. Anmeldung malt danach ihr Schlussbild.
+            if let Some(aufloesung) = aufloesung {
+                let status = if frei {
+                    "Antwort: JA / startbereit"
+                } else {
+                    match antwort {
+                        Some(Antwort::Nein) | None => "ohne Ja bleibt zu",
+                        Some(Antwort::Ja) => "Antwort ohne Freiheit / zu",
+                    }
+                };
+                let (kx, ky) = zeige_karte(st, aufloesung, &angebot, status);
+                let (w, h) = aufloesung;
+                let rand =
+                    super::media::leinwand(st.boot_services()).map(|mut g| {
+                        match lese_zurueck(&mut g, w as usize, h as usize) {
+                            Ok(buf) => {
+                                pixel_ist(&buf, w as usize, kx as usize, ky as usize, RAND)
+                                    && pixel_ist(
+                                        &buf,
+                                        w as usize,
+                                        kx as usize + 4,
+                                        ky as usize + 4,
+                                        KOERPER,
+                                    )
+                                    && pixel_ist(&buf, w as usize, 1, 1, DUNKEL)
+                            }
+                            Err(()) => false,
+                        }
+                    });
+                uefi::println!(
+                    "Paket: Pixelprobe der Konsent-Karte: {}",
+                    match rand {
+                        Some(true) => "ja",
+                        Some(false) => "nein",
+                        None => "keine Leinwand",
+                    }
+                );
+            }
+        }
+
+        /// Die Taste der Karte: `j` oder `n`, alles andere wird
+        /// verschluckt (auf der Karte gehoert die Tastatur dem Dialog),
+        /// nach Budget ohne Antwort `None` — und Schweigen ist kein Ja.
+        fn taste_warten(st: &mut SystemTable<Boot>) -> Option<Antwort> {
+            let mut verstrichen: u64 = 0;
+            while verstrichen < BUDGET_MS {
+                let taste = match st.stdin().read_key() {
+                    Ok(Some(ev)) => Some(ev),
+                    _ => None,
+                };
+                if let Some(c) = taste.and_then(super::anmeldung::druckbares_zeichen) {
+                    match c {
+                        'j' | 'J' => return Some(Antwort::Ja),
+                        'n' | 'N' => return Some(Antwort::Nein),
+                        _ => {}
+                    }
+                }
+                verstrichen += SCHRITT_MS;
+                st.boot_services().stall(POLL);
+            }
+            None
         }
     }
 

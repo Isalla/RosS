@@ -275,7 +275,9 @@ pub fn grund_text(f: &Fehler) -> String {
     }
 }
 
-pub(crate) fn verwalt_text(f: &VerwaltFehler) -> String {
+/// Jeder Abwehrgrund als lesbarer Satz — fuer seriellen Leitstand und
+/// Desktop im selben Wort (§18-Paritaet).
+pub fn verwalt_text(f: &VerwaltFehler) -> String {
     match f {
         VerwaltFehler::VorratFehlt => String::from("kein Paket dieses Namens im Vorrat"),
         VerwaltFehler::Angebot(a) => match a {

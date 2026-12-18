@@ -146,9 +146,15 @@ Screenshot bewiesen.
    Schweigen). `rossshell` bekam `bereit_melden` (§17-Echo) und
    Lese-Zugriff `apps()/find_app()`; `startmenue` filtert weiter auf
    bereite Apps.
-   **M3-9b** Kernel-Andock: Depot-Leser legt den Vorrat von der
-   Scheibe aus an; Konsent-Karte im Desktop; Erststart-Wächter;
-   Rechtsklick-Äquivalent (Taste) auf Startmenue-Eintraegen.
+   **M3-9b** ✅ Kernel-Andock: `mod pakete` liest die Paket-Bytes von der
+   Scheibe (Depot-Partition mit CRC-Gegenprüfung, `/Pakete/*.rpp` über
+   die Btrfs-Leser), legt den Vorrat durch `rosspaket::aufnehmen` an und
+   übt §10 durch die Huelle — die Konsole (§18) antwortet wortgleich auf
+   dem Leitstand. Erststart-Wächter vor und nach dem Konsent; die
+   Konsent-Karte (§17) braucht eine echte Taste (`j`/`n`), ohne Antwort
+   bleibt das Programm zu, der ohne GOP sitzt antwortet per Befehl.
+   Pixelrücklese der Schlusskarte wie bei Login und Desktop. UEFI-Bau
+   und -Clippy unverändert sauber.
    **M3-9c** Boot-Beweis: `paket liste/installieren/konsent/entfernen`
    durch die Konsole auf der Prüfstandplatte, Konsent-Karte am GOP mit
    Pixelprobe, Serientore für Erfolg UND Ablehnung (§10-Grund).

@@ -29,4 +29,6 @@ pub use angebot::{Angebot, AngebotFehler};
 pub use befehle::ausfuehren;
 pub use konsent::{Antwort, Konsentliste};
 pub use verlag::{Verlegerliste, VERLAG_SCHLUESSEL_MAX};
-pub use verwaltung::{PaketSicht, PaketStatus, VerwaltFehler, Verwaltung};
+pub use verwaltung::{
+    grund_text, verwalt_text, PaketSicht, PaketStatus, VerwaltFehler, Verwaltung,
+};
