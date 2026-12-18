@@ -107,6 +107,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rossdisplay"
+version = "0.0.0"
+
+[[package]]
 name = "rossgui"
 version = "0.0.0"
 

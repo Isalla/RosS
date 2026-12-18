@@ -13,7 +13,7 @@ Screenshot bewiesen.
 
 ## Reihenfolge der Pakete
 
-1. **M3-1 — `rossshell` (Domänenmodell).** Sitzung + Targets (§18),
+1. **M3-1 ✅ — `rossshell` (Domänenmodell).** Sitzung + Targets (§18),
    App-Raster mit Startmenü und den §10-Regeln (Standard-Nutzer
    installiert/entfernt `standard`/`optional` selbst, `system`/`core`
    nur Admin bzw. nie — mit lesbarem Grund), Verknüpfungen als
@@ -21,7 +21,7 @@ Screenshot bewiesen.
    deterministische Fallback-Icon-Farbe (§19: gleicher Name → gleiche
    Fläche), Explorer-Sichtbarkeit nach Rolle (§6), Einstellungs-Schema
    mit Konfig-Parität (§18). Reine Logik, Goldtests.
-2. **M3-2 — `rossdisplay` (Compositor minimal).** a11y-Baum
+2. **M3-2 ✅ — `rossdisplay` (Compositor minimal).** a11y-Baum
    (`rossgui`) → linearer Framebuffer: eigener Bitmap-Font
    (Ross-Design, GPL-rein), Rechtecke/Fokus, ein Fenster-Stapel.
    Host-Goldtest: erwartete Pixel.
@@ -53,4 +53,5 @@ Gate (§13): nach M3-9 — Sicherheits-/Bug-Check des M3-Zuwachses,
 README-Tafel M3 ✅.
 
 Siehe [`docs/11-shell-domane.md`](docs/11-shell-domane.md) für die
-Domänenregeln von M3-1.
+Domänenregeln von M3-1 und [`docs/12-compositor.md`](docs/12-compositor.md)
+für Font/Fläche/Stapel von M3-2.

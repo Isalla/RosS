@@ -72,8 +72,13 @@ Controller).
 > Verknüpfungen im Nutzerordner, Explorer-Sicht nach Rolle und das
 > Einstellungs-Schema als einzige API (§18 Konfig-Parität) — 13
 > Goldproben, je eine pro §5/§6/§10/§18/§19-Regel
-> ([docs/11](docs/11-shell-domane.md)); der Paketplan für M3 steht in
-> [docs/10](docs/10-m3-arbeitspakete.md).
+> ([docs/11](docs/11-shell-domane.md)); und seit M3-2 malt der eigene
+> Compositor [`rossdisplay`](rossdisplay) mit handgezeichnetem 5×7-Font
+> (kein geliehenes Asset) Pixel, die die Goldproben **mit Namen und
+> Stelle** verlangen — Fokus ist immer das vorderste Fenster,
+> Überlappung entscheidet die Ordnung, unbekannte Zeichen werden
+> sichtbar ([docs/12](docs/12-compositor.md)); der Paketplan für M3
+> steht in [docs/10](docs/10-m3-arbeitspakete.md).
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
 > (auch [auf Englisch](docs/00-zielbild-en.md)); Details:
 > [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md),
@@ -86,7 +91,8 @@ Controller).
 > [`docs/08-audio-hda.md`](docs/08-audio-hda.md),
 > [`docs/09-netz-e1000.md`](docs/09-netz-e1000.md),
 > [`docs/10-m3-arbeitspakete.md`](docs/10-m3-arbeitspakete.md),
-> [`docs/11-shell-domane.md`](docs/11-shell-domane.md).
+> [`docs/11-shell-domane.md`](docs/11-shell-domane.md),
+> [`docs/12-compositor.md`](docs/12-compositor.md).
 
 ## Was Ross anders macht
 
@@ -141,6 +147,7 @@ rossnvme/  NVMe-Hostkern: Admin-/IO-Pfad, PRP, MDTS, TRIM — über Geraet-Naht
 rosshda/   Intel-HDA-Treiber: CORB/RIRB, Widget-Kur, Wiedergabe-DMA
 rossnet/   e1000-Treiber: EEPROM-MAC, RX/TX-Ringe, ARP — über Geraet-Naht
 rossshell/ Desktop-Domäne: Targets, App-Raster, Verknüpfungen, Einstellungen
+rossdisplay/ Compositor: eigener 5×7-Font, RGBA-Flaeche, Fensterstapel
 kernel/    Kernel-Skelett (host-testbare Logik; UEFI-Einstieg folgt)
 boot/      Bootloader-Logik: OS-Erkennung per Signatur, Slot-Wahl
 docs/      Zielbild/Spec, Toolchain-Notizen, Referenzen
