@@ -71,6 +71,11 @@ mod efi {
         // der rossnvme-Treiber den Controller selbst — Register, Ringe,
         // PRPs. Fund und Fehlschlag werden benannt; der Boot kippt nicht.
         nvme::nvme_suche(st.boot_services());
+        // Ross' eigener Audio-Weg (M2-14): HDA-Controller per PciIo suchen,
+        // dann spricht der rosshda-Treiber Controller und Codec selbst —
+        // Verb-Ring, Aufzaehlung, Wiedergabe-DMA. Fund wie Fehlschlag
+        // werden benannt; der Boot kippt nicht.
+        hda::hda_suche(st.boot_services());
         uefi::println!("Als Nächstes: Interrupts, erster Task.");
 
         // Der Bildschirm-Banner kommt zum Schluss: jeder spaetere println!
@@ -605,12 +610,19 @@ mod efi {
 
         /// Width-Wert fuer 32-Bit-Zugriffe (EfiPciIoWidthUint32).
         const W32: u32 = 2;
+        /// Width-Wert fuer 16-Bit-Zugriffe (EfiPciIoWidthUint16) — HDA
+        /// Register sind nicht breit austauschbar (M2-14).
+        const W16: u32 = 1;
+        /// Width-Wert fuer 8-Bit-Zugriffe (EfiPciIoWidthUint8).
+        const W8: u32 = 0;
         /// Attribute-Maske: IO- und Memory-Decode plus Busmaster.
         const EIN_SCHALTEN: u64 = 0x0100 | 0x0200 | 0x0400;
         /// EfiPciIoAttributeOperationEnable.
         const OP_ENABLE: u32 = 2;
         /// NVMe-Controller: Klasse 01h, Subklasse 08h, Progif 02h (MMIO).
         const KLASSE_NVME: u32 = 0x0001_0802;
+        /// HDA-Audio-Controller: Klasse 04h, Subklasse 03h, Progif 00h.
+        const KLASSE_HDA: u32 = 0x0004_0300;
 
         impl PciIo {
             fn ptr(&self) -> *mut PciIo {
@@ -634,6 +646,12 @@ mod efi {
             /// das Revisionsfeld bleibt aussen vor.
             pub fn ist_nvme(&self) -> bool {
                 unsafe { self.cfg(8).is_some_and(|k| k >> 8 == KLASSE_NVME) }
+            }
+
+            /// HDA-Audio-Controller (Klasse 04.03.00) — M2-14 nutzt
+            /// dieselbe Roh-Bindung wie NVMe, nur mit mehr Breiten.
+            pub fn ist_hda(&self) -> bool {
+                unsafe { self.cfg(8).is_some_and(|k| k >> 8 == KLASSE_HDA) }
             }
 
             pub fn hersteller(&self) -> Option<(u16, u16)> {
@@ -679,6 +697,77 @@ mod efi {
                     let _ = (self.mem.write)(
                         self.ptr(),
                         W32,
+                        0,
+                        off,
+                        1,
+                        core::ptr::addr_of_mut!(wert).cast(),
+                    );
+                }
+            }
+
+            /// 16-Bit-Wort aus BAR0 — HDA-Zeigerregister (CORBWP/RIRBWP)
+            /// sind 16 Bit breit; ein 32-Bit-Griff wuerfe Muell ins
+            /// Nachbarregister. Abgelehnter Zugriff: 0xFFFF.
+            pub fn reg_lesen16(&self, off: u64) -> u16 {
+                let mut wert = 0xFFFFu16;
+                let status = unsafe {
+                    (self.mem.read)(
+                        self.ptr(),
+                        W16,
+                        0,
+                        off,
+                        1,
+                        core::ptr::addr_of_mut!(wert).cast(),
+                    )
+                };
+                if status == Status::SUCCESS {
+                    wert
+                } else {
+                    0xFFFF
+                }
+            }
+
+            pub fn reg_schreiben16(&self, off: u64, wert: u16) {
+                unsafe {
+                    let mut wert = wert;
+                    let _ = (self.mem.write)(
+                        self.ptr(),
+                        W16,
+                        0,
+                        off,
+                        1,
+                        core::ptr::addr_of_mut!(wert).cast(),
+                    );
+                }
+            }
+
+            /// 8-Bit-Byte aus BAR0 (Schalt- und Statusbytes wie CORBCTL,
+            /// RIRBSTS). Abgelehnter Zugriff: 0xFF.
+            pub fn reg_lesen8(&self, off: u64) -> u8 {
+                let mut wert = 0xFFu8;
+                let status = unsafe {
+                    (self.mem.read)(
+                        self.ptr(),
+                        W8,
+                        0,
+                        off,
+                        1,
+                        core::ptr::addr_of_mut!(wert).cast(),
+                    )
+                };
+                if status == Status::SUCCESS {
+                    wert
+                } else {
+                    0xFF
+                }
+            }
+
+            pub fn reg_schreiben8(&self, off: u64, wert: u8) {
+                unsafe {
+                    let mut wert = wert;
+                    let _ = (self.mem.write)(
+                        self.ptr(),
+                        W8,
                         0,
                         off,
                         1,
@@ -835,25 +924,28 @@ mod efi {
             };
             let mut funde = 0usize;
             for &handle in handles.iter() {
-                // Ross will den Controller selbst treiben: zuerst exklusiv;
-                // haelt ihn die Firmware (NvmExpressDxe), weicht Ross auf
-                // den GetProtocol-Weg aus. Der Reset des Treibers entlastet
-                // die Firmware danach — ihr BlockIO-Handle altert weiter,
-                // neue Zugriffe darauf scheitern.
-                let geoeffnet = match bs.open_protocol_exclusive::<PciIo>(handle) {
-                    Ok(p) => Ok(p),
-                    Err(_) => unsafe {
-                        bs.open_protocol(
-                            OpenProtocolParams {
-                                handle,
-                                agent: bs.image_handle(),
-                                controller: None,
-                            },
-                            OpenProtocolAttributes::GetProtocol,
-                        )
-                    },
+                // Ross klassiert jeden PciIo-Kandidaten per GetProtocol-Zugriff
+                // und treibt ihn von dort aus selbst. Den frueher zuerst
+                // versuchten EXCLUSIVE-Open hat Ross am 18.12.2026 verworfen:
+                // er haengt bei dieser OVMF-Version auf dem ICH9-LPC-Handle
+                // (Firmware-Schleife in einer Warteschleife auf Port 0x608)
+                // und legte still den ganzen Boot still — docs/07. Auf den
+                // Controllerklassen (NVMe, HDA) sitzt in dieser Umgebung kein
+                // Firmware-Treiber; der Treiber-Reset entlaedt die Firmware
+                // zusaetzlich — ihr BlockIO-Handle altert weiter, neue
+                // Zugriffe darauf scheitern.
+                let Ok(protokoll) = (unsafe {
+                    bs.open_protocol::<PciIo>(
+                        OpenProtocolParams {
+                            handle,
+                            agent: bs.image_handle(),
+                            controller: None,
+                        },
+                        OpenProtocolAttributes::GetProtocol,
+                    )
+                }) else {
+                    continue;
                 };
-                let Ok(protokoll) = geoeffnet else { continue };
                 if !protokoll.ist_nvme() {
                     continue;
                 }
@@ -1263,6 +1355,197 @@ mod efi {
             treiber.namespace_pruefen(nsid)?;
             treiber.io_erzeugen(32)?;
             Ok(treiber)
+        }
+    }
+
+    /// Ross' Audio-Geraet (M2-14): Andockstelle des `rosshda`-Treibers.
+    /// Dieselbe Architektur wie `mod nvme` — handgepruefte Roh-Bindung,
+    /// Geraet-Naht, dann reine no_std-Logik aus dem Crate.
+    mod hda {
+        use super::nvme::PciIo;
+        use alloc::format;
+        use rossaudio::Mixer;
+        use rosshda::treiber::{Geraet, Steuerwerk};
+        use rosshda::Fehler;
+        use uefi::table::boot::{
+            AllocateType, BootServices, MemoryType, OpenProtocolAttributes, OpenProtocolParams,
+            SearchType,
+        };
+
+        /// Das `rosshda`-Geraet auf echtem Blech: Register laufen durch
+        /// PciIo-BAR0 (in der spezifizierten Breite!), Speicherzugriffe
+        /// direkt — bis ExitBootServices ist der Adressraum 1:1 identisch
+        /// gemappt, dieselbe Seitenadresse gilt fuer CPU und Controller.
+        pub struct UefiGeraet<'a> {
+            pci: &'a PciIo,
+            bs: &'a BootServices,
+        }
+
+        impl Geraet for UefiGeraet<'_> {
+            fn reg_lesen8(&mut self, off: u32) -> u8 {
+                self.pci.reg_lesen8(u64::from(off))
+            }
+
+            fn reg_lesen16(&mut self, off: u32) -> u16 {
+                self.pci.reg_lesen16(u64::from(off))
+            }
+
+            fn reg_lesen(&mut self, off: u32) -> u32 {
+                self.pci.reg_lesen(u64::from(off))
+            }
+
+            fn reg_schreiben8(&mut self, off: u32, wert: u8) {
+                self.pci.reg_schreiben8(u64::from(off), wert);
+            }
+
+            fn reg_schreiben16(&mut self, off: u32, wert: u16) {
+                self.pci.reg_schreiben16(u64::from(off), wert);
+            }
+
+            fn reg_schreiben(&mut self, off: u32, wert: u32) {
+                self.pci.reg_schreiben(u64::from(off), wert);
+            }
+
+            fn phys_lesen(&mut self, adr: u64, ziel: &mut [u8]) {
+                // Identisches Mapping garantiert; Quellen sind Boot-
+                // Services-Speicher und unsere eigenen Seiten (M2-10-Tor).
+                let quelle = unsafe { core::slice::from_raw_parts(adr as *const u8, ziel.len()) };
+                ziel.copy_from_slice(quelle);
+            }
+
+            fn phys_schreiben(&mut self, adr: u64, quelle: &[u8]) {
+                let ziel = unsafe { core::slice::from_raw_parts_mut(adr as *mut u8, quelle.len()) };
+                ziel.copy_from_slice(quelle);
+            }
+
+            fn seite_allozieren(&mut self) -> Result<u64, Fehler> {
+                let adr = self
+                    .bs
+                    .allocate_pages(AllocateType::AnyPages, MemoryType::LOADER_DATA, 1)
+                    .map_err(|_| Fehler::GeraetAntwortetNicht("kein Seitenrahmen"))?;
+                unsafe { core::ptr::write_bytes(adr as *mut u8, 0, 4096) };
+                Ok(adr)
+            }
+        }
+
+        /// Suche nach HDA-Controllern; Fund wie Fehlschlag werden benannt.
+        pub fn hda_suche(bs: &BootServices) {
+            let handles = match bs.locate_handle_buffer(SearchType::from_proto::<PciIo>()) {
+                Ok(h) => h,
+                Err(_) => {
+                    uefi::println!("Audio-Suche: PciIo-Protokoll nicht auffindbar.");
+                    return;
+                }
+            };
+            let mut funde = 0usize;
+            for &handle in handles.iter() {
+                // Wie bei NVMe (M2-14-Lektion): nur GetProtocol — der
+                // Exclusive-Open haengt auf manchen Firmware-Handles.
+                let Ok(protokoll) = (unsafe {
+                    bs.open_protocol::<PciIo>(
+                        OpenProtocolParams {
+                            handle,
+                            agent: bs.image_handle(),
+                            controller: None,
+                        },
+                        OpenProtocolAttributes::GetProtocol,
+                    )
+                }) else {
+                    continue;
+                };
+                if !protokoll.ist_hda() {
+                    continue;
+                }
+                funde += 1;
+                if !protokoll.einschalten() {
+                    uefi::println!("Audio: Busmaster nicht aktivierbar — uebersprungen.");
+                    continue;
+                }
+                besuche_audio(bs, &protokoll);
+            }
+            if funde == 0 {
+                uefi::println!("Audio-Suche: kein HDA-Controller (Klasse 0403.00) gefunden.");
+            }
+        }
+
+        /// Ein Controllerbesuch: Treiber hochfahren, Visitenkarte, dann
+        /// Wiedergabebetrieb mit DMA-Verzehrsnachweis (LPIB und Positions-
+        /// puffer). Jeder Fehlschlag bleibt benannt.
+        fn besuche_audio(bs: &BootServices, pci: &PciIo) {
+            let vid = pci
+                .hersteller()
+                .map(|(v, d)| format!("{v:04x}:{d:04x}"))
+                .unwrap_or_else(|| "unbekannt".into());
+            let mut steuer = match Steuerwerk::anschalten(UefiGeraet { pci, bs }) {
+                Ok(s) => s,
+                Err(f) => {
+                    uefi::println!("Audio ({vid}): eigener Treiber gescheitert — {f:?}.");
+                    return;
+                }
+            };
+            let b = &steuer.befund;
+            let pin = b
+                .pin
+                .map(|p| alloc::string::ToString::to_string(&p))
+                .unwrap_or_else(|| "keiner".into());
+            uefi::println!(
+                "Audio ({vid}): eigener Treiber steht — Codec {:04x}:{:04x} (Cad {}, Funktion {}, {} Widgets), DAC {}, Pin {}.",
+                b.hersteller, b.geraet, b.cad, b.funktion, b.widget_zahl, b.dac, pin
+            );
+            wiedergabe_nachweis(&mut steuer, &vid);
+        }
+
+        /// Wiedergabebeweis: Stream fuellen (Mixer — noch ohne Spur, also
+        /// Stille), RUN hissen und zusehen, wie LPIB und Positions-Puffer
+        /// laufen. Der Mixer-Zapfhahn traegt 1024 Frames (2048 B Periode,
+        /// 16 Bit stereo); Inhalt mit echten Spuren folgt in M3.
+        fn wiedergabe_nachweis(steuer: &mut Steuerwerk<UefiGeraet<'_>>, vid: &str) {
+            let mut mixer = Mixer::new();
+            let mut fuellen = |ziel: &mut [u8]| {
+                // Kein Cast der Byte-Zielscheibe auf i16 — ihre Ausrichtung
+                // ist nicht garantiert. Rahmen in garantierter i16-Ordnung
+                // fuellen und Byte fuer Byte heruebertragen (x86-DMA ist
+                // little-endian, der Rechner auch — to_ne_bytes passt).
+                let mut rahmen = [0i16; 1024];
+                mixer.pull(&mut rahmen);
+                for (byte, sample) in ziel.chunks_exact_mut(2).zip(rahmen.iter()) {
+                    byte.copy_from_slice(&sample.to_ne_bytes());
+                }
+            };
+            if let Err(f) = steuer.wiedergabe_starten(&mut fuellen) {
+                uefi::println!("Audio ({vid}): Wiedergabe gescheitert — {f:?}.");
+                return;
+            }
+            // ~60 ms echte Zeit vergehen lassen und pumpen: QEMU verbraucht
+            // im Sekundentakt (48 kHz * 16 Bit * 2 Kanale = 192 B/ms).
+            let an = steuer.wanduhr();
+            let mut stand = None;
+            for _ in 0..2000 {
+                match steuer.pumpe(&mut fuellen) {
+                    Ok(s) => stand = Some(s),
+                    Err(f) => {
+                        uefi::println!("Audio ({vid}): Pumpen abgebrochen — {f:?}.");
+                        return;
+                    }
+                }
+                if steuer.wanduhr().wrapping_sub(an) >= 24_000 * 60 {
+                    break;
+                }
+            }
+            let Some(s) = stand else {
+                uefi::println!("Audio ({vid}): kein Pumpstand erreicht.");
+                return;
+            };
+            if s.lpib > 0 || s.position > 0 {
+                uefi::println!(
+                    "Audio ({vid}): Wiedergabe rollt — LPIB {}, Position {}, Umlaeufe {}, {} B geliefert.",
+                    s.lpib, s.position, s.umlaeufe, s.geschrieben
+                );
+            } else {
+                uefi::println!("Audio ({vid}): Wiedergabe rollt NICHT — LPIB 0.");
+            }
+            steuer.wiedergabe_stoppen();
+            uefi::println!("Audio ({vid}): Strom gestoppt.");
         }
     }
 }

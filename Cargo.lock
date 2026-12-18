@@ -75,6 +75,7 @@ dependencies = [
  "rossaudio",
  "rossblk",
  "rossbtrfs",
+ "rosshda",
  "rosslib",
  "rossmod",
  "rossnvme",
@@ -106,6 +107,10 @@ dependencies = [
 
 [[package]]
 name = "rossgui"
+version = "0.0.0"
+
+[[package]]
+name = "rosshda"
 version = "0.0.0"
 
 [[package]]

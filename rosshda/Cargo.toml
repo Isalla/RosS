@@ -1,0 +1,8 @@
+[package]
+name = "rosshda"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ross Audio-Geraet (M2-14): HDA-Controller-Treiber — Intel High Definition Audio, no_std, host-getestet gegen einen QEMU-treuen Mock."
+
+[dependencies]

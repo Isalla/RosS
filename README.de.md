@@ -50,7 +50,17 @@ Controller).
 > ([docs/05](docs/05-btrfs-lesen.md)). Seit M2-12 schreibt Ross auch
 > übers eigene Blech: der NVMe-Ring beweist seinen Schreibweg bei jedem
 > Boot an der Scratch-Partition — das Schreibziel der Update-Bahn (§8)
-> wird nur der inaktive Slot sein.
+> wird nur der inaktive Slot sein. Seit M2-13 läuft die A/B-Bahn auf
+> diesem Ring: Bild signiert ins Depot gelegt, Vorgemerkt vorgeschaltet,
+> beim nächsten Boot bestätigt oder rückgefallen
+> ([docs/07](docs/07-nvme-logic.md)). Und seit M2-14 spricht
+> [`rosshda`](rosshda) Intel-HDA-Controller über eine einzige
+> `Geraet`-Naht — CORB/RIRB-Verb-Weg, Widget-Tastung, DAC- und Pin-Kur,
+> Wiedergabe-DMA mit LPIB-Nachweis — host-geprüft gegen einen QEMU-treuen
+> Mock (mit drei Lektionen: BDL-Einträge sind 16 Byte, nicht 8; Verb-Erfolg
+> beweist nur die RIRB-Klingel; Pin-Eigenschaften beweist nur die
+> Rücklese-Grenze der Firmware) und abgenommen an `-device intel-hda`
+> nebst `hda-duplex` ([docs/08](docs/08-audio-hda.md)).
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
 > (auch [auf Englisch](docs/00-zielbild-en.md)); Details:
 > [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md),
@@ -59,7 +69,8 @@ Controller).
 > [`docs/04-zram-and-scratch.md`](docs/04-zram-and-scratch.md),
 > [`docs/05-btrfs-lesen.md`](docs/05-btrfs-lesen.md),
 > [`docs/06-gui-grundfundament.md`](docs/06-gui-grundfundament.md),
-> [`docs/07-nvme-logic.md`](docs/07-nvme-logic.md).
+> [`docs/07-nvme-logic.md`](docs/07-nvme-logic.md),
+> [`docs/08-audio-hda.md`](docs/08-audio-hda.md).
 
 ## Was Ross anders macht
 

@@ -69,6 +69,8 @@ boot_durchlauf() {
     -drive format=raw,file="$BOOT/fremd-disk.img",if=virtio \
     -drive format=raw,file="$BOOT/nvme-disk.img",if=none,id=nvm0 \
     -device nvme,drive=nvm0,serial=ROSSNVME01 \
+    -audiodev none,id=n0 \
+    -device intel-hda -device hda-duplex,audiodev=n0 \
     ${ROSS_QEMU_EXTRA:-} &
   local qpid=$!
   sleep "$BOOTWAIT"
@@ -137,8 +139,11 @@ if grep -q "Long Mode erreicht" "$S1" \
   && grep -q "Slot B bootet nicht" "$S3" \
   && grep -q "Rueckfall" "$S3" \
   && grep -q "Rettungsstand A uebernommen (Boden 9)" "$S3" \
-  && grep -q "A/B-System: Slot A traegt das Bild ('Hallo Ross!')" "$S3"; then
-  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet, A/B-Update-Bahn beweisen: Depot signiert, Slot B vorgemerkt, Versuch bestaetigt, Rueckfall auf Rettungsstand (Bildschirm: $BOOT/screen.png) <<<"
+  && grep -q "A/B-System: Slot A traegt das Bild ('Hallo Ross!')" "$S3" \
+  && grep -q "eigener Treiber steht — Codec 1af4:0022" "$S3" \
+  && grep -q "Wiedergabe rollt — LPIB" "$S3" \
+  && grep -q "Als Nächstes: Interrupts, erster Task." "$S3"; then
+  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet, A/B-Update-Bahn beweisen: Depot signiert, Slot B vorgemerkt, Versuch bestaetigt, Rueckfall auf Rettungsstand, Audio-Geraet per eigenem Treiber: Codec 1af4:0022 gefunden und Wiedergabe-DMA rollt (LPIB + Positionspuffer) (Bildschirm: $BOOT/screen.png) <<<"
 else
   echo ">>> Banner oder Selbsttest nicht gefunden — Kernel nicht korrekt gestartet <<<"
   exit 1

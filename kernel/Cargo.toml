@@ -34,3 +34,4 @@ rossbtrfs = { path = "../rossbtrfs" }
 [target.'cfg(target_os = "uefi")'.dependencies]
 uefi = { version = "0.30", optional = true, features = ["panic_handler", "global_allocator"] }
 rossnvme = { path = "../rossnvme" }
+rosshda = { path = "../rosshda" }
