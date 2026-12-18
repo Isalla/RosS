@@ -59,7 +59,7 @@ boot_durchlauf() {
   local qmp="unix:$BOOT/qmp.sock,server=on,wait=off"
   "$PREFIX/usr/bin/qemu-system-x86_64" \
     -L "$PREFIX/usr/share/qemu" \
-    -machine q35 -m 256 -display none -vga std -no-reboot -net none \
+    -machine q35 -m 256 -display none -vga std -no-reboot \
     -qmp "$qmp" \
     -serial file:"$BOOT/serial-$name.log" \
     -drive if=pflash,format=raw,readonly=on,file="$BOOT/OVMF_CODE_4M.fd" \
@@ -71,6 +71,7 @@ boot_durchlauf() {
     -device nvme,drive=nvm0,serial=ROSSNVME01 \
     -audiodev none,id=n0 \
     -device intel-hda -device hda-duplex,audiodev=n0 \
+    -netdev user,id=lan0 -device e1000,netdev=lan0,romfile= \
     ${ROSS_QEMU_EXTRA:-} &
   local qpid=$!
   sleep "$BOOTWAIT"
@@ -142,6 +143,8 @@ if grep -q "Long Mode erreicht" "$S1" \
   && grep -q "A/B-System: Slot A traegt das Bild ('Hallo Ross!')" "$S3" \
   && grep -q "eigener Treiber steht — Codec 1af4:0022" "$S3" \
   && grep -q "Wiedergabe rollt — LPIB" "$S3" \
+  && grep -q "eigener Treiber steht — MAC" "$S3" \
+  && grep -q "Austausch rollt — ARP-Antwort von 10.0.2.2" "$S3" \
   && grep -q "Als Nächstes: Interrupts, erster Task." "$S3"; then
   echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet, A/B-Update-Bahn beweisen: Depot signiert, Slot B vorgemerkt, Versuch bestaetigt, Rueckfall auf Rettungsstand, Audio-Geraet per eigenem Treiber: Codec 1af4:0022 gefunden und Wiedergabe-DMA rollt (LPIB + Positionspuffer) (Bildschirm: $BOOT/screen.png) <<<"
 else

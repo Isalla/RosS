@@ -16,6 +16,9 @@
 //!   RDH laeuft trotzdem weiter — der Rahmen gilt als verbraucht.
 //! * TX: start_xmit laeuft TDH bis TDT; DD kommt nur bei gesetztem
 //!   RS-Bit zurueck (in das Status-Byte 12); TDT-/TCTL-Schreiben starten.
+//! * Jede RCTL-Schreibung bewaffnet QEMUs `flush_queue_timer` auf
+//!   1000 ms — bis dahin ist `can_receive` false; das Wartende fischt
+//!   der Timer (hier: die Uhr) erst spaeter ab.
 //! * EERD: START gesetzt -> DONE und Daten sofort (QEMU ist synchron).
 //! * TDLEN/RDLEN maskiert QEMU mit 0xfff80; TDT/RDT/RDH/TDH auf 16 Bit.
 //! * SLIRP-Rolle: ein ARP-Request an 10.0.2.2 erzeugt einen Unicast-
@@ -76,6 +79,8 @@ struct Mock {
     /// totstellbare Teile — fuer Fehlerpfad-Tests.
     sperre_tx: bool,
     sperre_raster: bool,
+    /// Bis zu dieser Uhr haelt QEMMs flush_queue_timer die RX-Tuer zu.
+    flush_bis: u64,
 }
 
 impl Mock {
@@ -107,6 +112,7 @@ impl Mock {
             nachste_seite: 1 << 20,
             sperre_tx: false,
             sperre_raster: false,
+            flush_bis: 0,
         };
         // Reset-Default wie mac_reg_init: LU steht ab Reset (Netdev haengt).
         m.regs.insert(CTRL, 0x0014_0240);
@@ -125,13 +131,25 @@ impl Mock {
         self.angel_rueber();
     }
 
-    /// Wie das RDT-/RCTL-Schreiben: QEMU fischt dann Wartendes ab.
+    /// Der flush_queue-Ablauf (Uhr) und die Link-Ereignisse: QEMU ruft
+    /// dann `qemu_flush_queued_packets` — Wartendes wird abgeholt.
     fn angel_rueber(&mut self) {
-        if self.haengt.is_some() && self.kann_empfangen() && self.rdh() != self.rdt() {
+        if self.haengt.is_some()
+            && self.kann_empfangen()
+            && self.uhr >= self.flush_bis
+            && self.rdh() != self.rdt()
+        {
             if let Some(p) = self.haengt.take() {
                 self.liefere(&p);
             }
         }
+    }
+
+    /// Die virtuelle Uhr vorstelLEN (QEMU-Uhr laeuft von allein) und
+    /// wie beim Timer-Ablauf abangeln.
+    fn uhr_weiter(&mut self, ms: u64) {
+        self.uhr += ms;
+        self.angel_rueber();
     }
 
     fn kann_empfangen(&self) -> bool {
@@ -295,9 +313,9 @@ impl Geraet for Mock {
                 }
                 let index = (wert & !1) >> 8;
                 if index > 0x3f {
-                    return 2 | wert & !1; // DONE ohne Daten
+                    return 0x10 | wert & !1; // DONE ohne Daten
                 }
-                ((self.eeprom[index as usize] as u32) << 16) | 2 | (wert & !1)
+                ((self.eeprom[index as usize] as u32) << 16) | 0x10 | (wert & !1)
             }
             STATUS => {
                 let basis = self.reg(STATUS) & !STATUS_LU;
@@ -328,8 +346,8 @@ impl Geraet for Mock {
                 self.versende();
             }
             RDT => {
+                // QEMU: RDT-Schreibung loest keinen Flush aus.
                 self.regs.insert(off, wert & 0xffff);
-                self.angel_rueber();
             }
             RCTL => {
                 self.rxbuf = if wert & 0x0007_0000 == RCTL_SZ_256 {
@@ -338,7 +356,9 @@ impl Geraet for Mock {
                     2048
                 };
                 self.regs.insert(off, wert);
-                self.angel_rueber();
+                // QEMU: set_rx_control bewaffnet nur den 1000-ms-Timer —
+                // ein RCTL-Griff fischt selbst nichts ab.
+                self.flush_bis = self.uhr + 1000;
             }
             CTRL => {
                 self.regs.insert(off, wert);
@@ -374,8 +394,23 @@ impl Geraet for Mock {
 
     fn millis(&mut self) -> u64 {
         self.uhr += 1;
+        // Wie QEMU: die virtuelle Uhr laeuft, der flush_queue_timer
+        // ficht beim Ablauf das Wartende ab.
+        self.angel_rueber();
         self.uhr
     }
+}
+
+/// Kernelgetreu pumpen: rahmen_abholen plus Wanduhr — bis QEMUs
+/// flush_queue_timer (1000 ms) das Wartende abholt.
+fn warte_auf_rahmen(s: &mut Steuerwerk<Mock>, runden: usize) -> Option<Rahmen> {
+    for _ in 0..runden {
+        if let Some(r) = s.rahmen_abholen().unwrap() {
+            return Some(r);
+        }
+        s.wanduhr();
+    }
+    None
 }
 
 /// Unbestellter Broadcast-ARP-Prober (wer hat 10.0.2.99, von 00:11:22..).
@@ -435,7 +470,13 @@ fn arp_antwort_wird_gelesen_und_rearmed() {
     let mut m = Mock::neu();
     let mut s = Steuerwerk::anschalten(&mut m).unwrap();
     s.wer_frage(ROSS_IP, SLIRP_IP).unwrap();
-    let r = s.rahmen_abholen().unwrap().expect("Antwort erwartet");
+    // QEMU-Bremse: direkt nach dem Senden haelt der flush_queue_timer
+    // die RX-Tuer noch zu — die Antwort kann noch nicht im Ring liegen.
+    assert!(
+        s.rahmen_abholen().unwrap().is_none(),
+        "Zustellung muss dem Timer hinterherlaufen"
+    );
+    let r = warte_auf_rahmen(&mut s, 4000).expect("Antwort erwartet");
     match r {
         Rahmen::ArpAntwort { senden } => {
             assert_eq!(senden.mac, SLIRP_MAC);
@@ -457,7 +498,7 @@ fn zweiter_austausch_zeigt_nachlauf_des_rings() {
     let mut s = Steuerwerk::anschalten(&mut m).unwrap();
     for _ in 0..2 {
         s.wer_frage(ROSS_IP, SLIRP_IP).unwrap();
-        let r = s.rahmen_abholen().unwrap().expect("Antwort");
+        let r = warte_auf_rahmen(&mut s, 4000).expect("Antwort");
         assert!(matches!(r, Rahmen::ArpAntwort { .. }));
     }
     let befund = s.befund;
@@ -470,6 +511,8 @@ fn fremde_rahmen_gehen_nicht_durch_eigene_doch() {
     let mut m = Mock::neu();
     let s = Steuerwerk::anschalten(&mut m).unwrap();
     s.geraet_zurueck();
+    // Timer abgelaufen — ab hier gilt nur noch der Filter.
+    m.uhr_weiter(1500);
     // Broadcast ohne BAM -> gefiltert; Unicast an fremde MAC -> gefiltert.
     m.schleuse(fremder_broadcast_prober());
     assert_eq!(m.rx_dd_zahl(), 0);
@@ -496,7 +539,7 @@ fn antwort_wartet_auf_offene_tuer() {
         "Paket muss vor geschlossener Tuer warten"
     );
     m.link = true;
-    m.angel_rueber();
+    m.uhr_weiter(1500);
     assert!(m.haengt.is_none(), "offene Tuer fischt das Paket ab");
     assert_eq!(m.rx_dd_zahl(), 1);
 }

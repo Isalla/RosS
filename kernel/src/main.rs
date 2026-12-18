@@ -76,6 +76,11 @@ mod efi {
         // Verb-Ring, Aufzaehlung, Wiedergabe-DMA. Fund wie Fehlschlag
         // werden benannt; der Boot kippt nicht.
         hda::hda_suche(st.boot_services());
+        // Ross' eigener Netzwerk-Weg (M2-15): Ethernet-Controller per
+        // PciIo suchen, dann spricht der rossnet-Treiber den e1000 selbst —
+        // EEPROM-MAC, Ringe, ARP-Austausch mit dem Gateway. Fund wie
+        // Fehlschlag werden benannt; der Boot kippt nicht.
+        netz::netz_suche(st.boot_services());
         uefi::println!("Als Nächstes: Interrupts, erster Task.");
 
         // Der Bildschirm-Banner kommt zum Schluss: jeder spaetere println!
@@ -623,6 +628,8 @@ mod efi {
         const KLASSE_NVME: u32 = 0x0001_0802;
         /// HDA-Audio-Controller: Klasse 04h, Subklasse 03h, Progif 00h.
         const KLASSE_HDA: u32 = 0x0004_0300;
+        /// Ethernet-Controller: Basisklasse 02h (Netz) — M2-15.
+        const KLASSE_NETZ: u32 = 0x0002_0000;
 
         impl PciIo {
             fn ptr(&self) -> *mut PciIo {
@@ -652,6 +659,13 @@ mod efi {
             /// dieselbe Roh-Bindung wie NVMe, nur mit mehr Breiten.
             pub fn ist_hda(&self) -> bool {
                 unsafe { self.cfg(8).is_some_and(|k| k >> 8 == KLASSE_HDA) }
+            }
+
+            /// Ethernet-Controller (Basisklasse 02h) — M2-15. QEMUs
+            /// virtio-Uebergangsgeraete (1af4:1001 als Platte) fuehrt
+            /// Klasse 00h und laeuft hier nicht durch.
+            pub fn ist_netz(&self) -> bool {
+                unsafe { self.cfg(8).is_some_and(|k| k >> 8 == KLASSE_NETZ) }
             }
 
             pub fn hersteller(&self) -> Option<(u16, u16)> {
@@ -1546,6 +1560,199 @@ mod efi {
             }
             steuer.wiedergabe_stoppen();
             uefi::println!("Audio ({vid}): Strom gestoppt.");
+        }
+    }
+
+    /// Ross' Netzwerk-Geraet (M2-15): Andockstelle des `rossnet`-Treibers.
+    /// Dieselbe Architektur wie `mod nvme`/`mod hda` — Roh-Bindung,
+    /// Geraet-Naht, dann reine no_std-Logik aus dem Crate.
+    mod netz {
+        use super::nvme::PciIo;
+        use alloc::format;
+        use rossnet::{Fehler, Geraet, Rahmen, Steuerwerk};
+        use uefi::table::boot::{
+            AllocateType, BootServices, MemoryType, OpenProtocolAttributes, OpenProtocolParams,
+            SearchType,
+        };
+
+        /// Das `rossnet`-Geraet auf echtem Blech: Register durch PciIo-
+        /// BAR0 (32 Bit — der e1000 hat nur volle Wortgriffe), Speicher
+        /// direkt (bis ExitBootServices 1:1 identisch gemappt), die
+        /// Wanduhr aus dem TSC (der e1000 fuehrt keinen freien Zaehler;
+        /// QEMUs TARC-Register sind nicht emuliert).
+        pub struct UefiGeraet<'a> {
+            pci: &'a PciIo,
+            bs: &'a BootServices,
+            /// TSC-Ticks je Millisekunde (Kalibrierung in netz_suche).
+            ticker: u64,
+        }
+
+        impl Geraet for UefiGeraet<'_> {
+            fn reg_lesen(&mut self, off: u32) -> u32 {
+                self.pci.reg_lesen(u64::from(off))
+            }
+
+            fn reg_schreiben(&mut self, off: u32, wert: u32) {
+                self.pci.reg_schreiben(u64::from(off), wert);
+            }
+
+            fn phys_lesen(&mut self, adr: u64, ziel: &mut [u8]) {
+                let quelle = unsafe { core::slice::from_raw_parts(adr as *const u8, ziel.len()) };
+                ziel.copy_from_slice(quelle);
+            }
+
+            fn phys_schreiben(&mut self, adr: u64, quelle: &[u8]) {
+                let ziel = unsafe { core::slice::from_raw_parts_mut(adr as *mut u8, quelle.len()) };
+                ziel.copy_from_slice(quelle);
+            }
+
+            fn seite_allozieren(&mut self) -> Result<u64, Fehler> {
+                let adr = self
+                    .bs
+                    .allocate_pages(AllocateType::AnyPages, MemoryType::LOADER_DATA, 1)
+                    .map_err(|_| Fehler::GeraetAntwortetNicht("kein Seitenrahmen"))?;
+                unsafe { core::ptr::write_bytes(adr as *mut u8, 0, 4096) };
+                Ok(adr)
+            }
+
+            fn millis(&mut self) -> u64 {
+                // Der TSC laeuft unter QEMU wie auf echtem Blech mit;
+                // die Kalibrierung in netz_suche gibt die Waehrung.
+                (unsafe { core::arch::x86_64::_rdtsc() }) / self.ticker.max(1)
+            }
+        }
+
+        /// Takt der Wanduhr: 10 ms BootServices-Stall gegen den TSC.
+        fn kalibriere_ticker(bs: &BootServices) -> u64 {
+            let t0 = unsafe { core::arch::x86_64::_rdtsc() };
+            bs.stall(10_000);
+            let t1 = unsafe { core::arch::x86_64::_rdtsc() };
+            t1.saturating_sub(t0) / 10
+        }
+
+        /// Suche nach Ethernet-Controllern; Fund wie Fehlschlag benannt.
+        pub fn netz_suche(bs: &BootServices) {
+            let handles = match bs.locate_handle_buffer(SearchType::from_proto::<PciIo>()) {
+                Ok(h) => h,
+                Err(_) => {
+                    uefi::println!("Netz-Suche: PciIo-Protokoll nicht auffindbar.");
+                    return;
+                }
+            };
+            let ticker = kalibriere_ticker(bs);
+            let mut funde = 0usize;
+            for &handle in handles.iter() {
+                // M2-14-Lektion: nur GetProtocol — der Exclusive-Open
+                // haengt auf manchen Firmware-Handles.
+                let Ok(protokoll) = (unsafe {
+                    bs.open_protocol::<PciIo>(
+                        OpenProtocolParams {
+                            handle,
+                            agent: bs.image_handle(),
+                            controller: None,
+                        },
+                        OpenProtocolAttributes::GetProtocol,
+                    )
+                }) else {
+                    continue;
+                };
+                if !protokoll.ist_netz() {
+                    continue;
+                }
+                funde += 1;
+                if !protokoll.einschalten() {
+                    uefi::println!("Netz: Busmaster nicht aktivierbar — uebersprungen.");
+                    continue;
+                }
+                besuche_netz(bs, &protokoll, ticker);
+            }
+            if funde == 0 {
+                uefi::println!("Netz-Suche: kein Ethernet-Controller (Klasse 02h) gefunden.");
+            }
+        }
+
+        /// Ein Controllerbesuch: Treiber hoch, Visitenkarte, dann der
+        /// Austausch-Beweis (ARP-Anfrage -> Antwort des Gateways).
+        fn besuche_netz(bs: &BootServices, pci: &PciIo, ticker: u64) {
+            let vid = pci
+                .hersteller()
+                .map(|(v, d)| format!("{v:04x}:{d:04x}"))
+                .unwrap_or_else(|| "unbekannt".into());
+            let mut geraet = UefiGeraet { pci, bs, ticker };
+            let mut steuer = match Steuerwerk::anschalten(&mut geraet) {
+                Ok(s) => s,
+                Err(f) => {
+                    uefi::println!("Netz ({vid}): eigener Treiber gescheitert — {f:?}.");
+                    return;
+                }
+            };
+            let m = steuer.mac();
+            uefi::println!(
+                "Netz ({vid}): eigener Treiber steht — MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} aus EEPROM, Ringe geruestet.",
+                m[0], m[1], m[2], m[3], m[4], m[5]
+            );
+            austausch_nachweis(&mut steuer, &vid);
+            steuer.abschalten();
+            uefi::println!("Netz ({vid}): Werke gestellt.");
+        }
+
+        /// Austausch-Beweis: wer hat 10.0.2.2? (QEMUs User-Mode-Netz
+        /// antwortet als Gateway). Der Tuersteher ist der RX-Ring des
+        /// Treibers — gesehen heisst: DMA-Rahmen lag wirklich im Puffer.
+        /// Budget-Fact (QEMU-Spiegel): Jede RCTL-Schreibung bewaffnet
+        /// den `flush_queue_timer` auf 1000 ms virtuelle Uhr — bis dahin
+        /// ist `can_receive` false und die Antwort haelt in der
+        /// Net-Core-Warteschlange. Echte Hardware kennt das nicht;
+        /// das Budget ist Umgebungs-Spielraum, keine Treibersemantik.
+        fn austausch_nachweis(steuer: &mut Steuerwerk<UefiGeraet<'_>>, vid: &str) {
+            if let Err(f) = steuer.wer_frage([10, 0, 2, 15], [10, 0, 2, 2]) {
+                uefi::println!("Netz ({vid}): ARP-Anfrage gescheitert — {f:?}.");
+                return;
+            }
+            let an = steuer.wanduhr();
+            let mut antwort = None;
+            let mut daneben = 0u32;
+            loop {
+                match steuer.rahmen_abholen() {
+                    Ok(Some(Rahmen::ArpAntwort { senden })) => {
+                        antwort = Some(senden);
+                        break;
+                    }
+                    Ok(Some(anderer)) => {
+                        daneben += 1;
+                        uefi::println!("Netz ({vid}): Rahmen {anderer:?}.");
+                        if daneben > 16 {
+                            break;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(f) => uefi::println!("Netz ({vid}): Rahmen verworfen — {f:?}."),
+                }
+                if steuer.wanduhr().wrapping_sub(an) > 2000 {
+                    break;
+                }
+                core::hint::spin_loop();
+            }
+            match antwort {
+                Some(a) => uefi::println!(
+                    "Netz ({vid}): Austausch rollt — ARP-Antwort von {}.{}.{}.{} (MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}), gesendet {}, empfangen {}.",
+                    a.ip[0],
+                    a.ip[1],
+                    a.ip[2],
+                    a.ip[3],
+                    a.mac[0],
+                    a.mac[1],
+                    a.mac[2],
+                    a.mac[3],
+                    a.mac[4],
+                    a.mac[5],
+                    steuer.befund.gesendet,
+                    steuer.befund.empfangen
+                ),
+                None => {
+                    uefi::println!("Netz ({vid}): keine ARP-Antwort im Budget — Austausch aus.");
+                }
+            }
         }
     }
 }

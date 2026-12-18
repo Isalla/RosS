@@ -20,7 +20,9 @@ pub const CTRL_SWDPIN2: u32 = 0x0010_0000;
 pub const STATUS_LU: u32 = 0x0000_0002; // Bit 1: Link Up
 
 pub const EERD_START: u32 = 1 << 0;
-pub const EERD_DONE: u32 = 1 << 1;
+/// DONE ist bei Legacy-e1000 Bit 4 (QEMU: E1000_EEPROM_RW_REG_DONE 0x10),
+/// nicht Bit 1 — die Boot-Diagnose hat es auf echtem Blech bewiesen.
+pub const EERD_DONE: u32 = 1 << 4;
 pub const EERD_ADRESSE_SHIFT: u32 = 8;
 pub const EERD_DATEN_SHIFT: u32 = 16;
 pub const EEPROM_MAX_INDEX: u32 = 0x3f; // EEPROM_CHECKSUM_REG

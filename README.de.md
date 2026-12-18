@@ -60,7 +60,14 @@ Controller).
 > Mock (mit drei Lektionen: BDL-Einträge sind 16 Byte, nicht 8; Verb-Erfolg
 > beweist nur die RIRB-Klingel; Pin-Eigenschaften beweist nur die
 > Rücklese-Grenze der Firmware) und abgenommen an `-device intel-hda`
-> nebst `hda-duplex` ([docs/08](docs/08-audio-hda.md)).
+> nebst `hda-duplex` ([docs/08](docs/08-audio-hda.md)). Und seit M2-15
+> spricht [`rossnet`](rossnet) Intel-e1000-Controller über eine einzige
+> `Geraet`-Naht — EEPROM-MAC per EERD, RX/TX-Ringe mit Re-Arm,
+> ARP-Austausch mit dem Gateway — host-geprüft gegen einen QEMU-getreuen
+> Mock (mit drei Lektionen: EERD.DONE ist Bit 4, nicht Bit 1; QEMU hält
+> die RX-Tür nach jedem RCTL-Griff eine Sekunde zu; der Filter läuft
+> gegen das RA-Feld bei 0x5400) und abgenommen an `-device e1000` im
+> User-Mode-Netz ([docs/09](docs/09-netz-e1000.md)).
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
 > (auch [auf Englisch](docs/00-zielbild-en.md)); Details:
 > [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md),
@@ -70,7 +77,8 @@ Controller).
 > [`docs/05-btrfs-lesen.md`](docs/05-btrfs-lesen.md),
 > [`docs/06-gui-grundfundament.md`](docs/06-gui-grundfundament.md),
 > [`docs/07-nvme-logic.md`](docs/07-nvme-logic.md),
-> [`docs/08-audio-hda.md`](docs/08-audio-hda.md).
+> [`docs/08-audio-hda.md`](docs/08-audio-hda.md),
+> [`docs/09-netz-e1000.md`](docs/09-netz-e1000.md).
 
 ## Was Ross anders macht
 

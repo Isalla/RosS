@@ -78,6 +78,7 @@ dependencies = [
  "rosshda",
  "rosslib",
  "rossmod",
+ "rossnet",
  "rossnvme",
  "rosszram",
  "uefi",
