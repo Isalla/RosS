@@ -1,0 +1,12 @@
+[package]
+name = "rossmedia"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ross Medien (M3-5): WAV-Decoder (16-Bit-PCM) und Spieler ohne Allokator — reine no_std-Logik, host-geprueft an Goldproben."
+
+[lib]
+name = "rossmedia"
+path = "src/lib.rs"
+
+[dependencies]

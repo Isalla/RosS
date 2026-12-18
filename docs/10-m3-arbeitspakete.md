@@ -34,17 +34,24 @@ Screenshot bewiesen.
    (pure Logik + Mock); Stream-Auftritt erst damit möglich. Abnahme:
    11 Paket-Goldproben + Echo durch den Mock-Ring + UDP-Rahmen per DD
    über den echten e1000-Ring ([docs/14](docs/14-udp-ring.md)).
-5. **M3-5 — `rossmedia`: Musikspieler.** WAV (16-Bit-PCM) dekodieren →
-   `rossaudio`-Mischer → `rosshda`-DMA; Dateien aus Btrfs-Root/
-   Scratch; Stream über M3-4. Abnahme: LPIB rollt mit_player-Nachweis
-   + Screenshot des Spielers.
+5. **M3-5 — `rossmedia`: Musikspieler.** ✅ WAV (16-Bit-PCM) dekodieren
+   → `rossaudio`-Mischer → `rosshda`-DMA; `ton.wav` von der Btrfs-Root
+   (Goldbild + Kernel-Selbsttest), 9 Goldproben inkl. echter Vorlage
+   `login.wav`; Verzehrsnachweis `Umlaeufe·Ring + LPIB ≥ Inhalt` und
+   Spielerkarte als letzter Blt mit Pixelprobe — Boot Exit 0
+   ([docs/15](docs/15-media-pfad.md)). Stream über M3-4 folgt mit dem
+   ersten Gegenstellen-Verbraucher.
 6. **M3-6 — `rossvideo`: GOP-Pfad.** Intra-Frame-Decoder (MJPEG-
    Teilmenge) + Chronometer-Sync auf `audio`-Takt; Abnahme: bewegtes
    Bild mit syncronem Ton am Screenshot-Stichprobe.
 7. **M3-7 — Installer + Ersteinrichtung + Login (§10).** Ross-Layout
    auf leere Platte (GPT+Slots+Depot über den eigenen NVMe-Schreibweg
    M2-12), geleiteter Flow (Disk → Admin → Nutzer/Rollen → Zeit/Land →
-   Ziel), Login Konsole + grafisch je Target.
+   Ziel), Login Konsole + grafisch je Target. Nach erfolgreichem
+   Desktop-Login spielt der Player `login.wav` von der Btrfs-Root
+   (Vorlage: `.share/ross/export/login.wav`, PCM16 Stereo 48 kHz, 9,6 s
+   — im Decoder-Goldtest bewiesen; der Installierer übernimmt sie als
+   echtes Stück auf das Zielvolumen).
 8. **M3-8 — Rescue-Mini-Build (§9).** `rossrecovery` als eigener
    signierter Build + geschützter Boot-Eintrag: Hauptsystem ro
    einhängen, Slot-Rollback, Modul deaktivieren, Diagnose, Nachladen

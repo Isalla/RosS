@@ -85,7 +85,12 @@ Controller).
 > Ross selbst IPv4/UDP/TCP: Köpfe und Prüfsummen nach RFC, Datagramme
 > durch den echten e1000-Ring (DD quittiert), Fremdverkehr wie ICMP ist
 > dem UDP-Leser Ballast statt Fehler — vier Beweisstufen von Goldprobe
-> bis Live-Paket ([docs/14](docs/14-udp-ring.md)); der Paketplan für M3
+> bis Live-Paket ([docs/14](docs/14-udp-ring.md)); und seit M3-5 spielt
+> Ross selbst Musik: `ton.wav` von der Btrfs-Root durch WAV-Decoder,
+> Mischer-Spur (§22) und HDA-DMA — der Verzehrszähler (Umläufe × Ring +
+> LPIB) verbucht das Stück ganz, und die Spielerkarte als letzter Blt
+> ist im Screenshot an benannten Pixeln bewiesen
+> ([docs/15](docs/15-media-pfad.md)); der Paketplan für M3
 > steht in [docs/10](docs/10-m3-arbeitspakete.md).
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
 > (auch [auf Englisch](docs/00-zielbild-en.md)); Details:
@@ -102,7 +107,8 @@ Controller).
 > [`docs/11-shell-domane.md`](docs/11-shell-domane.md),
 > [`docs/12-compositor.md`](docs/12-compositor.md),
 > [`docs/13-desktop-andock.md`](docs/13-desktop-andock.md),
-> [`docs/14-udp-ring.md`](docs/14-udp-ring.md).
+> [`docs/14-udp-ring.md`](docs/14-udp-ring.md),
+> [`docs/15-media-pfad.md`](docs/15-media-pfad.md).
 
 ## Was Ross anders macht
 

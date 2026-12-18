@@ -96,6 +96,15 @@ mod efi {
         // den Rahmen, das Schlussbild wird dafuer bewusst zuletzt geblitt.
         desktop::desktop_beweis(&mut st);
 
+        // Ross' Medien-Spieler (M3-5): ton.wav aus der Btrfs-Root durch
+        // rossmedia-Decoder, rossaudio-Mischer und rosshda-DMA. Der
+        // Verzehrszaehler (LPIB mal Ring + Umlaeufe) beweist, dass der
+        // Ton wirklich durch den Controller floss. Die Spielerkarte ist
+        // der allerletzte Blt des Bootes (Screenshot-Beweis M3-5) — drum
+        // steht dieser Aufruf hinter dem Desktop. Fund wie Fehlschlag
+        // werden benannt; der Boot kippt nicht.
+        media::medien_nachweis(&mut st);
+
         // M0 steht bewusst hier: kein Reboot, kein Panic. Der Scheduler-Rahmen
         // (M1) wird spaeter an dieser Stelle aufgespannt; stall() haelt die
         // Firmware-aetige Kontrolle, ohne die CPU heiss zu drehen.
@@ -284,6 +293,8 @@ mod efi {
     /// wuerde die Read-only-Root zur Deklaration machen — deshalb wird der
     /// Firmware-Fehler 1:1 durchgereicht.
     mod disks {
+        use alloc::vec;
+        use alloc::vec::Vec;
         use rossblk::probe;
         use rossblk::{gpt, plan, BlockDevice, BlockError};
         use rossbtrfs::Btrfs;
@@ -421,6 +432,55 @@ mod efi {
                     eintraege.len()
                 );
             }
+        }
+
+        /// M3-5: eine Datei bytegenau aus der Btrfs-Root dieser Maschine
+        /// lesen — Platte fuer Platte, erst Slot A, dann Slot B. Der
+        /// Medien-Spieler (`mod media`) braucht den vollen Inhalt im RAM;
+        /// Stuecke ueber 16 MiB gibt der Leser nicht heraus (sie gehoeren
+        /// nicht an den DMA-Pfad des Bootvorgangs). None heisst: keine
+        /// Ross-Platte traegt die Datei vollstaendig.
+        pub fn datei_lesen(bs: &BootServices, pfad: &str) -> Option<Vec<u8>> {
+            const MAX_GROESSE: u64 = 16 * 1024 * 1024;
+            let handles = bs
+                .locate_handle_buffer(SearchType::from_proto::<BlockIO>())
+                .ok()?;
+            for &handle in handles.iter() {
+                let Ok(io) = bs.open_protocol_exclusive::<BlockIO>(handle) else {
+                    continue;
+                };
+                let Some(dev) = UefiDisk::new(&io) else {
+                    continue;
+                };
+                let Ok(tabelle) = gpt::parse(&dev) else {
+                    continue;
+                };
+                let Ok(layout) = plan::resolve(&tabelle) else {
+                    continue;
+                };
+                for part in [&layout.root_a, &layout.root_b] {
+                    // `&dyn BlockDevice` traegt das Trait (rossblk), der
+                    // konkrete Zeiger nicht — dieselbe Umwandlung wie in
+                    // `btrfs_wurzel`.
+                    let fs = match Btrfs::oeffnen(&dev as &dyn BlockDevice, part.first_lba) {
+                        Ok(fs) => fs,
+                        Err(_) => continue,
+                    };
+                    let Ok(info) = fs.info(pfad) else {
+                        continue;
+                    };
+                    if info.groesse == 0 || info.groesse > MAX_GROESSE {
+                        continue;
+                    }
+                    let mut puffer = vec![0u8; info.groesse as usize];
+                    if let Ok(n) = fs.lies_datei(pfad, &mut puffer) {
+                        if n == info.groesse as usize {
+                            return Some(puffer);
+                        }
+                    }
+                }
+            }
+            None
         }
 
         /// Anfang der Scratch-Partition (LBA), falls diese Platte ein
@@ -1401,6 +1461,14 @@ mod efi {
             bs: &'a BootServices,
         }
 
+        impl<'a> UefiGeraet<'a> {
+            /// Die Naht fuer ein anderes Kern-Modul (M3-5: `mod media`) —
+            /// dasselbe Geraet, ein zweiter Blick auf denselben Controller.
+            pub fn neu(pci: &'a PciIo, bs: &'a BootServices) -> Self {
+                Self { pci, bs }
+            }
+        }
+
         impl Geraet for UefiGeraet<'_> {
             fn reg_lesen8(&mut self, off: u32) -> u8 {
                 self.pci.reg_lesen8(u64::from(off))
@@ -1566,6 +1634,303 @@ mod efi {
             }
             steuer.wiedergabe_stoppen();
             uefi::println!("Audio ({vid}): Strom gestoppt.");
+        }
+    }
+
+    /// Ross' Medien-Spieler (M3-5): `ton.wav` aus der Btrfs-Root durch
+    /// `rossmedia` (Decoder + Spieler) in den `rossaudio`-Mischer und von
+    /// dort durch den `rosshda`-DMA. Die Griffe sind eigen: die Datei holt
+    /// `mod disks`, den PciIo-Controller sucht dieser Mod selbst —
+    /// derselbe Schnitt wie bei M2-14. Kein Stueck wird geraten: jede
+    /// Ablehnung nennt Grund und Stelle, der Boot kippt nie.
+    mod media {
+        use super::hda::UefiGeraet;
+        use super::nvme::PciIo;
+        use super::{vec, BltOp, BltPixel, BltRegion, Boot, GraphicsOutput, SystemTable};
+        use alloc::format;
+        use rossaudio::{Latency, Mixer};
+        use rossdisplay::{Flaeche, DUNKEL, FOKUS, KOERPER, RAND, TEXT};
+        use rosshda::regs::PUFFER_B;
+        use rosshda::treiber::Steuerwerk;
+        use rosslib::Class;
+        use rossmedia::{dekodieren, Spieler, Wav};
+        use rossmod::policy::AllowList;
+        use uefi::table::boot::{
+            BootServices, OpenProtocolAttributes, OpenProtocolParams, SearchType,
+        };
+
+        /// Proben je Misch-Aufruf: eine DMA-Periode (2048 B = 1024 i16).
+        const PERIODE_PROBEN: usize = 1024;
+
+        /// Karte in Pixeln — mittig, weit weg vom Goldring (8,8) und dem
+        /// Menue bei (40,159); die Screenshot-Pixelprobe tastet genau die
+        /// hier benannten Stellen ab.
+        const KARTE_B: usize = 320;
+        const KARTE_H: usize = 72;
+
+        /// Der Beweis: Datei lesen, dekodieren, Spur andocken, spielen —
+        /// bis der Verzehrszaehler des Controllers das Stueck ganz
+        /// verschlungen hat. Als Schlusspunkt malt der Player seine Karte
+        /// (Screenshot-Beweis) — sie ist der letzte Blt des Bootes.
+        pub fn medien_nachweis(st: &mut SystemTable<Boot>) {
+            let bs = st.boot_services();
+            let Some(daten) = super::disks::datei_lesen(bs, "/ton.wav") else {
+                uefi::println!(
+                    "Medien: /ton.wav auf keiner Btrfs-Root gelesen — Spielerkarte entfaellt."
+                );
+                return;
+            };
+            let stueck = match dekodieren(&daten) {
+                Ok(w) => w,
+                Err(f) => {
+                    uefi::println!("Medien: ton.wav verworfen — {f:?}; Spielerkarte entfaellt.");
+                    return;
+                }
+            };
+            uefi::println!(
+                "Medien: ton.wav gelesen — {} Hz, {} Kanal, {} Rahmen, Spitze {}.",
+                stueck.rate,
+                stueck.kanale,
+                stueck.rahmen_zahl(),
+                stueck.spitze()
+            );
+            // §22: eine Spur andocken geht nur mit `audio` in der Allowliste.
+            let liste = AllowList::new().allow(Class::System, &["audio"]);
+            let mut mixer = Mixer::new();
+            let Ok(spur) = mixer.dock(Class::System, &liste, Latency::Buffered) else {
+                uefi::println!(
+                    "Medien: der Mischer hat die Spur abgewiesen — Spielerkarte entfaellt."
+                );
+                return;
+            };
+            if suche_controller(bs, &mut mixer, spur, &stueck) {
+                spieler_karte(
+                    bs,
+                    &format!(
+                        "ton.wav - {} Hz - {} Rahmen",
+                        stueck.rate,
+                        stueck.rahmen_zahl()
+                    ),
+                );
+            } else {
+                uefi::println!("Medien: Spielerkarte entfaellt — Stueck nicht gespielt.");
+            }
+        }
+
+        /// Der erste HDA-Controller traegt den Beweis; Fund wie
+        /// Nicht-Fund bleiben benannt (gleiche PciIo-Naht wie `mod hda`).
+        /// Rueckgabe: war das Stueck durch den DMA? (Karten-Erlaubnis)
+        fn suche_controller(bs: &BootServices, mixer: &mut Mixer, spur: u32, stueck: &Wav) -> bool {
+            let Ok(handles) = bs.locate_handle_buffer(SearchType::from_proto::<PciIo>()) else {
+                uefi::println!("Medien: PciIo-Protokoll nicht auffindbar.");
+                return false;
+            };
+            for &handle in handles.iter() {
+                // M2-14-Lektion gilt weiter: nur GetProtocol oeffnen.
+                let Ok(protokoll) = (unsafe {
+                    bs.open_protocol::<PciIo>(
+                        OpenProtocolParams {
+                            handle,
+                            agent: bs.image_handle(),
+                            controller: None,
+                        },
+                        OpenProtocolAttributes::GetProtocol,
+                    )
+                }) else {
+                    continue;
+                };
+                if !protokoll.ist_hda() {
+                    continue;
+                }
+                if !protokoll.einschalten() {
+                    uefi::println!("Medien: Busmaster nicht aktivierbar — Stueck ungespielt.");
+                    return false;
+                }
+                let vid = protokoll
+                    .hersteller()
+                    .map(|(v, d)| format!("{v:04x}:{d:04x}"))
+                    .unwrap_or_else(|| "unbekannt".into());
+                let mut steuer = match Steuerwerk::anschalten(UefiGeraet::neu(&protokoll, bs)) {
+                    Ok(s) => s,
+                    Err(f) => {
+                        uefi::println!("Medien ({vid}): Treiber versagt — {f:?}.");
+                        return false;
+                    }
+                };
+                return spiele(&mut steuer, mixer, spur, stueck, &vid);
+            }
+            uefi::println!("Medien: kein HDA-Controller — Stueck unbelauscht.");
+            false
+        }
+
+        /// Spieler -> Mischer -> DMA: der Fueller speist je Periode die
+        /// naechsten Rahmen des Spielers in die Spur und zapft dann den
+        /// Mischer ab — der DMA sieht nur Mischwerk. Gepocht wird, bis der
+        /// Verzehrszaehler (Umlaeufe mal Ringlaenge + LPIB) das Stueck
+        /// ganz verschlungen hat; erst dann ist der letzte Rahmen wirklich
+        /// durch den Controller geflossen.
+        fn spiele(
+            steuer: &mut Steuerwerk<UefiGeraet<'_>>,
+            mixer: &mut Mixer,
+            spur: u32,
+            stueck: &Wav,
+            vid: &str,
+        ) -> bool {
+            let mut spieler = Spieler::neu(stueck);
+            let inhalt_b = stueck.rahmen_zahl().saturating_mul(4).max(1); // Stereo 16 Bit
+            let mut fuellen = |ziel: &mut [u8]| {
+                let n = (ziel.len() / 2).min(PERIODE_PROBEN);
+                let mut einspeis = [0i16; PERIODE_PROBEN];
+                let mut gesendet = 0usize;
+                while gesendet + 2 <= n {
+                    match spieler.naechster() {
+                        Some([l, r]) => {
+                            einspeis[gesendet] = l;
+                            einspeis[gesendet + 1] = r;
+                            gesendet += 2;
+                        }
+                        None => break,
+                    }
+                }
+                if gesendet > 0 {
+                    // Volle Spur ist hier kein Grund zu werfen: der Rest
+                    // waere Stille gewesen, und Stille liefert der Mischer
+                    // selbst (Underrun-Zaehler zahlt honest mit).
+                    let _ = mixer.submit(spur, &einspeis[..gesendet]);
+                }
+                let mut gemischt = [0i16; PERIODE_PROBEN];
+                mixer.pull(&mut gemischt[..n]);
+                for (byte, probe) in ziel.chunks_exact_mut(2).zip(gemischt[..n].iter()) {
+                    byte.copy_from_slice(&probe.to_ne_bytes());
+                }
+            };
+            if let Err(f) = steuer.wiedergabe_starten(&mut fuellen) {
+                uefi::println!("Medien ({vid}): Wiedergabe gescheitert — {f:?}.");
+                return false;
+            }
+            let an = steuer.wanduhr();
+            let mut stand = None;
+            let mut fertig = false;
+            // Getrieben wird von der Controller-Wanduhr, nicht von
+            // Zaehlungen: unter QEMU-TCG vergeht DMA-Verzehr langsamer als
+            // jede Schleifenrate, ein Iterations-Zaehler waere ein Rat.
+            // 3 s sind das aeusserste Budget — ein Beweis, der laenger
+            // braucht, ist keiner.
+            for _ in 0..200_000u32 {
+                match steuer.pumpe(&mut fuellen) {
+                    Ok(s) => {
+                        let verzehrt = u64::from(s.umlaeufe).saturating_mul(u64::from(PUFFER_B))
+                            + u64::from(s.lpib);
+                        stand = Some(s);
+                        if verzehrt >= inhalt_b as u64 {
+                            fertig = true;
+                        }
+                    }
+                    Err(f) => {
+                        uefi::println!("Medien ({vid}): Pumpen abgebrochen — {f:?}.");
+                        steuer.wiedergabe_stoppen();
+                        return false;
+                    }
+                }
+                if fertig {
+                    break;
+                }
+                if steuer.wanduhr().wrapping_sub(an) >= 24_000 * 3_000 {
+                    break; // 3 s Wanduhr — mehr Zeit nimmt kein Beweis
+                }
+            }
+            steuer.wiedergabe_stoppen();
+            let Some(s) = stand else {
+                uefi::println!("Medien ({vid}): kein Pumpstand — Stueck ungehoert.");
+                return false;
+            };
+            let verzehrt =
+                u64::from(s.umlaeufe).saturating_mul(u64::from(PUFFER_B)) + u64::from(s.lpib);
+            if verzehrt >= inhalt_b as u64 {
+                uefi::println!(
+                    "Medien ({vid}): ton.wav gespielt — {} Rahmen, {} B von {} B verzehrt, LPIB {}, Umlaeufe {}, Underruns {}.",
+                    stueck.rahmen_zahl(),
+                    verzehrt,
+                    inhalt_b,
+                    s.lpib,
+                    s.umlaeufe,
+                    mixer.total_underruns()
+                );
+                true
+            } else {
+                uefi::println!(
+                    "Medien ({vid}): ton.wav STUCK — nur {} B von {} B verzehrt, LPIB {}.",
+                    verzehrt,
+                    inhalt_b,
+                    s.lpib
+                );
+                false
+            }
+        }
+
+        /// Die Spielerkarte (M3-5 Screenshot-Beweis): mittig auf die freie
+        /// Flaeche, Goldbalken ganz — das Stueck ist durch. Sie ist der
+        /// allerletzte Blt des Bootes; jede Meldung dazu geht vorher raus,
+        /// denn jedes spaetere println setzt Firmware-Text auf die gemalten
+        /// Pixel. Fehlt die Leinwand, fehlt nur die Karte — der Ton bleibt.
+        fn spieler_karte(bs: &BootServices, titel: &str) {
+            let Ok(handles) = bs.locate_handle_buffer(SearchType::from_proto::<GraphicsOutput>())
+            else {
+                uefi::println!("Medien: Spielerkarte ohne Leinwand — kein GOP-Protokoll.");
+                return;
+            };
+            let mut leinwand = None;
+            for &handle in handles.iter() {
+                if let Ok(gop) = bs.open_protocol_exclusive::<GraphicsOutput>(handle) {
+                    leinwand = Some(gop);
+                    break;
+                }
+            }
+            let Some(mut gop) = leinwand else {
+                uefi::println!("Medien: Spielerkarte ohne Leinwand — GOP nicht oeffnbar.");
+                return;
+            };
+            let (sw, sh) = gop.current_mode_info().resolution();
+            if sw < KARTE_B + 8 || sh < KARTE_H + 8 {
+                uefi::println!("Medien: Spielerkarte passt nicht auf {sw}x{sh}.");
+                return;
+            }
+            let kx = (sw - KARTE_B) / 2;
+            let ky = (sh - KARTE_H) / 2;
+            let mut flaeche = Flaeche::neu(KARTE_B as u32, KARTE_H as u32, KOERPER);
+            flaeche.rand(0, 0, KARTE_B as u32, KARTE_H as u32, RAND);
+            flaeche.text(10, 8, "ROSS PLAYER", TEXT);
+            flaeche.text(10, 24, titel, TEXT);
+            flaeche.text(10, 40, "Fortschritt 1000/1000", FOKUS);
+            // Balken: Grundrille dunkel, Fuellung Gold — bei 1000/1000
+            // deckt die Fuellung die Rille ganz. Pixelprobe (M3-5):
+            // (kx+12, ky+55) muss Gold sehen, (kx+12, ky+66) Koerpergrau.
+            flaeche.rechteck(10, 52, (KARTE_B - 20) as u32, 8, DUNKEL);
+            flaeche.rechteck(10, 52, (KARTE_B - 20) as u32, 8, FOKUS);
+            let mut puffer = vec![BltPixel::new(0, 0, 0); KARTE_B * KARTE_H];
+            for y in 0..KARTE_H {
+                for x in 0..KARTE_B {
+                    if let Some([r, g, b, _]) = flaeche.pixel(x as u32, y as u32) {
+                        puffer[y * KARTE_B + x] = BltPixel::new(r, g, b);
+                    }
+                }
+            }
+            let kb = kx + 12;
+            let kyb = ky + 55;
+            uefi::println!(
+                "Medien: Spielerkarte gemalt — {KARTE_B}x{KARTE_H} bei ({kx},{ky}), Goldbalken bei ({kb},{kyb})."
+            );
+            if gop
+                .blt(BltOp::BufferToVideo {
+                    buffer: &puffer,
+                    src: BltRegion::Full,
+                    dest: (kx, ky),
+                    dims: (KARTE_B, KARTE_H),
+                })
+                .is_err()
+            {
+                uefi::println!("Medien: Spielerkarte — GOP wies den Blt ab.");
+            }
         }
     }
 

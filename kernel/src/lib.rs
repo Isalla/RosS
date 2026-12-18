@@ -336,7 +336,7 @@ pub fn storage_selftest() -> Result<&'static str, &'static str> {
             return Err("btrfs: Superblock");
         }
         let eintraege = fs.liste("/").map_err(|_| "btrfs: liste")?;
-        if eintraege.len() != 5 {
+        if eintraege.len() != 6 {
             return Err("btrfs: Wurzeleintraege");
         }
         if !eintraege
@@ -369,6 +369,31 @@ pub fn storage_selftest() -> Result<&'static str, &'static str> {
         }
         if fs.lies_datei("/fehlt", &mut block) != Err(BtrfsError::PfadNichtGefunden) {
             return Err("btrfs: fehlender Pfad akzeptiert");
+        }
+        // M3-5 Medienkette: der Inline-Ton muss Leser, Decoder und Spieler
+        // auch im eingebetteten Bild ueberstehen — wer hier keinen Ton
+        // rekonstruiert, hat am DMA-Pfad nichts zu suchen.
+        let mut ton = [0u8; 8192];
+        let n = fs
+            .lies_datei("/ton.wav", &mut ton)
+            .map_err(|_| "btrfs: ton.wav")?;
+        let stueck = rossmedia::dekodieren(&ton[..n]).map_err(|_| "media: dekodieren")?;
+        if (stueck.rate, stueck.kanale, stueck.rahmen_zahl()) != (8000, 1, 2000) {
+            return Err("media: Kopf");
+        }
+        if stueck.spitze() < 7000 || stueck.spitze() > 8000 {
+            return Err("media: Spitze");
+        }
+        let mut sp = rossmedia::Spieler::neu(&stueck);
+        let mut gesamt = 0usize;
+        while sp.naechster().is_some() {
+            gesamt += 1;
+            if gesamt > 4000 {
+                return Err("media: Spieler endlos");
+            }
+        }
+        if gesamt != 2000 || !sp.ist_fertig() {
+            return Err("media: Spielerzahl");
         }
     }
 

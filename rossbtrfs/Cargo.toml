@@ -7,3 +7,8 @@ description = "Ross Btrfs-Lesefundament (M2, §8/§13): Superblock streng offnen
 
 [dependencies]
 rossblk = { path = "../rossblk" }
+
+# Nur fuer die Goldproben: der gelesene Ton muss auch decodierbar sein
+# (M3-5 — Leser und Decoder treffen sich an denselben Bytes).
+[dev-dependencies]
+rossmedia = { path = "../rossmedia" }

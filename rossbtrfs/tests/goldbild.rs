@@ -78,6 +78,7 @@ fn wurzel_verzeichnis_zeigt_alle_eingaenge() {
             b"unter".as_slice(),
             b"hallo.txt".as_slice(),
             b"daten.bin".as_slice(),
+            b"ton.wav".as_slice(),
         ],
         "DIR_INDEX-Reihenfolge"
     );
@@ -207,9 +208,38 @@ fn info_und_normierte_pfade() {
         (i.ino, i.art, i.groesse, i.nlink),
         (259, Art::Datei, 4096, 1)
     );
-    // Fuehrender Slash, Dopppelpunkt, Punkt: alles neutrale Teile.
+    // Fuehrender Slash, Doppelslash, Punkte: alles neutrale Teile.
     let i2 = fs.info("//unter/../daten.bin").expect("info normiert");
     assert_eq!(i2.ino, 259);
     let wurzel = fs.info("/..").expect("ueber die Wurzel lacht man");
     assert_eq!((wurzel.ino, wurzel.art), (256, Art::Verzeichnis));
+}
+
+/// M3-5: Der Ton auf der Goldplatte — Leser und Decoder treffen sich an
+/// denselben Bytes. Was rossbtrfs aus `/ton.wav` holt, muss rossmedia
+/// rahmenlos lesen koennen; Spieler-Zahl und Spitze sind benannt.
+#[test]
+fn ton_wav_liest_und_rossmedia_dekodiert_ihn() {
+    let fs = gold();
+    let i = fs.info("/ton.wav").expect("ton.wav ist da");
+    assert_eq!(i.art, Art::Datei);
+    let mut puffer = vec![0u8; 8192];
+    let n = fs.lies_datei("/ton.wav", &mut puffer).expect("inline-Ton");
+    assert_eq!(n, i.groesse as usize, "vollstaendig gelesen");
+    let w = rossmedia::dekodieren(&puffer[..n]).expect("Ross-dekodiert-seinen-eigenen-Ton");
+    assert_eq!((w.rate, w.kanale), (8000, 1));
+    assert_eq!(w.rahmen_zahl(), 2000, "0,25 s bei 8000 Hz");
+    assert!(w.spitze() > 7000, "der Sinus hat wirkliche Amplitude");
+    // Der Spieler zahlt alle Rahmen und wird fertig.
+    let mut sp = rossmedia::Spieler::neu(&w);
+    let mut gesamt = 0usize;
+    let mut summe_quadrat: i64 = 0;
+    while let Some([l, _]) = sp.naechster() {
+        gesamt += 1;
+        summe_quadrat += i64::from(l) * i64::from(l);
+    }
+    assert_eq!(gesamt, 2000);
+    assert!(sp.ist_fertig());
+    // Ein 440-Hz-Sinus ueber exakt 2000 Samples: mittlere Leistung > 0.
+    assert!(summe_quadrat / (gesamt as i64) > 1_000_000);
 }

@@ -216,6 +216,33 @@ DATEN_MUSTER = bytes((i * 7 + 13) % 251 for i in range(SEKTOREN))
 HALLO = b"Hallo Ross! v2\n" if V2 else b"Hallo Ross!\n"
 TIEF = b"tief\n"
 
+
+def ton_wav(rate: int = 8000, dauer: float = 0.25, freq: float = 440.0, amp: int = 8000) -> bytes:
+    """Ein kurzes Mono-WAV (16-Bit-PCM): ein 440-Hz-Ton. Deterministisch,
+    nur aus der Standardbibliothek — der Ross-Decoder (rossmedia, M3-5)
+    muss es lesen koennen, ein echter Player hoert einen A-Ton."""
+    import math
+
+    n = int(rate * dauer)
+    daten = bytearray()
+    for i in range(n):
+        v = int(amp * math.sin(2 * math.pi * freq * i / rate))
+        daten += struct.pack("<h", v)
+    b = bytearray()
+    b += b"RIFF"
+    b += struct.pack("<I", 36 + len(daten))
+    b += b"WAVE"
+    b += b"fmt "
+    b += struct.pack("<I", 16)
+    b += struct.pack("<HHIIHH", 1, 1, rate, rate * 2, 2, 16)
+    b += b"data"
+    b += struct.pack("<I", len(daten))
+    b += daten
+    return bytes(b)
+
+
+TON = ton_wav()
+
 # FS-Baum: Inodes, Verweise, Verzeichniseintraege, Extents.
 fs_eintraege = [
     ((256, T_INODE, 0), inode(S_IFDIR | 0o755, 4096, 4)),
@@ -224,11 +251,13 @@ fs_eintraege = [
     ((256, T_DIR_ITEM, name_hash(b"unter")), dir_item(257, b"unter")),
     ((256, T_DIR_ITEM, name_hash(b"hallo.txt")), dir_item(258, b"hallo.txt")),
     ((256, T_DIR_ITEM, name_hash(b"daten.bin")), dir_item(259, b"daten.bin")),
+    ((256, T_DIR_ITEM, name_hash(b"ton.wav")), dir_item(261, b"ton.wav")),
     ((256, T_DIR_INDEX, 1), dir_item(256, b".")),
     ((256, T_DIR_INDEX, 2), dir_item(256, b"..")),
     ((256, T_DIR_INDEX, 3), dir_item(257, b"unter")),
     ((256, T_DIR_INDEX, 4), dir_item(258, b"hallo.txt")),
     ((256, T_DIR_INDEX, 5), dir_item(259, b"daten.bin")),
+    ((256, T_DIR_INDEX, 6), dir_item(261, b"ton.wav")),
     ((257, T_INODE, 0), inode(S_IFDIR | 0o755, 4096, 2)),
     ((257, T_INODE_REF, 256), inode_ref(1, b"unter")),
     ((257, T_DIR_ITEM, name_hash(b"..")), dir_item(256, b"..")),
@@ -243,6 +272,9 @@ fs_eintraege = [
     ((259, T_INODE, 0), inode(S_IFREG | 0o644, SEKTOREN, 1)),
     ((259, T_INODE_REF, 256), inode_ref(5, b"daten.bin")),
     ((259, T_EXTENT_DATA, 0), file_extent_reg(W2, SEKTOREN)),
+    ((261, T_INODE, 0), inode(S_IFREG | 0o644, len(TON), 1)),
+    ((261, T_INODE_REF, 256), inode_ref(6, b"ton.wav")),
+    ((261, T_EXTENT_DATA, 0), file_extent_inline(TON)),
     ((260, T_INODE, 0), inode(S_IFREG | 0o644, len(TIEF), 1)),
     ((260, T_INODE_REF, 257), inode_ref(3, b"tief.txt")),
     ((260, T_EXTENT_DATA, 0), file_extent_inline(TIEF)),
