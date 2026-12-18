@@ -1,0 +1,6 @@
+[package]
+name = "rossnet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ross Netzwerk-Geraet (M2-15): Intel-e1000-Treiber — Ethernet/ARP ueber eine einzige Geraet-Naht, no_std, host-geprueft gegen einen QEMU-treuen Mock."
