@@ -129,7 +129,29 @@ Screenshot bewiesen.
    ([docs/19](19-rescue.md)).
 9. **M3-9 — Modul-/Programmverwaltung + Paketmanager (UI + CLI).**
    Rechtklick-Pfade aus §10, Ersteinrichtungs-Dialog (§17 Konsent),
-   Paket-Operationen über `rossmod`-Depot.
+   Paket-Operationen über `rossmod`-Depot. Teilpakete:
+   **M3-9a** ✅ `rosspaket` — die Brücke vom Paket-Byte zum App-Raster
+   als reine `no_std`-Logik, host-geprüft (10 Goldproben): `verlag`
+   (Vertrauensanker §15: Herausgeber nur über den beglaubigten
+   Signaturschluessel, nie aus Name/Endung), `angebot` (feste Kette
+   Signatur → Struktur → Verlag → Deskriptor → Manifest;
+   Namens-Zwist-Prüfung Deskriptor↔Manifest; Kernel-Paket mit Manifest
+   ist unplausibel), `konsent` (§17: Entscheidung bindet an den gezeigten Stand —
+   neue Capabilities entwerten das alte Ja; strenge Textform, Muell ist
+   Fehler, nie stiller Konsent), `verwaltung` (Vorrat nur nach Aufnahme;
+   §10 durch `rossshell`: Nutzer installiert standard/optional selbst,
+   Systemweites nur Admin, core/system nie entfernbar — Grund ist die
+   Klasse; Kernel-Paket bleibt dem Update-Weg §8), `befehle` (CLI-
+   Gegenstück §18: derselbe Grund in demselben Wort, `nein:`-Zeile statt
+   Schweigen). `rossshell` bekam `bereit_melden` (§17-Echo) und
+   Lese-Zugriff `apps()/find_app()`; `startmenue` filtert weiter auf
+   bereite Apps.
+   **M3-9b** Kernel-Andock: Depot-Leser legt den Vorrat von der
+   Scheibe aus an; Konsent-Karte im Desktop; Erststart-Wächter;
+   Rechtsklick-Äquivalent (Taste) auf Startmenue-Eintraegen.
+   **M3-9c** Boot-Beweis: `paket liste/installieren/konsent/entfernen`
+   durch die Konsole auf der Prüfstandplatte, Konsent-Karte am GOP mit
+   Pixelprobe, Serientore für Erfolg UND Ablehnung (§10-Grund).
 
 Gate (§13): nach M3-9 — Sicherheits-/Bug-Check des M3-Zuwachses,
 README-Tafel M3 ✅.

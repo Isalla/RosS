@@ -114,6 +114,19 @@ impl Raster {
     pub fn zahl(&self) -> usize {
         self.apps.len()
     }
+
+    /// Consent-Echo (§17): wer den Erststart-Dialog bestanden hat, wird
+    /// bereit — sonst bleibt die App im Raster, aber unsichtbar im
+    /// Startmenue. `false` heisst: diese App kennt das Raster nicht.
+    pub fn bereit_melden(&mut self, name: &str) -> bool {
+        match self.apps.iter_mut().find(|a| a.name == name) {
+            Some(a) => {
+                a.bereit = true;
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 /// §19: ohne deklariertes Icon zeigt Ross den Namensanfang auf einer

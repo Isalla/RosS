@@ -1,0 +1,16 @@
+[package]
+name = "rosspaket"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ross Paketverwaltung (M3-9, §10/§15/§17): Verlag-Vertrauensanker, Paket-Angebote, Konsent, die Verwaltungs-Operationen und ihr CLI-Gegenstueck (§18) — reine no_std-Logik, host-geprueft."
+
+[lib]
+name = "rosspaket"
+path = "src/lib.rs"
+
+[dependencies]
+rosslib = { path = "../rosslib" }
+rossmod = { path = "../rossmod" }
+rossshell = { path = "../rossshell" }
+rossrecovery = { path = "../rossrecovery" }

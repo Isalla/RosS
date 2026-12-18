@@ -179,6 +179,27 @@ impl Huelle {
         Ok(ergebnis)
     }
 
+    /// §17-Konsent erledigt — die App wird bereit (Startmenue-Echo).
+    /// Ohne Anmeldung kein Meldender: der Dialog gehoert zu einer Sitzung.
+    pub fn bereit_melden(&mut self, name: &str) -> Result<(), Fehler> {
+        self.sitzung()?;
+        if self.raster.bereit_melden(name) {
+            Ok(())
+        } else {
+            Err(Fehler::AppUnbekannt)
+        }
+    }
+
+    /// Blick in das Raster (Paketverwaltung, Diagnose) — die Tür bleibt
+    /// die Huelle, Lesen ist erlaubt, Aendern nur durch ihre Aktionen.
+    pub fn apps(&self) -> &[App] {
+        self.raster.apps()
+    }
+
+    pub fn find_app(&self, name: &str) -> Option<&App> {
+        self.raster.find(name)
+    }
+
     // — Verknüpfungen (§19) —
 
     /// „Auf Desktop ablegen" / „Anheften" — immer im Nutzerordner.
