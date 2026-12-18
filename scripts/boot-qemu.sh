@@ -159,7 +159,7 @@ boot_durchlauf 3 keine
 # Anschlagtafel: Anmeldung an der Karte, Verriegelung nach fuenf
 # Fehlschlaegen, Anmeldung an der Konsole (ohne GOP, §18-Beweis-Zwilling).
 echo "== Anschlagtafel: Zielplatte durch den Installer (Fluss + Kontentop) =="
-python3 "$ROSS/scripts/mkbtrfs.py" --login "$ROSS/scripts/fixtures/login.wav" \
+python3 "$ROSS/scripts/mkbtrfs.py" --login "$ROSS/scripts/fixtures/login.wav" --pakete \
   "$BOOT/btrfs_login.img" >/dev/null
 "$CARGO_HOME/bin/cargo" run --release -q -p rossinstall --example plattenbauer -- \
   "$BOOT/login-disk.img" --groesse 32 --bild "$BOOT/btrfs_login.img" \
@@ -186,9 +186,25 @@ anmelde_durchlauf() {
     -netdev user,id=lan0 -device e1000,netdev=lan0,romfile= \
     ${ROSS_QEMU_EXTRA:-} &
   local qpid=$!
+  # M3-9c: Vor der Anmeldung wartet die Konsent-Karte (§17). Der
+  # Erfolgs-Lauf beantwortet sie kausal (erst die Prompt-Zeile, dann die
+  # Taste j). Der Sperr-Lauf laesst sie bewusst unbeantwortet — das ist
+  # sein Beweis, dass Schweigen kein Ja ist; der Konsole-Lauf antwortet
+  # selbst per Befehl (§18) und braucht keine Taste. Die Fenster sind
+  # real gemessen: die Desktop-Tastenphase (Drift) schiebt die Karte auf
+  # ~125 s, ihr 60-s-Ereignis-Timer antwortet spaetestens bei ~185 s.
+  if [ "$modus" = erfolg ] && [ "$vga" != none ]; then
+    local warte2=0
+    until grep -q "Antwort j oder n" "$BOOT/serial-$name.log" 2>/dev/null \
+       || [ "$warte2" -ge 170 ]; do
+      sleep 1; warte2=$(( warte2 + 1 ))
+    done
+    python3 "$ROSS/scripts/qmp-shot.py" "$BOOT/qmp.sock" --sendkey j \
+      || echo "(Konsent-Taste nicht uebergeben)"
+  fi
   local waited=0
   until grep -q "Anschlagtafel offen" "$BOOT/serial-$name.log" 2>/dev/null \
-     || [ "$waited" -ge 150 ]; do
+     || [ "$waited" -ge 240 ]; do
     sleep 1; waited=$(( waited + 1 ))
   done
   if [ "$modus" = erfolg ]; then
@@ -202,12 +218,17 @@ anmelde_durchlauf() {
       --wort daneben --ret --wort daneben --ret \
       || echo "(Fehlschlaege nicht getippt)"
   fi
-  # Der Gruessungsklang (bis 12 s Wanduhr) liegt zwischen Anmeldung und
-  # Schlusskarte — also kausal auf das Ende warten, nicht auf Sekunden.
+  # Der Gruessungsklang (Budget: doppelte Stuecklaenge + 5 s Rand, also
+  # ~25 s Wanduhr) liegt zwischen Anmeldung und Schlusskarte — also kausal
+  # auf das Ende warten, nicht auf Sekunden.
+  # Wichtig: dieses Fenster ueberdauert die Karten-Budgets. Ein Boot,
+  # der laenger braucht (z. B. 60 s Konsent-Timer), wuerde sonst die
+  # Anmeldung in die Sperr-Selbsttest fallen lassen und die Fehlschlaege
+  # getippt, waehrend langst eine Karte offen ist.
   local waited=0
   until grep -q "Schlusskarte gemalt\|keine Anmeldung\|Ross steht bereit" \
         "$BOOT/serial-$name.log" 2>/dev/null \
-     || [ "$waited" -ge 60 ]; do
+     || [ "$waited" -ge 200 ]; do
     sleep 1; waited=$(( waited + 1 ))
   done
   sleep 2
@@ -481,6 +502,21 @@ if grep -q "Long Mode erreicht" "$S1" \
   && grep -q "Login: Schlusskarte gemalt" "$SL" \
   && grep -q "Login: keine Anmeldung — gesperrt" "$SS" \
   && grep -q "Login (Konsole): anna (Admin)" "$SK" \
+  && grep -q "Paket: /Pakete/spiele.raider.rpp — spiele.raider 0.2.1 von Ross-Werkstatt" "$SL" \
+  && grep -q "Paket: Vorrat gebaut — 2 Paket(e), 0 abgewiesen" "$SL" \
+  && grep -q "Paket: Sitzung — bob (Standard)" "$SL" \
+  && grep -q "nein: systemweiter Eingriff braucht Admin" "$SL" \
+  && grep -q "installiert: spiele.raider 0.2.1" "$SL" \
+  && grep -q "Erststart: spiele.raider bleibt zu — Konsent fehlt" "$SL" \
+  && grep -q "Paket: Konsent beantwortet — spiele.raider: ja" "$SL" \
+  && grep -q "Erststart: spiele.raider frei" "$SL" \
+  && grep -q "Paket: Startmenue — 1 App(s) bereit" "$SL" \
+  && grep -q "entfernt: spiele.raider." "$SL" \
+  && grep -q "Paket: Startmenue nach Entfernung — 0 App(s)" "$SL" \
+  && grep -q "Paket: Pixelprobe der Konsent-Karte: ja" "$SL" \
+  && grep -q "Paket: Konsent ohne Antwort — spiele.raider bleibt zu" "$SS" \
+  && grep -q "Paket (Konsole): spiele.raider 0.2.1 von Ross-Werkstatt" "$SK" \
+  && grep -q "Konsent erteilt — spiele.raider ist startbereit" "$SK" \
   && grep -q "Rescue: Ross-Platte .*Rettungsstand A" "$SR" \
   && grep -q "Boot: aktiv B, gut A, Versuche 2/3, Boden 7, anhaengig 9 (Gen 5)" "$SR" \
   && grep -q "Konten: 2" "$SR" \
@@ -494,7 +530,7 @@ if grep -q "Long Mode erreicht" "$S1" \
   && printf '%s\n' "$sr_sperren" | grep -q "netz.e1000" \
   && [ "$pixel_ok" = ja ] \
   && [ "$login_pixel" = ja ]; then
-  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet, A/B-Update-Bahn beweisen: Depot signiert, Slot B vorgemerkt, Versuch bestaetigt, Rueckfall auf Rettungsstand, Audio-Geraet per eigenem Treiber: Codec 1af4:0022 gefunden und Wiedergabe-DMA rollt (LPIB + Positionspuffer), Desktop (M3-3): rossdisplay-Rahmen auf echtem GOP zurueckgelesen, Startmenue auf echten Tastendruck geoeffnet, Goldring im Screenshot-Pixel bewiesen (Bildschirm: $BOOT/screen.png), Netzwerk (M3-4): IPv4/UDP-Datagramm per eigenem Treiber durch den echten Ring gedrahtet (DD quittiert), Medien (M3-5): ton.wav von der Btrfs-Root durch Decoder, Mischer und HDA-DMA gespielt (LPIB verzeichnet vollen Verzehr), Film (M3-6): drei JPEG-Blenden per eigenem Intra-Decoder, Blendenwechsel am Audio-Verzehrszaehler synchron, Filmkarte als letzter Blt im Screenshot-Pixel bewiesen, Anmeldung (M3-7): Zielplatte durch den Installer (Fluss + Kontentop) gebaut, Anschlagtafel gegen das Kontentop der State-Partition — Karte UND Konsole angemeldet, login.wav durch den HDA-DMA gespielt, Schlusskarte im Screenshot-Pixel bewiesen, fuenf Fehlschlaege verriegelt, Rescue (M3-8): Mini-Build als zweites EFI auf echtem Medium — haengende Lage erkannt, Inventur read-only gemountet, Sperrliste am Bild gelesen und Rollback B→A mit Ruecklesung bewiesen <<<"
+  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet, A/B-Update-Bahn beweisen: Depot signiert, Slot B vorgemerkt, Versuch bestaetigt, Rueckfall auf Rettungsstand, Audio-Geraet per eigenem Treiber: Codec 1af4:0022 gefunden und Wiedergabe-DMA rollt (LPIB + Positionspuffer), Desktop (M3-3): rossdisplay-Rahmen auf echtem GOP zurueckgelesen, Startmenue auf echten Tastendruck geoeffnet, Goldring im Screenshot-Pixel bewiesen (Bildschirm: $BOOT/screen.png), Netzwerk (M3-4): IPv4/UDP-Datagramm per eigenem Treiber durch den echten Ring gedrahtet (DD quittiert), Medien (M3-5): ton.wav von der Btrfs-Root durch Decoder, Mischer und HDA-DMA gespielt (LPIB verzeichnet vollen Verzehr), Film (M3-6): drei JPEG-Blenden per eigenem Intra-Decoder, Blendenwechsel am Audio-Verzehrszaehler synchron, Filmkarte als letzter Blt im Screenshot-Pixel bewiesen, Anmeldung (M3-7): Zielplatte durch den Installer (Fluss + Kontentop) gebaut, Anschlagtafel gegen das Kontentop der State-Partition — Karte UND Konsole angemeldet, login.wav durch den HDA-DMA gespielt, Schlusskarte im Screenshot-Pixel bewiesen, fuenf Fehlschlaege verriegelt, Rescue (M3-8): Mini-Build als zweites EFI auf echtem Medium — haengende Lage erkannt, Inventur read-only gemountet, Sperrliste am Bild gelesen und Rollback B→A mit Ruecklesung bewiesen, Paketverwaltung (M3-9): Modulpakete von der Scheibe durch die Pruefkette — §10-Ablehnung mit lesbarem Grund, Konsent an der Karte per echter Taste (Pixel rueckgelesen) UND als Konsolenbefehl, Erststart-Waechter vor und nach dem Ja, ohne Antwort bleibt es zu <<<"
 else
   echo ">>> Banner oder Selbsttest nicht gefunden — Kernel nicht korrekt gestartet <<<"
   exit 1

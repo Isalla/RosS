@@ -155,9 +155,30 @@ Screenshot bewiesen.
    bleibt das Programm zu, der ohne GOP sitzt antwortet per Befehl.
    Pixelrücklese der Schlusskarte wie bei Login und Desktop. UEFI-Bau
    und -Clippy unverändert sauber.
-   **M3-9c** Boot-Beweis: `paket liste/installieren/konsent/entfernen`
-   durch die Konsole auf der Prüfstandplatte, Konsent-Karte am GOP mit
-   Pixelprobe, Serientore für Erfolg UND Ablehnung (§10-Grund).
+   **M3-9c** ✅ Boot-Beweis: die Pruefstand-Platte traegt die Ablage —
+   `scripts/mkpaket.py` ist die Zweit-Implementierung des RPP1-Layouts
+   (derselbe dokumentierte Platzhalter-Digest wie `mkupdate.py` und
+   `nvme::Platzhalter`, Schluessel `verlag-1`), `mkbtrfs.py --pakete`
+   bettet `spiele.raider.rpp` (optional, Capabilities display+audio) und
+   `werkzeug.platte.rpp` (system) als Inline-Extents unter `/Pakete` ein;
+   der Installer schreibt sie mit dem Systembild auf die echte Platte.
+   Host-Pin `rosspaket/tests/paket_bild.rs` haelt genau diese Bytes an
+   die ganze Kette (Btrfs-Leser → Aufnahme → §10 → §17), das Goldbild
+   bleibt byte-identisch (nur `--pakete` wachst). Serientore in
+   `boot-qemu.sh` beweisen beide Wege: Karte mit echter `j`-Taste per
+   QMP inkl. Pixelprobe UND Timeout „bleibt zu" (§17: Schweigen ist
+   kein Ja) UND Konsole-Pfad mit `konsent NAME ja` (§18-Paritaet),
+   dazu die §10-Ablehnung „systemweiter Eingriff braucht Admin".
+   Nebenbefund behoben: Poll-Schleifen mit `stall()` driften auf diesem
+   QEMU-Grund um Faktor ~10 (gemessen 119 s fuer ein 12-s-Fenster) —
+   das Konsent-Budget haelt jetzt die Wandzeit ueber echte Ereignisse
+   (ConIn-Warte-Ereignis + relativer Timer), Pollen bleibt Notpfad.
+   Zweiter Nebenbefund: der HDA-DMA verzehrt auf diesem Grund nur bei
+   ~80 % der Wanderzeit — das harte 12-s-Budget des Gruessungsklangs
+   ließ 9,6 s login.wav immer bei ~97 % „STUCK" stehen (zwei Laeufe,
+   fast identische 1,79 MB von 1,84 MB). Das Budget errechnet sich jetzt
+   aus der Stuecklaenge (doppelte Dauer + 5 s Rand); der Volltrieb zeigt
+   seither vollen Verzehr: 1843200 B von 1843200 B, Umlaeufe 450.
 
 Gate (§13): nach M3-9 — Sicherheits-/Bug-Check des M3-Zuwachses,
 README-Tafel M3 ✅.

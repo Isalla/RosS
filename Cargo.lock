@@ -173,6 +173,8 @@ version = "0.0.0"
 name = "rosspaket"
 version = "0.0.0"
 dependencies = [
+ "rossblk",
+ "rossbtrfs",
  "rosslib",
  "rossmod",
  "rossrecovery",

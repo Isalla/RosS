@@ -1845,13 +1845,30 @@ mod efi {
                 );
                 return false;
             };
+            // Budget nach Stuecklaenge, nie nach Rate: der HDA-DMA verzehrt
+            // unter diesem Grund langsamer, als die Wanduhr anzeigt (gemessen
+            // ~81 % der Echtzeit), ein hartes 12-s-Zahl liesse 9,6 s Klang
+            // deshalb immer bei ~97 % haengen — und „STUCK" waere eine Luege
+            // ueber die eigene Budgetrechnung, nicht ueber die Karte. Also
+            // doppelte Stuecklaenge plus Rand; abgebrochen wird spaetestens
+            // trotzdem (Wanduhr-Budget).
+            let dauer_ms = stueck
+                .rahmen_zahl()
+                .saturating_mul(1000)
+                .checked_div(usize::try_from(stueck.rate).unwrap_or(1))
+                .unwrap_or(0);
+            let budget_ms = dauer_ms
+                .saturating_mul(2)
+                .saturating_add(5_000)
+                .min(usize::try_from(u32::MAX).unwrap_or(usize::MAX))
+                as u32;
             suche_controller(
                 bs,
                 &mut mixer,
                 spur,
                 &stueck,
                 "login.wav",
-                12_000,
+                budget_ms,
                 None,
                 None,
             )
@@ -2932,13 +2949,14 @@ mod efi {
         use rossshell::Ziel;
         use uefi::prelude::*;
         use uefi::proto::media::block::BlockIO;
-        use uefi::table::boot::{BootServices, SearchType};
+        use uefi::table::boot::{BootServices, EventType, SearchType, TimerTrigger, Tpl};
         use uefi::table::SystemTable;
 
-        /// Zeit fuer die echte Antwort auf der Konsent-Karte: 60 s —
-        /// das Boot-Skript sendet sie per QMP. Kommt keine, bleibt das
-        /// Programm zu (§17: Schweissen ist kein Ja) und der Boot geht
-        /// arbeitsfaehig weiter.
+        /// Zeit fuer die echte Antwort auf der Konsent-Karte: 60 s Wandzeit —
+        /// gemessen an der Firmware-Uhr, nicht an Zaehlerzahlen (Poll-Schleifen
+        /// driften auf echtem Grund um Faktor ~10). Das Boot-Skript sendet die
+        /// Taste per QMP. Kommt keine, bleibt das Programm zu (§17: Schweigen
+        /// ist kein Ja) und der Boot geht arbeitsfaehig weiter.
         const BUDGET_MS: u64 = 60_000;
         /// Poll-Abstand: stall in 100-ns-Einheiten (10 ms).
         const POLL: usize = 100_000;
@@ -2972,9 +2990,15 @@ mod efi {
             if kopf.paket_len > PAKET_MAX {
                 return None;
             }
-            let mut puffer = vec![0u8; kopf.paket_len as usize];
+            // Der Body wird in Sektorenrunden gelesen (BlockDevice-Regel):
+            // kopf_lesen garantiert paket_len <= (lbas-1)*bs, also passt
+            // die Aufrundung stets noch in die Partition.
+            let runde = dev.block_size();
+            let gepolstert = (kopf.paket_len as usize).next_multiple_of(runde);
+            let mut puffer = vec![0u8; gepolstert];
             let anfang = part.first_lba.checked_add(1)?;
             dev.read_blocks(anfang, &mut puffer).ok()?;
+            puffer.truncate(kopf.paket_len as usize);
             depot::paket_passt(&kopf, &puffer).then_some(puffer)
         }
 
@@ -3404,21 +3428,88 @@ mod efi {
             }
         }
 
-        /// Die Taste der Karte: `j` oder `n`, alles andere wird
-        /// verschluckt (auf der Karte gehoert die Tastatur dem Dialog),
-        /// nach Budget ohne Antwort `None` — und Schweigen ist kein Ja.
+        /// Die Taste der Karte: echte Ereignisse statt Pollen — die Firmware
+        /// meldet, wann eine Taste da ist, ein relativer Timer setzt das
+        /// Budget an der Wanduhr. Pollzaehler mit `stall()` driften auf
+        /// diesem Grund um Faktor ~10 (gemessen: ein 12-s-Fenster wurde zu
+        /// 119 s), und ein Konsent-Budget, das nach Wunsch-Arithmetik
+        /// rechnet, ist kein Budget. `j` oder `n` antwortet, alles andere
+        /// verschluckt die Karte (die Tastatur gehoert dem Dialog); ohne
+        /// Antwort im Budget `None` — Schweigen ist kein Ja.
         fn taste_warten(st: &mut SystemTable<Boot>) -> Option<Antwort> {
+            // SAFETY: Timer-Ereignis ohne Benachrichtigungsfunktion — die
+            //Parameter-Kombination (EventType::TIMER, CALLBACK, keine Funktion)
+            // fuehrt die Firmware wie spezifiziert.
+            let zeit = match unsafe {
+                st.boot_services()
+                    .create_event(EventType::TIMER, Tpl::CALLBACK, None, None)
+            } {
+                Ok(e) => e,
+                Err(_) => return taste_poll(st),
+            };
+            if st
+                .boot_services()
+                .set_timer(&zeit, TimerTrigger::Relative(BUDGET_MS * 10_000))
+                .is_err()
+            {
+                let _ = st.boot_services().close_event(zeit);
+                return taste_poll(st);
+            }
+            let taste = match st.stdin().wait_for_key_event() {
+                Some(e) => e,
+                None => {
+                    let _ = st.boot_services().close_event(zeit);
+                    return taste_poll(st);
+                }
+            };
+            let antwort = loop {
+                // SAFETY: die Duplikate leben nur bis zum Ende dieser
+                // Schleife; der Timer wird erst nach ihr geschlossen, das
+                // Warte-Ereignis der Konsole nie. Indexverweis und
+                // Identitaet werden zusammen gelesen, weil `wait_for_event`
+                // das Feld umordnen darf.
+                let zeit_gegenprobe = unsafe { zeit.unsafe_clone() };
+                let mut warten = [unsafe { taste.unsafe_clone() }, zeit_gegenprobe];
+                match st.boot_services().wait_for_event(&mut warten) {
+                    Ok(i) if warten[i].as_ptr() == zeit.as_ptr() => break None,
+                    Ok(_) => match st.stdin().read_key() {
+                        Ok(Some(ev)) => {
+                            match super::anmeldung::druckbares_zeichen(ev) {
+                                Some('j' | 'J') => break Some(Antwort::Ja),
+                                Some('n' | 'N') => break Some(Antwort::Nein),
+                                // Muelltaste: verschluckt, die Karte wartet weiter.
+                                _ => {}
+                            }
+                        }
+                        // Scheinbares Ereignis ohne Zeichen: kurz atmen,
+                        // nie heiss schleifen.
+                        _ => st.boot_services().stall(POLL),
+                    },
+                    // Warten selbst defekt: ehrlich aufgeben statt drehen.
+                    Err(_) => break None,
+                }
+            };
+            // Firmware-Raum aufraeumen: der Timer gehoert dem Dialog und
+            // stirbt mit ihm; das Warte-Ereignis der Konsole gehoert der
+            // Protokollinstanz und bleibt, wo es ist.
+            let _ = st.boot_services().set_timer(&zeit, TimerTrigger::Cancel);
+            let _ = st.boot_services().close_event(zeit);
+            antwort
+        }
+
+        /// Notpfad, wenn die Firmware keine Ereignisse anlegt: pollen wie
+        /// frueher. Kann auf langschem Grund driften — besser als eine
+        /// Karte, die gar nicht mehr hoert.
+        fn taste_poll(st: &mut SystemTable<Boot>) -> Option<Antwort> {
             let mut verstrichen: u64 = 0;
             while verstrichen < BUDGET_MS {
-                let taste = match st.stdin().read_key() {
-                    Ok(Some(ev)) => Some(ev),
-                    _ => None,
-                };
-                if let Some(c) = taste.and_then(super::anmeldung::druckbares_zeichen) {
-                    match c {
-                        'j' | 'J' => return Some(Antwort::Ja),
-                        'n' | 'N' => return Some(Antwort::Nein),
-                        _ => {}
+                if let Ok(Some(ev)) = st.stdin().read_key() {
+                    if let Some(c) = super::anmeldung::druckbares_zeichen(ev) {
+                        match c {
+                            'j' | 'J' => return Some(Antwort::Ja),
+                            'n' | 'N' => return Some(Antwort::Nein),
+                            _ => {}
+                        }
                     }
                 }
                 verstrichen += SCHRITT_MS;

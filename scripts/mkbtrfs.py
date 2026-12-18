@@ -21,7 +21,7 @@ Layout (alles SINGLE, ein Geraet, CRC32C, unkomprimiert):
 Deterministisch: feste Ids, Zeiten null, keine Zufallszahlen — dasselbe
 Skript baut bei jedem Aufruf bytegleich dasselbe Bild.
 
-Nutzung:  python3 scripts/mkbtrfs.py [--v2] [--login <login.wav>] [<out.img>]
+Nutzung:  python3 scripts/mkbtrfs.py [--v2] [--login <login.wav>] [--pakete] [<out.img>]
 (Default: .tools/boot/btrfs.img)
 
 Mit --login wandert eine echte WAV-Datei (PCM, Ross' login.wav von M3-7)
@@ -46,6 +46,12 @@ if "--login" in ARGE:
         sys.exit("--login braucht den Pfad zur WAV-Datei")
     LOGIN = ARGE[_stelle + 1]
     del ARGE[_stelle : _stelle + 2]
+# M3-9c: --pakete betaettet die Modulpakete-Ablage /Pakete ein (Inodes
+# 266-268, inline). Nur die Login-Platte der Pruefung braucht sie; Gold-
+# und V2-Bilder bleiben byte-fuer-byte die alten.
+PAKETE = "--pakete" in ARGE
+if PAKETE:
+    ARGE.remove("--pakete")
 POSIS = [a for a in ARGE if not a.startswith("--")]
 
 # ---------------------------------------------------------------- Konstanten
@@ -371,6 +377,45 @@ if LOGIN is not None:
             ((265, T_INODE, 0), inode(S_IFREG | 0o644, len(LOGIN_DATEN), 1)),
             ((265, T_INODE_REF, 256), inode_ref(10, b"login.wav")),
             ((265, T_EXTENT_DATA, 0), file_extent_reg(W3, LOGIN_LEN)),
+        ]
+    )
+
+if PAKETE:
+    # M3-9c: die Ablage /Pakete — zwei signierte Modulpakete aus
+    # scripts/mkpaket.py (Zweit-Implementierung des RPP1-Layouts). Das
+    # Kernel-Andock (mod pakete) liest sie ueber rossbtrfs und gibt sie
+    # an die rosspaket-Aufnahme weiter; der Host-Test
+    # rosspaket/tests/paket_bild.haelt diese Bytes an die Kette.
+    # Inodes 266-268: 265 gehoert der login.wav, wenn beide Flaggen stehen.
+    import mkpaket  # noqa: E402
+
+    SPIELE = mkpaket.modul_rpp("spiele.raider", "0.2.1", 11, "optional", ["display", "audio"])
+    WERKZEUG = mkpaket.modul_rpp("werkzeug.platte", "1.0.0", 4, "system")
+    fs_eintraege.extend(
+        [
+            ((256, T_DIR_ITEM, name_hash(b"Pakete")), dir_item(266, b"Pakete")),
+            ((256, T_DIR_INDEX, 11), dir_item(266, b"Pakete")),
+            ((266, T_INODE, 0), inode(S_IFDIR | 0o755, 4096, 2)),
+            ((266, T_DIR_ITEM, name_hash(b"..")), dir_item(256, b"..")),
+            ((266, T_DIR_ITEM, name_hash(b".")), dir_item(266, b".")),
+            (
+                (266, T_DIR_ITEM, name_hash(b"spiele.raider.rpp")),
+                dir_item(267, b"spiele.raider.rpp"),
+            ),
+            (
+                (266, T_DIR_ITEM, name_hash(b"werkzeug.platte.rpp")),
+                dir_item(268, b"werkzeug.platte.rpp"),
+            ),
+            ((266, T_DIR_INDEX, 1), dir_item(266, b".")),
+            ((266, T_DIR_INDEX, 2), dir_item(256, b"..")),
+            ((266, T_DIR_INDEX, 3), dir_item(267, b"spiele.raider.rpp")),
+            ((266, T_DIR_INDEX, 4), dir_item(268, b"werkzeug.platte.rpp")),
+            ((267, T_INODE, 0), inode(S_IFREG | 0o644, len(SPIELE), 1)),
+            ((267, T_INODE_REF, 266), inode_ref(3, b"spiele.raider.rpp")),
+            ((267, T_EXTENT_DATA, 0), file_extent_inline(SPIELE)),
+            ((268, T_INODE, 0), inode(S_IFREG | 0o644, len(WERKZEUG), 1)),
+            ((268, T_INODE_REF, 266), inode_ref(4, b"werkzeug.platte.rpp")),
+            ((268, T_EXTENT_DATA, 0), file_extent_inline(WERKZEUG)),
         ]
     )
 
