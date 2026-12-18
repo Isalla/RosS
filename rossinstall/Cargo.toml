@@ -12,6 +12,7 @@ path = "src/lib.rs"
 [dependencies]
 rossblk = { path = "../rossblk" }
 rossmod = { path = "../rossmod" }
+rossshell = { path = "../rossshell" }
 
 [dev-dependencies]
 rossbtrfs = { path = "../rossbtrfs" }

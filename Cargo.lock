@@ -131,6 +131,7 @@ dependencies = [
  "rossblk",
  "rossbtrfs",
  "rossmod",
+ "rossshell",
 ]
 
 [[package]]

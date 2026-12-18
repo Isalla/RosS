@@ -61,7 +61,14 @@ Screenshot bewiesen.
    Nutzer-Kontentop (SHA-256-Eigenbau nach FIPS 180-4, Norm-Vektoren;
    salted iterierte Kette als benannter KDF-Platzhalter mit Runden-
    Kappe gegen DoS); 12 Goldproben auf RAM-Scheibe.
-   **M3-7b** geführter Flow (Disk → Admin → Nutzer → Zeit/Land → Ziel),
+   **M3-7b** ✅ `fluss` — geführter Flow als reiner Zustandsautomat
+   (fünf feste Schritte, Antwort auf falschem Schritt ist Fehler;
+   Betriebsplatte nur mit Bestaetigung; Passwort-Schwellen 8–64,
+   Name-in-Passwort in beide Richtungen ab; Salz je Konto aus
+   Bootquelle gemischt; Flow verbraucht sich bei Ausfuehrung —
+   auch im Fehlerfall, kein Blindnachschlag; kein `Clone`, eigenes
+   `Debug` ohne Klartext, `Drop` ueberdeckt die Klartextfelder);
+   9 Goldproben.
    **M3-7c** Login Konsole + grafisch + `login.wav`,
    **M3-7d** Boot-Beweis auf leerer Platte.
 8. **M3-8 — Rescue-Mini-Build (§9).** `rossrecovery` als eigener
