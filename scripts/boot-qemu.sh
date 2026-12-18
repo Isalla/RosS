@@ -191,12 +191,13 @@ if grep -q "Long Mode erreicht" "$S1" \
   && grep -q "Wiedergabe rollt — LPIB" "$S3" \
   && grep -q "eigener Treiber steht — MAC" "$S3" \
   && grep -q "Austausch rollt — ARP-Antwort von 10.0.2.2" "$S3" \
+  && grep -q "UDP-Rahmen draht" "$S3" \
   && grep -q "Als Nächstes: Interrupts, erster Task." "$S3" \
   && grep -q "Desktop (rossdisplay):.*Goldring" "$S1" \
   && grep -q "Desktop: Startmenue offen" "$S1" \
   && grep -q "auf Tastendruck" "$S1" \
   && [ "$pixel_ok" = ja ]; then
-  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet, A/B-Update-Bahn beweisen: Depot signiert, Slot B vorgemerkt, Versuch bestaetigt, Rueckfall auf Rettungsstand, Audio-Geraet per eigenem Treiber: Codec 1af4:0022 gefunden und Wiedergabe-DMA rollt (LPIB + Positionspuffer), Desktop (M3-3): rossdisplay-Rahmen auf echtem GOP zurueckgelesen, Startmenue auf echten Tastendruck geoeffnet, Goldring im Screenshot-Pixel bewiesen (Bildschirm: $BOOT/screen.png) <<<"
+  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet, A/B-Update-Bahn beweisen: Depot signiert, Slot B vorgemerkt, Versuch bestaetigt, Rueckfall auf Rettungsstand, Audio-Geraet per eigenem Treiber: Codec 1af4:0022 gefunden und Wiedergabe-DMA rollt (LPIB + Positionspuffer), Desktop (M3-3): rossdisplay-Rahmen auf echtem GOP zurueckgelesen, Startmenue auf echten Tastendruck geoeffnet, Goldring im Screenshot-Pixel bewiesen (Bildschirm: $BOOT/screen.png), Netzwerk (M3-4): IPv4/UDP-Datagramm per eigenem Treiber durch den echten Ring gedrahtet (DD quittiert) <<<"
 else
   echo ">>> Banner oder Selbsttest nicht gefunden — Kernel nicht korrekt gestartet <<<"
   exit 1

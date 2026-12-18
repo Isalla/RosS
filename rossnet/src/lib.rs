@@ -1,4 +1,8 @@
-//! Ross Netzwerk-Geraet (M2-15): Intel-e1000-Treiber, no_std.
+//! Ross Netzwerk-Geraet (M2-15): Intel-e1000-Treiber, no_std. Seit
+//! M3-4 trägt der Crate auch die Paketschicht [`paket`] (IPv4/UDP/TCP
+//! als reine Logik) und Datagramm-Pfade durch den Ring
+//! (`udp_abschicken`/`udp_abholen`) — Beweise: `tests/paketgold.rs`
+//! und `tests/mockbetrieb.rs`, Regeln: `docs/14`.
 //!
 //! Mustertreu zu `rossnvme`/`rosshda`: der Treiber kennt kein UEFI, kein
 //! PCI und keinen Allocator — er arbeitet auf einer einzigen Naht
@@ -31,10 +35,11 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod paket;
 mod regs;
 mod treiber;
 
-pub use treiber::{Geraet, Steuerwerk};
+pub use treiber::{Geraet, Steuerwerk, UdpFang, UDP_DATEN_MAX};
 
 /// Absender-/Empfaengerangabe eines Rahmens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

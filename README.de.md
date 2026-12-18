@@ -81,7 +81,11 @@ Controller).
 > Desktop auf echtem GOP: Rücklese-Guard statt Wunschpuffer, das
 > Startmenü öffnet auf **echten Tastendruck** (QEMU-HMP-Injektion), und
 > die Pixelprobe im Screenshot verlangt Gold und Randgrau an benannten
-> Stellen ([docs/13](docs/13-desktop-andock.md)); der Paketplan für M3
+> Stellen ([docs/13](docs/13-desktop-andock.md)); und seit M3-4 spricht
+> Ross selbst IPv4/UDP/TCP: Köpfe und Prüfsummen nach RFC, Datagramme
+> durch den echten e1000-Ring (DD quittiert), Fremdverkehr wie ICMP ist
+> dem UDP-Leser Ballast statt Fehler — vier Beweisstufen von Goldprobe
+> bis Live-Paket ([docs/14](docs/14-udp-ring.md)); der Paketplan für M3
 > steht in [docs/10](docs/10-m3-arbeitspakete.md).
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
 > (auch [auf Englisch](docs/00-zielbild-en.md)); Details:
@@ -97,7 +101,8 @@ Controller).
 > [`docs/10-m3-arbeitspakete.md`](docs/10-m3-arbeitspakete.md),
 > [`docs/11-shell-domane.md`](docs/11-shell-domane.md),
 > [`docs/12-compositor.md`](docs/12-compositor.md),
-> [`docs/13-desktop-andock.md`](docs/13-desktop-andock.md).
+> [`docs/13-desktop-andock.md`](docs/13-desktop-andock.md),
+> [`docs/14-udp-ring.md`](docs/14-udp-ring.md).
 
 ## Was Ross anders macht
 

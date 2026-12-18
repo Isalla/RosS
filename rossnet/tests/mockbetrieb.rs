@@ -9,7 +9,7 @@
 //!
 //! * RX liefert nur bei: Link oben (STATUS.LU) && RCTL.EN && Bus-Master;
 //!   und nur, solange RDH != RDT (sonst bleibt das Paket in der
-//!   Net-Core-Warteschlange — hier `haengt`).
+//!   Net-Core-Warteschlange — hier `wartend`).
 //! * Filter: Broadcast nur mit RCTL.BAM, Multicast nur mit MPE,
 //!   Unicast gegen die werkseitige MAC (RA-Feld); Fremdes faellt durch.
 //! * Descriptor mit Pufferadresse 0 wird uebersprungen (Intel-Doc),
@@ -25,7 +25,8 @@
 //!   Reply von 52:55:0a:00:02:02 (Gateway-MAC) — genau wie QEMUs
 //!   User-Mode-Netz dem echten e1000 einen Rahmen zurueckspielt.
 
-use rossnet::{Fehler, Geraet, Rahmen, Steuerwerk};
+use rossnet::paket::{self, Marke, PaketFehler};
+use rossnet::{Fehler, Geraet, Rahmen, Steuerwerk, UdpFang};
 use std::collections::HashMap;
 
 const GERAT_MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
@@ -70,8 +71,11 @@ struct Mock {
     link: bool,
     master: bool,
     rxbuf: usize,
-    /// Wartendes Netz-Paket (Net-Core-Sicht).
-    haengt: Option<Vec<u8>>,
+    /// Wartende Netz-Pakete (Net-Core-Sicht — QEMUs Warteschlange).
+    wartend: Vec<Vec<u8>>,
+    /// Verkehr, der schon vor dem Anschalten auf dem Draht liegt (M3-4):
+    /// trifft ein, sobald RCTL.EN gesetzt wird — wie wartender Traffic.
+    vorbote: Vec<Vec<u8>>,
     /// Vom Geraet veraenderte/abgelehnte Rahmen (SLIRP-Sicht).
     gesendet: Vec<Vec<u8>>,
     uhr: u64,
@@ -106,7 +110,8 @@ impl Mock {
             link: true,
             master: true,
             rxbuf: 2048,
-            haengt: None,
+            wartend: Vec::new(),
+            vorbote: Vec::new(),
             gesendet: Vec::new(),
             uhr: 0,
             nachste_seite: 1 << 20,
@@ -127,21 +132,28 @@ impl Mock {
     /// Rahemen ans Geraet werfen (Net-Core-Seite): liefert, wenn die
     /// Tuer offen ist — sonst bleibt er haengen wie bei QEMU.
     fn schleuse(&mut self, rahmen: Vec<u8>) {
-        self.haengt = Some(rahmen);
+        self.wartend.push(rahmen);
         self.angel_rueber();
     }
 
+    /// Verkehr vorlegen, bevor das Geraet angeschlossen wird: er steht
+    /// bereit, sobald der Treiber RCTL.EN setzt (M3-4 — so kommen
+    /// Ballast-Proben in den Ring, ohne `s` und `m` zugleich zu leihen).
+    fn vorlegen(&mut self, rahmen: Vec<u8>) {
+        self.vorbote.push(rahmen);
+    }
+
     /// Der flush_queue-Ablauf (Uhr) und die Link-Ereignisse: QEMU ruft
-    /// dann `qemu_flush_queued_packets` — Wartendes wird abgeholt.
+    /// dann `qemu_flush_queued_packets` — Wartendes wird abgeholt, einer
+    /// nach dem andern, bis die Tuer wieder zu oder der Ring voll ist.
     fn angel_rueber(&mut self) {
-        if self.haengt.is_some()
+        while !self.wartend.is_empty()
             && self.kann_empfangen()
             && self.uhr >= self.flush_bis
             && self.rdh() != self.rdt()
         {
-            if let Some(p) = self.haengt.take() {
-                self.liefere(&p);
-            }
+            let p = self.wartend.remove(0);
+            self.liefere(&p);
         }
     }
 
@@ -277,6 +289,23 @@ impl Mock {
         }
         let typ = u16::from_be_bytes([rahmen[12], rahmen[13]]);
         let op = u16::from_be_bytes([rahmen[20], rahmen[21]]);
+        if typ == 0x0800 {
+            // SLIRP-Rolle Echo-Dienst (Port 7): Datagramm umdrehen —
+            // Kopf- und Pruefsummen rechnet die Rolle neu, wie echt.
+            if let Ok(d) = rossnet::paket::udp_lesen(rahmen) {
+                if d.marke.ziel_ip == SLIRP_IP && d.marke.ziel_port == 7 {
+                    if let Some((feld, la)) = rossnet::paket::udp_bauen(
+                        &SLIRP_MAC,
+                        &d.quell_mac,
+                        &d.marke.umdrehen(),
+                        d.daten,
+                    ) {
+                        self.wartend.push(feld[..la].to_vec());
+                    }
+                }
+            }
+            return;
+        }
         if typ != 0x0806 || op != 1 || rahmen[38..42] != SLIRP_IP {
             return;
         }
@@ -293,7 +322,7 @@ impl Mock {
         antwort[28..32].copy_from_slice(&SLIRP_IP);
         antwort[32..38].copy_from_slice(&rahmen[22..28]);
         antwort[38..42].copy_from_slice(&rahmen[28..32]);
-        self.haengt = Some(antwort);
+        self.wartend.push(antwort);
     }
 
     /// Schreibgriff von aussen — nur Tests, die Register prepoken.
@@ -359,6 +388,10 @@ impl Geraet for Mock {
                 // QEMU: set_rx_control bewaffnet nur den 1000-ms-Timer —
                 // ein RCTL-Griff fischt selbst nichts ab.
                 self.flush_bis = self.uhr + 1000;
+                // Aufgelegter Verkehr trifft ein, sobald das Tor offen ist.
+                if wert & RCTL_EN != 0 {
+                    self.wartend.append(&mut self.vorbote);
+                }
             }
             CTRL => {
                 self.regs.insert(off, wert);
@@ -407,6 +440,17 @@ fn warte_auf_rahmen(s: &mut Steuerwerk<Mock>, runden: usize) -> Option<Rahmen> {
     for _ in 0..runden {
         if let Some(r) = s.rahmen_abholen().unwrap() {
             return Some(r);
+        }
+        s.wanduhr();
+    }
+    None
+}
+
+/// Dasselbe fuer den UDP-Leser (M3-4).
+fn warte_auf_udp(s: &mut Steuerwerk<Mock>, runden: usize) -> Option<UdpFang> {
+    for _ in 0..runden {
+        if let Some(f) = s.udp_abholen().unwrap() {
+            return Some(f);
         }
         s.wanduhr();
     }
@@ -535,12 +579,12 @@ fn antwort_wartet_auf_offene_tuer() {
     m.link = false;
     m.schleuse(fremder_broadcast_prober_unicast());
     assert!(
-        m.haengt.is_some(),
+        !m.wartend.is_empty(),
         "Paket muss vor geschlossener Tuer warten"
     );
     m.link = true;
     m.uhr_weiter(1500);
-    assert!(m.haengt.is_none(), "offene Tuer fischt das Paket ab");
+    assert!(m.wartend.is_empty(), "offene Tuer fischt das Paket ab");
     assert_eq!(m.rx_dd_zahl(), 1);
 }
 
@@ -577,4 +621,185 @@ fn rahmen_senden_lennt_den_puffer() {
     let mut s = Steuerwerk::anschalten(&mut m).unwrap();
     let f = s.rahmen_senden(&[7u8; 300]).expect_err("Laengengrenze");
     assert_eq!(f, Fehler::RahmenZuLang);
+}
+
+// — UDP durch den Ring (M3-4) —
+
+/// Vollstandiger UDP-Weg: abschicken, SLIRP-Echo abwarten, durch den
+/// Ring lesen. Beweist Bau + Pfade zusammen: TX-Descriptor, SLIRP-Rolle,
+/// RX-Descriptor, Laengen-Deutung, Pruefsumme — eine Kette.
+#[test]
+fn udp_echo_kommt_durch_den_ring_wieder() {
+    let mut m = Mock::neu();
+    let mut s = Steuerwerk::anschalten(&mut m).unwrap();
+    let marke = Marke {
+        quell_ip: ROSS_IP,
+        ziel_ip: SLIRP_IP,
+        quell_port: 5555,
+        ziel_port: 7,
+    };
+    s.udp_abschicken(&SLIRP_MAC, &marke, b"ROSS-UDP-1")
+        .expect("Schicken");
+    // Echo durch den Ring fischen (QEMU-Bremse: der Timer fischt erst).
+    let fang = warte_auf_udp(&mut s, 4000).expect("Echo erwartet");
+    assert_eq!(&fang.quell_mac, &SLIRP_MAC, "Gateway als Absender zurueck");
+    assert_eq!(fang.marke, marke.umdrehen(), "Rueckweg: Marken gedreht");
+    assert_eq!(&fang.daten[..fang.laenge], b"ROSS-UDP-1");
+    assert!(fang.geprueft, "SLIRP antwortet mit berechneter Pruefsumme");
+    let befund = s.befund;
+    s.geraet_zurueck();
+    assert_eq!(befund.gesendet, 1);
+    assert_eq!(befund.empfangen, 1);
+}
+
+/// fremder Verkehr ist fuer den UDP-Leser Ballast: ARP- und Nicht-IPv4-
+/// Rahmen ueberspringt er still (empfangen zaehlt weiter), echtes
+/// UDP-Elend weist er benannt zurueck.
+#[test]
+fn udp_leser_ueberspringt_fremd_verkehr() {
+    let mut m = Mock::neu();
+    // Ballast vorlegen — er trifft ein, sobald der Treiber einschaltet.
+    // Bewusst an EIGENE MAC adressiert: der Filter lasst ihn durch,
+    // erst der UDP-Leser muss damit umgehen.
+    let mut arp = fremder_broadcast_prober();
+    arp[..6].copy_from_slice(&GERAT_MAC);
+    m.vorlegen(arp);
+    let mut typfremd = vec![0u8; 60];
+    typfremd[..6].copy_from_slice(&GERAT_MAC);
+    typfremd[12..14].copy_from_slice(&0x1234u16.to_be_bytes());
+    m.vorlegen(typfremd);
+    // ICMP (IPv4-Protokoll 1) — die Live-Abnahme lieferte genau das als
+    // erste "Antwort" (Port unreachable). Fuer den UDP-Leser Ballast.
+    let mut icmp = vec![0u8; 60];
+    {
+        // Kleiner IPv4-Kopf: Protokoll 1, Kopfpruefsumme nachrechnen.
+        icmp[..6].copy_from_slice(&GERAT_MAC);
+        icmp[6..12].copy_from_slice(&SLIRP_MAC);
+        icmp[12..14].copy_from_slice(&0x0800u16.to_be_bytes());
+        icmp[14] = 0x45;
+        icmp[16..18].copy_from_slice(&28u16.to_be_bytes()); // 20 Kopf + 8 ICMP
+        icmp[14 + 8] = 64; // TTL
+        icmp[14 + 9] = 1; // Protokoll ICMP
+        icmp[14 + 10] = 0;
+        icmp[14 + 11] = 0;
+        let klang = paket::pruefsumme(&icmp[14..34]);
+        icmp[14 + 10..14 + 12].copy_from_slice(&klang.to_be_bytes());
+        icmp[34] = 3; // Type: Destination Unreachable
+    }
+    m.vorlegen(icmp);
+    // TCP-Segment (Protokoll 6) — fuer den UDP-Leser ebenfalls Ballast.
+    let tcp = rossnet::paket::tcp_bauen(
+        &SLIRP_MAC,
+        &GERAT_MAC,
+        &Marke {
+            quell_ip: SLIRP_IP,
+            ziel_ip: ROSS_IP,
+            quell_port: 7,
+            ziel_port: 5555,
+        },
+        1,
+        0,
+        rossnet::paket::FAHNE_SYN | rossnet::paket::FAHNE_ACK,
+        1024,
+        b"",
+    )
+    .map(|(f, l)| f[..l].to_vec())
+    .expect("Segment");
+    m.vorlegen(tcp);
+    // Echtes UDP-Elend: ein Pruefsummen-Stuemper vom Gateway.
+    let marke = Marke {
+        quell_ip: SLIRP_IP,
+        ziel_ip: ROSS_IP,
+        quell_port: 7,
+        ziel_port: 5555,
+    };
+    let (feld, la) = paket::udp_bauen(&SLIRP_MAC, &GERAT_MAC, &marke, b"x").unwrap();
+    let mut boese = feld[..la].to_vec();
+    // Datenanfang ist 42 (14+20+8); das eine Nutzdaten-Byte kippen —
+    // nicht das Polster dahinter (das deckt die Pruefsumme nicht).
+    boese[42] ^= 0x01;
+    m.vorlegen(boese);
+    let mut s = Steuerwerk::anschalten(&mut m).unwrap();
+    // Die Uhr durchstehen, bis der Stuemper benannt zurueckkommt: die
+    // beiden Ballast-Rahmen lauft der Leser still durch (Ok(None)).
+    let mut elend = None;
+    for _ in 0..4000 {
+        s.wanduhr();
+        match s.udp_abholen() {
+            Ok(None) => {}
+            Ok(Some(_)) => panic!("Ballast-test findet ein Datagramm"),
+            Err(f) => {
+                elend = Some(f);
+                break;
+            }
+        }
+    }
+    assert_eq!(
+        elend,
+        Some(PaketFehler::PruefsummeUdp),
+        "Stuemper wird benannt, nicht verschluckt"
+    );
+    let befund = s.befund;
+    s.geraet_zurueck();
+    assert_eq!(befund.empfangen, 5, "der Ring zahlte alle fuenf");
+}
+
+/// Zwei Datagramme hintereinander: der Ring laeuft nach, die Marken
+/// bleiben sauber getrennt.
+#[test]
+fn zwei_udp_echo_hinters_sind_zwei_faelle() {
+    let mut m = Mock::neu();
+    let mut s = Steuerwerk::anschalten(&mut m).unwrap();
+    let marke = |port| Marke {
+        quell_ip: ROSS_IP,
+        ziel_ip: SLIRP_IP,
+        quell_port: port,
+        ziel_port: 7,
+    };
+    s.udp_abschicken(&SLIRP_MAC, &marke(5001), b"EINS").unwrap();
+    s.udp_abschicken(&SLIRP_MAC, &marke(5002), b"ZWEI").unwrap();
+    let eins = warte_auf_udp(&mut s, 4000).expect("erster Echo erwartet");
+    let zwei = warte_auf_udp(&mut s, 4000).expect("zweiter Echo erwartet");
+    assert_eq!(eins.marke.quell_port, 7);
+    assert_eq!(eins.marke.ziel_port, 5001);
+    assert_eq!(&eins.daten[..eins.laenge], b"EINS");
+    assert_eq!(zwei.marke.ziel_port, 5002);
+    assert_eq!(&zwei.daten[..zwei.laenge], b"ZWEI");
+    let befund = s.befund;
+    s.geraet_zurueck();
+    assert_eq!(befund.gesendet, 2);
+    assert_eq!(befund.empfangen, 2);
+}
+
+/// udp_antwort_senden dreht die Marke und trifft zurueck zum Absender.
+#[test]
+fn antwort_senden_traegt_den_rueckweg() {
+    let mut m = Mock::neu();
+    // Frame von "fremd" (00:11:22:33:44:55, Port 5555) vorlegen.
+    let marke = Marke {
+        quell_ip: [192, 168, 1, 5],
+        ziel_ip: ROSS_IP,
+        quell_port: 5555,
+        ziel_port: 7,
+    };
+    let fremd_mac = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55];
+    let (feld, la) = paket::udp_bauen(&fremd_mac, &GERAT_MAC, &marke, b"HALLO").unwrap();
+    m.vorlegen(feld[..la].to_vec());
+    let mut s = Steuerwerk::anschalten(&mut m).unwrap();
+    let fang = warte_auf_udp(&mut s, 4000).expect("HALLO erwartet");
+    assert_eq!(&fang.quell_mac, &fremd_mac);
+    assert_eq!(&fang.daten[..fang.laenge], b"HALLO");
+    // Ross antwortet — Rahmen goes an fremd_mac mit Rueckweg-Marke.
+    s.udp_antwort_senden(&fang, b"TSCHUES").unwrap();
+    let rahmen = {
+        let m = s.geraet_zurueck();
+        m.gesendet.last().expect("ein Rahmen").clone()
+    };
+    let d = paket::udp_lesen(&rahmen).expect("antwort ist lesbar");
+    assert_eq!(&d.marke.quell_ip[..], &ROSS_IP[..]);
+    assert_eq!(d.marke.quell_port, 7);
+    assert_eq!(&d.marke.ziel_ip[..], &[192, 168, 1, 5][..]);
+    assert_eq!(d.marke.ziel_port, 5555);
+    assert_eq!(d.daten, b"TSCHUES");
+    assert!(d.geprueft, "Ross rechnet die Pruefsumme selbst aus");
 }

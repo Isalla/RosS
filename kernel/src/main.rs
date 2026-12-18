@@ -1740,24 +1740,80 @@ mod efi {
                 core::hint::spin_loop();
             }
             match antwort {
-                Some(a) => uefi::println!(
-                    "Netz ({vid}): Austausch rollt — ARP-Antwort von {}.{}.{}.{} (MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}), gesendet {}, empfangen {}.",
-                    a.ip[0],
-                    a.ip[1],
-                    a.ip[2],
-                    a.ip[3],
-                    a.mac[0],
-                    a.mac[1],
-                    a.mac[2],
-                    a.mac[3],
-                    a.mac[4],
-                    a.mac[5],
-                    steuer.befund.gesendet,
-                    steuer.befund.empfangen
-                ),
+                Some(a) => {
+                    uefi::println!(
+                        "Netz ({vid}): Austausch rollt — ARP-Antwort von {}.{}.{}.{} (MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}), gesendet {}, empfangen {}.",
+                        a.ip[0],
+                        a.ip[1],
+                        a.ip[2],
+                        a.ip[3],
+                        a.mac[0],
+                        a.mac[1],
+                        a.mac[2],
+                        a.mac[3],
+                        a.mac[4],
+                        a.mac[5],
+                        steuer.befund.gesendet,
+                        steuer.befund.empfangen
+                    );
+                    udp_nachweis(steuer, vid, &a.mac);
+                }
                 None => {
                     uefi::println!("Netz ({vid}): keine ARP-Antwort im Budget — Austausch aus.");
                 }
+            }
+        }
+
+        /// UDP-Beweis (M3-4): ein Datagramm durch den echten Ring. Bau,
+        /// Abschicken und DD-Quittung sind Pflicht; Empfang ist ehrliche
+        /// Kuer — die Antwort haengt von der Umgebung ab (die QEMU-User-
+        /// Netze haben keinen garantierten Echo-Dienst). Dass der
+        /// Empfangspfad selbstfaehig ist, beweist der Mock-Betrieb mit
+        /// SLIRP-Echo-Rolle (`rossnet/tests/mockbetrieb.rs`).
+        fn udp_nachweis(steuer: &mut Steuerwerk<UefiGeraet<'_>>, vid: &str, gateway: &[u8; 6]) {
+            let marke = rossnet::paket::Marke {
+                quell_ip: [10, 0, 2, 15],
+                ziel_ip: [10, 0, 2, 2],
+                quell_port: 5555,
+                ziel_port: 7,
+            };
+            if let Err(f) = steuer.udp_abschicken(gateway, &marke, b"ROSS-M3-4") {
+                uefi::println!("Netz ({vid}): UDP-Rahmen gescheitert — {f:?}.");
+                return;
+            }
+            uefi::println!(
+                "Netz ({vid}): UDP-Rahmen draht — 9 Byte Nutzdaten IPv4/UDP, DD quittiert, gesendet {}.",
+                steuer.befund.gesendet
+            );
+            // Kuer: eine Antwort abholen, wenn eine kommt (Budget 2 s).
+            let an = steuer.wanduhr();
+            loop {
+                match steuer.udp_abholen() {
+                    Ok(Some(f)) => {
+                        uefi::println!(
+                            "Netz ({vid}): UDP-Antwort durch den Ring — {} Byte, Pruefsumme {}.",
+                            f.laenge,
+                            if f.geprueft {
+                                "bestaetigt"
+                            } else {
+                                "nicht berechnet"
+                            }
+                        );
+                        return;
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        uefi::println!("Netz ({vid}): UDP-Rahmen verworfen — {e:?}.");
+                        return;
+                    }
+                }
+                if steuer.wanduhr().wrapping_sub(an) > 2000 {
+                    uefi::println!(
+                        "Netz ({vid}): keine UDP-Antwort im Budget — Ring bleibt sauber."
+                    );
+                    return;
+                }
+                core::hint::spin_loop();
             }
         }
     }

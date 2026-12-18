@@ -14,6 +14,7 @@
 //!    so dastehen, wie hingeschrieben wurde (M2-14-Lektion: glauben ist
 //!    keine Pruefung).
 
+use crate::paket::{self, Marke, PaketFehler};
 use crate::regs::*;
 use crate::{Adresse, Befund, Fehler, Rahmen};
 
@@ -35,10 +36,28 @@ pub trait Geraet {
 const RING: usize = 8;
 /// RX-Puffergroesse: RCTL_SZ_256 (ARP-Rahmen passen; M3 macht groesser).
 const PUFFER_B: usize = 256;
+/// Nutzdaten durch den 256-Byte-Ring: 256 − 14 Eth − 20 IPv4 − 8 UDP.
+pub const UDP_DATEN_MAX: usize = PUFFER_B - 42;
 const RX_BASIS_IN_SEITE: u64 = (BESCH_LENGTH * RING) as u64; // 128
 const LINK_BUDGET_MS: u64 = 2000;
 const DD_BUDGET_MS: u64 = 100;
 const EEPROM_BUDGET_MS: u64 = 100;
+
+/// Ein durch den Ring geholtes UDP-Datagramm (M3-4): Marken, Prueflage
+/// und die Nutzdaten **als eigenes Feld** — keine Leihgabe an den Ring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UdpFang {
+    /// MAC des Absenders.
+    pub quell_mac: [u8; 6],
+    /// Die vier Marken des Datagramms.
+    pub marke: Marke,
+    /// Nutzdaten (nur die ersten `laenge` Byte bedeuten etwas).
+    pub daten: [u8; UDP_DATEN_MAX],
+    /// Nutzdatenlaenge.
+    pub laenge: usize,
+    /// UDP-Pruefsumme war berechnet und wurde bestaetigt.
+    pub geprueft: bool,
+}
 
 /// Getriebener e1000: ein Geraet, zwei Ringe, Wanduhr-Budgets.
 pub struct Steuerwerk<'g, G: Geraet> {
@@ -191,6 +210,28 @@ impl<'g, G: Geraet> Steuerwerk<'g, G> {
         Ok(())
     }
 
+    /// UDP-Datagramm abschicken (M3-4): Kopf und Pruefsummen rechnet
+    /// [`paket`](crate::paket), der Rahmen laeuft durch denselben
+    /// Treibenpfad wie ARP (inklusive-DD-Quittung). `ziel_mac` bringt
+    /// der Aufrufer mit — den Wegweiser erfragt er vorher (`wer_frage`,
+    /// Antwort per `rahmen_abholen`).
+    pub fn udp_abschicken(
+        &mut self,
+        ziel_mac: &[u8; 6],
+        marke: &Marke,
+        daten: &[u8],
+    ) -> Result<(), Fehler> {
+        let Some((feld, laenge)) = paket::udp_bauen(&self.mac, ziel_mac, marke, daten) else {
+            return Err(Fehler::RahmenZuLang);
+        };
+        self.rahmen_senden(&feld[..laenge])
+    }
+
+    /// Antwort auf einen [`UdpFang`]: derselbe Weg, Marke umgedreht.
+    pub fn udp_antwort_senden(&mut self, fang: &UdpFang, daten: &[u8]) -> Result<(), Fehler> {
+        self.udp_abschicken(&fang.quell_mac, &fang.marke.umdrehen(), daten)
+    }
+
     /// ARP-Anfrage "wer hat ziel_ip?" senden; von_ip legt Ross fest
     /// (QEMU-SLIRP beantwortet jede Anfrage an sein Gateway-Netz).
     pub fn wer_frage(&mut self, von_ip: [u8; 4], ziel_ip: [u8; 4]) -> Result<(), Fehler> {
@@ -214,6 +255,57 @@ impl<'g, G: Geraet> Steuerwerk<'g, G> {
     /// Naechsten gelieferten Rahmen abholen, deuten und den Descriptor
     /// re-armed zurueckgeben. None heisst: noch nichts da.
     pub fn rahmen_abholen(&mut self) -> Result<Option<Rahmen>, Fehler> {
+        let mut feld = [0u8; PUFFER_B];
+        match self.rahmen_kopieren(&mut feld)? {
+            Some(gerahmt) => Ok(Some(deute_rahmen(&feld[..gerahmt])?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Datagramme durch den Ring (M3-4): holt den naechsten gelieferten
+    /// Rahmen und gibt nur IPv4/UDP-Datagramme her. Fremdverkehr
+    /// (ARP, andere Ether-Typen, andere IPv4-Protokolle wie ICMP,
+    /// Stuemper unter Kopflaenge) ist diesem Leser Ballast — er
+    /// ueberspringt ihn still (der Treiber-Zaehler `empfangen` zaehlt
+    /// weiter); echtes UDP-Elend (Pruefsumme, Laengen-Widerspruch)
+    /// kommt als benannter [`PaketFehler`] heraus.
+    pub fn udp_abholen(&mut self) -> Result<Option<UdpFang>, PaketFehler> {
+        let mut feld = [0u8; PUFFER_B];
+        let gerahmt = match self.rahmen_kopieren(&mut feld) {
+            Ok(Some(g)) => g,
+            // Noch nichts da — oder ein Schad-Rahmen, den der Ring
+            // schon verworfen und re-armed hat: hier Ballast.
+            Ok(None) | Err(_) => return Ok(None),
+        };
+        match paket::udp_lesen(&feld[..gerahmt]) {
+            Ok(d) => {
+                if d.daten.len() > UDP_DATEN_MAX {
+                    return Err(PaketFehler::DatenZuLang);
+                }
+                let mut daten = [0u8; UDP_DATEN_MAX];
+                daten[..d.daten.len()].copy_from_slice(d.daten);
+                Ok(Some(UdpFang {
+                    quell_mac: d.quell_mac,
+                    marke: d.marke,
+                    daten,
+                    laenge: d.daten.len(),
+                    geprueft: d.geprueft,
+                }))
+            }
+            // Fremdverkehr ist Ballast, keinUDP-Elend: andere Ether-Typen,
+            // zu kurze Stuemper und **andere IPv4-Protokolle** (die Live-
+            // Abnahme brachte ICMP port-unreachable zurueck — Protocol 1).
+            Err(PaketFehler::KeinIpv4(_) | PaketFehler::KeinUdp(_) | PaketFehler::KopfZuKurz) => {
+                Ok(None)
+            }
+            Err(f) => Err(f),
+        }
+    }
+
+    /// Ring-Lesestrecke: Descriptor pruefen, Feld kopieren, re-armen.
+    /// `Ok(None)` = noch nichts geliefert; Laengen-/EOP-Verstoesse sind
+    /// benannte [`Fehler`], der Descriptor bleibt re-armed zurueck.
+    fn rahmen_kopieren(&mut self, feld: &mut [u8; PUFFER_B]) -> Result<Option<usize>, Fehler> {
         let basis = self.ring_seit + RX_BASIS_IN_SEITE;
         let idx = self.lese_marke % RING;
         let mut d = [0u8; BESCH_LENGTH];
@@ -223,22 +315,19 @@ impl<'g, G: Geraet> Steuerwerk<'g, G> {
             return Ok(None);
         }
         let laenge = u16::from_le_bytes([d[RXD_LAENGE], d[RXD_LAENGE + 1]]);
-        let gerahmt =
-            if d[RXD_STATUS] & RXD_EOP == 0 || laenge == 0 || usize::from(laenge) > PUFFER_B {
-                // Kein Paketende oder unsinnige Laenge — Descriptor
-                // verwerfen, re-armen, Fehler melden (QEMUs Zustand bleibt
-                // konsistent, der Ring laeuft weiter).
-                self.ruende_rx_beschreiber(idx);
-                self.geraet.reg_schreiben(RDT, idx as u32);
-                self.lese_marke = (idx + 1) % RING;
-                if laenge == 0 || usize::from(laenge) > PUFFER_B {
-                    return Err(Fehler::RahmenZuLang);
-                }
-                return Err(Fehler::FehlerhafterRahmen);
-            } else {
-                usize::from(laenge)
-            };
-        let mut feld = [0u8; PUFFER_B];
+        if d[RXD_STATUS] & RXD_EOP == 0 || laenge == 0 || usize::from(laenge) > PUFFER_B {
+            // Kein Paketende oder unsinnige Laenge — Descriptor
+            // verwerfen, re-armen, Fehler melden (QEMUs Zustand bleibt
+            // konsistent, der Ring laeuft weiter).
+            self.ruende_rx_beschreiber(idx);
+            self.geraet.reg_schreiben(RDT, idx as u32);
+            self.lese_marke = (idx + 1) % RING;
+            if laenge == 0 || usize::from(laenge) > PUFFER_B {
+                return Err(Fehler::RahmenZuLang);
+            }
+            return Err(Fehler::FehlerhafterRahmen);
+        }
+        let gerahmt = usize::from(laenge);
         self.geraet
             .phys_lesen(self.puffer_seiten[idx], &mut feld[..gerahmt]);
         // Re-arm: Puffer wieder freigeben, Status null, Tail nachziehen.
@@ -246,7 +335,7 @@ impl<'g, G: Geraet> Steuerwerk<'g, G> {
         self.geraet.reg_schreiben(RDT, idx as u32);
         self.lese_marke = (idx + 1) % RING;
         self.befund.empfangen += 1;
-        Ok(Some(deute_rahmen(&feld[..gerahmt])?))
+        Ok(Some(gerahmt))
     }
 
     // — intern —

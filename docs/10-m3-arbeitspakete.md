@@ -30,8 +30,10 @@ Screenshot bewiesen.
    QMP-Screenshot zeigt Startmenü nach Tastendruck — bewiesen durch
    Rücklese-Guard, drei serielle Tore und Pixelprobe
    ([docs/13](docs/13-desktop-andock.md)).
-4. **M3-4 — Netzwerk-Stack (`rossnet` wächst).** ARP → IPv4/UDP/TCP
-   (pure Logik + Mock); Stream-Auftritt erst damit möglich.
+4. **M3-4 ✅ — Netzwerk-Stack (`rossnet` wächst).** ARP → IPv4/UDP/TCP
+   (pure Logik + Mock); Stream-Auftritt erst damit möglich. Abnahme:
+   11 Paket-Goldproben + Echo durch den Mock-Ring + UDP-Rahmen per DD
+   über den echten e1000-Ring ([docs/14](docs/14-udp-ring.md)).
 5. **M3-5 — `rossmedia`: Musikspieler.** WAV (16-Bit-PCM) dekodieren →
    `rossaudio`-Mischer → `rosshda`-DMA; Dateien aus Btrfs-Root/
    Scratch; Stream über M3-4. Abnahme: LPIB rollt mit_player-Nachweis
@@ -56,6 +58,8 @@ README-Tafel M3 ✅.
 
 Siehe [`docs/11-shell-domane.md`](docs/11-shell-domane.md) für die
 Domänenregeln von M3-1, [`docs/12-compositor.md`](docs/12-compositor.md)
-für Font/Fläche/Stapel von M3-2 und
+für Font/Fläche/Stapel von M3-2,
 [`docs/13-desktop-andock.md`](docs/13-desktop-andock.md) für die
-Andock-Lektionen von M3-3.
+Andock-Lektionen von M3-3 und
+[`docs/14-udp-ring.md`](docs/14-udp-ring.md) für die Paketschicht von
+M3-4.
