@@ -48,14 +48,22 @@ Screenshot bewiesen.
    `scripts/mkmjpeg.py`, 10 Goldproben), Blendenwechsel am
    Audio-Verzehrszähler, Filmkarte als letzter Blt mit Blauprobe,
    Boot Exit 0 ([docs/16](docs/16-video-pfad.md)).
-7. **M3-7 — Installer + Ersteinrichtung + Login (§10).** Ross-Layout
+7. **M3-7 — Installer + Ersteinrichtung + Login (§10).** 🔨 Ross-Layout
    auf leere Platte (GPT+Slots+Depot über den eigenen NVMe-Schreibweg
    M2-12), geleiteter Flow (Disk → Admin → Nutzer/Rollen → Zeit/Land →
    Ziel), Login Konsole + grafisch je Target. Nach erfolgreichem
    Desktop-Login spielt der Player `login.wav` von der Btrfs-Root
    (Vorlage: `.share/ross/export/login.wav`, PCM16 Stereo 48 kHz, 9,6 s
    — im Decoder-Goldtest bewiesen; der Installierer übernimmt sie als
-   echtes Stück auf das Zielvolumen).
+   echtes Stück auf das Zielvolumen). Teilpakete:
+   **M3-7a** ✅ `rossinstall` — GPT-Schreibweg auf den Block-Trait,
+   Inhalte-zuerst-Reihenfolge, Nachprüfung, Boot-Zustand,
+   Nutzer-Kontentop (SHA-256-Eigenbau nach FIPS 180-4, Norm-Vektoren;
+   salted iterierte Kette als benannter KDF-Platzhalter mit Runden-
+   Kappe gegen DoS); 12 Goldproben auf RAM-Scheibe.
+   **M3-7b** geführter Flow (Disk → Admin → Nutzer → Zeit/Land → Ziel),
+   **M3-7c** Login Konsole + grafisch + `login.wav`,
+   **M3-7d** Boot-Beweis auf leerer Platte.
 8. **M3-8 — Rescue-Mini-Build (§9).** `rossrecovery` als eigener
    signierter Build + geschützter Boot-Eintrag: Hauptsystem ro
    einhängen, Slot-Rollback, Modul deaktivieren, Diagnose, Nachladen

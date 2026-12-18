@@ -1,0 +1,17 @@
+[package]
+name = "rossinstall"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ross Installer (M3-7): Ross-Layout auf leerer Scheibe — GPT-Schreibweg, Systembild-Kopie, Boot-Zustand und Nutzer-Kontentop mit Eigen-Bauteilen (SHA-256-Kette); reine no_std-Logik, host-geprueft."
+
+[lib]
+name = "rossinstall"
+path = "src/lib.rs"
+
+[dependencies]
+rossblk = { path = "../rossblk" }
+rossmod = { path = "../rossmod" }
+
+[dev-dependencies]
+rossbtrfs = { path = "../rossbtrfs" }

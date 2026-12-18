@@ -125,6 +125,15 @@ name = "rosshda"
 version = "0.0.0"
 
 [[package]]
+name = "rossinstall"
+version = "0.0.0"
+dependencies = [
+ "rossblk",
+ "rossbtrfs",
+ "rossmod",
+]
+
+[[package]]
 name = "rosslib"
 version = "0.0.0"
 
