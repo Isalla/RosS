@@ -1,0 +1,12 @@
+[package]
+name = "rossvideo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ross Video (M3-6): Intra-Frame-Decoder (JPEG-Baseline-Teilmenge) und Takt-Sync auf den Audio-Zahler — reine no_std-Logik, host-geprueft an Goldproben."
+
+[lib]
+name = "rossvideo"
+path = "src/lib.rs"
+
+[dependencies]

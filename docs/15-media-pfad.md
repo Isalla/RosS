@@ -101,9 +101,11 @@ hat den Fehler im Bild erwischt, nicht erst der Kernel.
   `Medien (8086:2668): ton.wav gespielt — … B von 8000 B verzehrt,
   LPIB …, Umlaeufe …` — der Verzehrszaehler hat das Stueck ganz
   verbucht, sonst STUCK-Zeile und Exit 1.
-* Screenshot-Beweis (Boot 1): die Spielerkarte malt zuletzt
-  (`Spielerkarte gemalt — 320x72 bei (480,364), Goldbalken bei
-  (492,419)`); die Pixelprobe liest Gold (224,176,48) am benannten
+* Screenshot-Beweis (Boot 1): die Spielerkarte malt zu M3-5-Zeiten
+  zuletzt; seit M3-6 folgt ihr die Filmkarte als Schluss-Blt
+  ([docs/16](docs/16-video-pfad.md)). Bewiesen bleibt dieselbe Zeile:
+  `Spielerkarte gemalt — 320x72 bei (480,364), Goldbalken bei
+  (492,419)`; die Pixelprobe liest Gold (224,176,48) am benannten
   Balkenpixel und Koerpergrau (42,42,56) darunter — Lage aus der
   seriellen Zeile, nicht aus dem Kopf. Das Boot-Skript wartet kausal
   auf die Kartenzeile, nicht auf Sekunden.

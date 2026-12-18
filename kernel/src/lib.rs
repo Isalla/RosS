@@ -336,7 +336,7 @@ pub fn storage_selftest() -> Result<&'static str, &'static str> {
             return Err("btrfs: Superblock");
         }
         let eintraege = fs.liste("/").map_err(|_| "btrfs: liste")?;
-        if eintraege.len() != 6 {
+        if eintraege.len() != 9 {
             return Err("btrfs: Wurzeleintraege");
         }
         if !eintraege
@@ -394,6 +394,55 @@ pub fn storage_selftest() -> Result<&'static str, &'static str> {
         }
         if gesamt != 2000 || !sp.ist_fertig() {
             return Err("media: Spielerzahl");
+        }
+        // M3-6 Filmkette: die drei JPEG-Blenden müssen sich lesen,
+        // dekodieren und im Takt stellen lassen — Bewegung inklusive.
+        let mut blenden: [alloc::vec::Vec<u8>; 3] = [
+            alloc::vec![0u8; 4096],
+            alloc::vec![0u8; 4096],
+            alloc::vec![0u8; 4096],
+        ];
+        let mut groessen = [0usize; 3];
+        for i in 0..3 {
+            let pfad = match i {
+                0 => "/film-0.jpg",
+                1 => "/film-1.jpg",
+                _ => "/film-2.jpg",
+            };
+            let n = fs
+                .lies_datei(pfad, &mut blenden[i])
+                .map_err(|_| "btrfs: film.jpg")?;
+            if n == 0 || n > 4096 {
+                return Err("btrfs: film-laenge");
+            }
+            groessen[i] = n;
+        }
+        let bilder: [rossvideo::Bild; 3] = [
+            rossvideo::dekodieren(&blenden[0][..groessen[0]]).map_err(|_| "video: dekodieren 0")?,
+            rossvideo::dekodieren(&blenden[1][..groessen[1]]).map_err(|_| "video: dekodieren 1")?,
+            rossvideo::dekodieren(&blenden[2][..groessen[2]]).map_err(|_| "video: dekodieren 2")?,
+        ];
+        if bilder.iter().any(|b| (b.breite, b.hoehe) != (64, 48)) {
+            return Err("video: Bildkopf");
+        }
+        if bilder[0].unterschied(&bilder[2]).unwrap_or(0) <= 20 {
+            return Err("video: keine Bewegung");
+        }
+        // Takt: bei 8000 Hz und 10 Blenden/s wechselt die Blende alle
+        // 800 Proben; die letzte bleibt stehen, 2000 Proben sind fertig.
+        let takt = rossvideo::Takt::neu(stueck.rate, 10, 3).ok_or("video: takt")?;
+        if takt.schritt() != 800 {
+            return Err("video: schritt");
+        }
+        if takt.rahmen(0) != 0
+            || takt.rahmen(799) != 0
+            || takt.rahmen(800) != 1
+            || takt.rahmen(2000) != 2
+        {
+            return Err("video: blendengrenze");
+        }
+        if !takt.fertig(2400) || takt.fertig(2399) {
+            return Err("video: filmende");
         }
     }
 

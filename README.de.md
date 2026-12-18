@@ -88,9 +88,13 @@ Controller).
 > bis Live-Paket ([docs/14](docs/14-udp-ring.md)); und seit M3-5 spielt
 > Ross selbst Musik: `ton.wav` von der Btrfs-Root durch WAV-Decoder,
 > Mischer-Spur (§22) und HDA-DMA — der Verzehrszähler (Umläufe × Ring +
-> LPIB) verbucht das Stück ganz, und die Spielerkarte als letzter Blt
-> ist im Screenshot an benannten Pixeln bewiesen
-> ([docs/15](docs/15-media-pfad.md)); der Paketplan für M3
+> LPIB) verbucht das Stück ganz, und die Spielerkarte ist mit
+> Pixelprobe im Screenshot bewiesen
+> ([docs/15](docs/15-media-pfad.md)); und seit M3-6 zeigt Ross
+> bewegte Bilder: drei JPEG-Blenden von der Btrfs-Root durch eigenen
+> Intra-Decoder, Blendengrenzen am Audio-Verzehrszähler — ein Zähler
+> für Ton und Bild — und die Filmkarte als letzter Blt mit Blauprobe
+> im Screenshot ([docs/16](docs/16-video-pfad.md)); der Paketplan für M3
 > steht in [docs/10](docs/10-m3-arbeitspakete.md).
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
 > (auch [auf Englisch](docs/00-zielbild-en.md)); Details:
@@ -108,7 +112,8 @@ Controller).
 > [`docs/12-compositor.md`](docs/12-compositor.md),
 > [`docs/13-desktop-andock.md`](docs/13-desktop-andock.md),
 > [`docs/14-udp-ring.md`](docs/14-udp-ring.md),
-> [`docs/15-media-pfad.md`](docs/15-media-pfad.md).
+> [`docs/15-media-pfad.md`](docs/15-media-pfad.md),
+> [`docs/16-video-pfad.md`](docs/16-video-pfad.md).
 
 ## Was Ross anders macht
 

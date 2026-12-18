@@ -12,3 +12,4 @@ rossblk = { path = "../rossblk" }
 # (M3-5 — Leser und Decoder treffen sich an denselben Bytes).
 [dev-dependencies]
 rossmedia = { path = "../rossmedia" }
+rossvideo = { path = "../rossvideo" }

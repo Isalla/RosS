@@ -85,10 +85,10 @@ boot_durchlauf() {
   python3 "$ROSS/scripts/qmp-shot.py" "$BOOT/qmp.sock" --sendkey ret \
     || echo "(Taste per QMP nicht uebergeben)"
   # Phase 3 abwarten: Menue-Rahmen malen, bliten, zuruecklesen, melden.
-  # Dann (M3-5) der Player: ton.wav durch den DMA, und erst seine Karte
-  # ist der letzte Blt — also kausal auf die Spielerkarten-Zeile warten.
+  # Dann (M3-5) der Player und (M3-6) der Film: die Filmkarte ist der
+  # letzte Blt — also kausal auf ihre Zeile warten, nicht auf Sekunden.
   local waited=0
-  until grep -q "Spielerkarte" "$BOOT/serial-$name.log" 2>/dev/null \
+  until grep -q "Filmkarte" "$BOOT/serial-$name.log" 2>/dev/null \
      || [ "$waited" -ge 45 ]; do
     sleep 1; waited=$(( waited + 1 ))
   done
@@ -140,8 +140,9 @@ cp -f "$S1" "$BOOT/serial.log"  # Haertling der fruheren Skript-Auslage
 # Startmenues bei (8,8) und die verblasste Konsole bei (40,159) zeigen —
 # nicht nur die serielle Behauptung, sondern die Pixel selbst. Und seit
 # M3-5 der Spielerkarte: Goldbalken und Koerpergrau an den Stellen, die
-# die serielle Zeile "Spielerkarte gemalt" selbst nennt (kein Raten der
-# Lage — der Kernel hat sie aus der echten GOP-Aufloesung errechnet).
+# die serielle Zeile "Spielerkarte gemalt" selbst nennt, und seit M3-6
+# der Filmkarte mit ihrer Blauprobe (kein Raten der Lage — der Kernel
+# hat beide aus der echten GOP-Aufloesung errechnet).
 pixel_ok=nein
 if [[ -f "$BOOT/screen.ppm" ]] && python3 - "$BOOT/screen.ppm" "$S1" <<'PYEOF'
 import re
@@ -174,17 +175,31 @@ if k:
     korper = rgb(kx + 12, ky + 66) == (42, 42, 56)     # KOERPER unter dem Balken
     sitz = kx + kw <= w and ky + kh <= h
     karte = balken and korper and sitz
-if gold and grau and karte:
+# Filmkarte (M3-6): Kopf- und Bildzeile; Probe auf Blau-Dominanz —
+# JPEG ist verlustbehaftet, Exaktheit waere hier ein falscher Anspruch.
+f = re.search(
+    r"Filmkarte gemalt — (\d+)x(\d+) bei \((\d+),(\d+)\), Blauprobe bei \((\d+),(\d+)\)",
+    log,
+)
+film = None
+if f:
+    fw, fh, fx, fy, bx, by = (int(g) for g in f.groups())
+    p = rgb(bx, by)
+    blau = p[2] > 120 and p[2] > p[0] + 40 and p[2] > p[1] + 20
+    sitz = fx + fw <= w and fy + fh <= h
+    film = blau and sitz
+if gold and grau and karte and film:
     sys.exit(0)
 print(f"Pixelprobe: (8,8)={rgb(8, 8)} erwartet (224,176,48); "
       f"(40,159)={rgb(40, 159)} erwartet (96,96,112); "
-      f"Karte: {'keine Zeile' if k is None else f'({k.group(3)},{k.group(4)}) balken={rgb(int(k.group(3)) + 12, int(k.group(4)) + 55)} korper={rgb(int(k.group(3)) + 12, int(k.group(4)) + 66)}'}")
+      f"Karte: {'keine Zeile' if k is None else f'({k.group(3)},{k.group(4)}) balken={rgb(int(k.group(3)) + 12, int(k.group(4)) + 55)} korper={rgb(int(k.group(3)) + 12, int(k.group(4)) + 66)}'}; "
+      f"Film: {'keine Zeile' if f is None else f'({f.group(5)},{f.group(6)})={rgb(int(f.group(5)), int(f.group(6)))} erwartet Blau-Dominanz'}")
 sys.exit(1)
 PYEOF
 then
   pixel_ok=ja
 fi
-echo "Screenshot-Pixelprobe (Goldring/Rand/Spielerkarte): $pixel_ok"
+echo "Screenshot-Pixelprobe (Goldring/Rand/Spielerkarte/Filmkarte): $pixel_ok"
 
 # jede Zeile hat genau einen Urheber-Boot — Pruefung pro Datei, nicht gegeneinander verrechnet.
 if grep -q "Long Mode erreicht" "$S1" \
@@ -214,12 +229,13 @@ if grep -q "Long Mode erreicht" "$S1" \
   && grep -q "Austausch rollt — ARP-Antwort von 10.0.2.2" "$S3" \
   && grep -q "UDP-Rahmen draht" "$S3" \
   && grep -q "Medien (.*ton.wav gespielt" "$S3" \
+  && grep -q "Medien: Film gespielt — 3 Blenden synchron" "$S3" \
   && grep -q "Als Nächstes: Interrupts, erster Task." "$S3" \
   && grep -q "Desktop (rossdisplay):.*Goldring" "$S1" \
   && grep -q "Desktop: Startmenue offen" "$S1" \
   && grep -q "auf Tastendruck" "$S1" \
   && [ "$pixel_ok" = ja ]; then
-  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet, A/B-Update-Bahn beweisen: Depot signiert, Slot B vorgemerkt, Versuch bestaetigt, Rueckfall auf Rettungsstand, Audio-Geraet per eigenem Treiber: Codec 1af4:0022 gefunden und Wiedergabe-DMA rollt (LPIB + Positionspuffer), Desktop (M3-3): rossdisplay-Rahmen auf echtem GOP zurueckgelesen, Startmenue auf echten Tastendruck geoeffnet, Goldring im Screenshot-Pixel bewiesen (Bildschirm: $BOOT/screen.png), Netzwerk (M3-4): IPv4/UDP-Datagramm per eigenem Treiber durch den echten Ring gedrahtet (DD quittiert), Medien (M3-5): ton.wav von der Btrfs-Root durch Decoder, Mischer und HDA-DMA gespielt (LPIB verzeichnet vollen Verzehr) <<<"
+  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet, A/B-Update-Bahn beweisen: Depot signiert, Slot B vorgemerkt, Versuch bestaetigt, Rueckfall auf Rettungsstand, Audio-Geraet per eigenem Treiber: Codec 1af4:0022 gefunden und Wiedergabe-DMA rollt (LPIB + Positionspuffer), Desktop (M3-3): rossdisplay-Rahmen auf echtem GOP zurueckgelesen, Startmenue auf echten Tastendruck geoeffnet, Goldring im Screenshot-Pixel bewiesen (Bildschirm: $BOOT/screen.png), Netzwerk (M3-4): IPv4/UDP-Datagramm per eigenem Treiber durch den echten Ring gedrahtet (DD quittiert), Medien (M3-5): ton.wav von der Btrfs-Root durch Decoder, Mischer und HDA-DMA gespielt (LPIB verzeichnet vollen Verzehr), Film (M3-6): drei JPEG-Blenden per eigenem Intra-Decoder, Blendenwechsel am Audio-Verzehrszaehler synchron, Filmkarte als letzter Blt im Screenshot-Pixel bewiesen <<<"
 else
   echo ">>> Banner oder Selbsttest nicht gefunden — Kernel nicht korrekt gestartet <<<"
   exit 1

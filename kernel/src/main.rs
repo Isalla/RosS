@@ -96,13 +96,14 @@ mod efi {
         // den Rahmen, das Schlussbild wird dafuer bewusst zuletzt geblitt.
         desktop::desktop_beweis(&mut st);
 
-        // Ross' Medien-Spieler (M3-5): ton.wav aus der Btrfs-Root durch
-        // rossmedia-Decoder, rossaudio-Mischer und rosshda-DMA. Der
-        // Verzehrszaehler (LPIB mal Ring + Umlaeufe) beweist, dass der
-        // Ton wirklich durch den Controller floss. Die Spielerkarte ist
-        // der allerletzte Blt des Bootes (Screenshot-Beweis M3-5) — drum
-        // steht dieser Aufruf hinter dem Desktop. Fund wie Fehlschlag
-        // werden benannt; der Boot kippt nicht.
+        // Ross' Medien-Spieler (M3-5) und Film (M3-6): ton.wav aus der
+        // Btrfs-Root durch rossmedia-Decoder, rossaudio-Mischer und
+        // rosshda-DMA. Der Verzehrszaehler (LPIB mal Ring + Umlaeufe)
+        // beweist, dass der Ton wirklich durch den Controller floss —
+        // und seit M3-6 stellt derselbe Zaehler die Filmblenden. Die
+        // Karten sind die letzten Blts des Bootes (Screenshot-Beweise
+        // M3-5/M3-6) — drum steht dieser Aufruf hinter dem Desktop.
+        // Fund wie Fehlschlag werden benannt; der Boot kippt nicht.
         media::medien_nachweis(&mut st);
 
         // M0 steht bewusst hier: kein Reboot, kein Panic. Der Scheduler-Rahmen
@@ -1648,6 +1649,8 @@ mod efi {
         use super::nvme::PciIo;
         use super::{vec, BltOp, BltPixel, BltRegion, Boot, GraphicsOutput, SystemTable};
         use alloc::format;
+        use alloc::string::String;
+        use alloc::vec::Vec;
         use rossaudio::{Latency, Mixer};
         use rossdisplay::{Flaeche, DUNKEL, FOKUS, KOERPER, RAND, TEXT};
         use rosshda::regs::PUFFER_B;
@@ -1655,8 +1658,9 @@ mod efi {
         use rosslib::Class;
         use rossmedia::{dekodieren, Spieler, Wav};
         use rossmod::policy::AllowList;
+        use rossvideo::{dekodieren as dekodiere_jpeg, Bild, Takt};
         use uefi::table::boot::{
-            BootServices, OpenProtocolAttributes, OpenProtocolParams, SearchType,
+            BootServices, OpenProtocolAttributes, OpenProtocolParams, ScopedProtocol, SearchType,
         };
 
         /// Proben je Misch-Aufruf: eine DMA-Periode (2048 B = 1024 i16).
@@ -1667,6 +1671,16 @@ mod efi {
         /// hier benannten Stellen ab.
         const KARTE_B: usize = 320;
         const KARTE_H: usize = 72;
+
+        /// Film (M3-6): drei Blenden, 2× vergrößert, Bildrate am
+        /// Audio-Zähler — Blendenwechsel alle `rate / FILM_FPS` Proben.
+        const FILM_FPS: u32 = 10;
+        const FILM_SKALA: usize = 2;
+        const FILM_KARTE_B: usize = 320;
+        const FILM_KARTE_H: usize = 140;
+        /// Bildansatz in der Filmkarte (Pixel).
+        const FILM_BILD_X: usize = 10;
+        const FILM_BILD_Y: usize = 24;
 
         /// Der Beweis: Datei lesen, dekodieren, Spur andocken, spielen —
         /// bis der Verzehrszaehler des Controllers das Stueck ganz
@@ -1703,24 +1717,190 @@ mod efi {
                 );
                 return;
             };
-            if suche_controller(bs, &mut mixer, spur, &stueck) {
-                spieler_karte(
-                    bs,
-                    &format!(
-                        "ton.wav - {} Hz - {} Rahmen",
-                        stueck.rate,
-                        stueck.rahmen_zahl()
-                    ),
-                );
+            // M3-6: der Film haengt an demselben Zaehler — dieselbe
+            // Wiedergabe treibt den DMA, und jede Blenden grenze schaltet
+            // das Bild um. Ohne Film laeuft der Ton allein (M3-5-Art).
+            let mut film = film_laden(bs).and_then(|bilder| {
+                let takt = Takt::neu(stueck.rate, FILM_FPS, bilder.len())?;
+                Some(Film {
+                    bilder,
+                    takt,
+                    grenzen: Vec::new(),
+                })
+            });
+            if film.is_none() {
+                uefi::println!("Medien: kein Film — der Ton laeuft allein.");
+            }
+            let mut leinwand = leinwand(bs);
+            let gespielt = suche_controller(
+                bs,
+                &mut mixer,
+                spur,
+                &stueck,
+                film.as_mut(),
+                leinwand.as_mut(),
+            );
+            if gespielt {
+                // Meldungen zuerst, Karten zuletzt: jedes spaetere println
+                // setzte Firmware-Text auf die gemalten Pixel.
+                if let Some(f) = film.as_ref() {
+                    if f.grenzen.len() == f.takt.anzahl() {
+                        let grenzen =
+                            f.grenzen
+                                .iter()
+                                .enumerate()
+                                .fold(String::new(), |acc, (n, g)| {
+                                    if n == 0 {
+                                        format!("{g}")
+                                    } else {
+                                        format!("{acc}/{g}")
+                                    }
+                                });
+                        uefi::println!(
+                            "Medien: Film gespielt — {} Blenden synchron bei Proben {}.",
+                            f.takt.anzahl(),
+                            grenzen
+                        );
+                    } else {
+                        uefi::println!(
+                            "Medien: Film hielt nicht mit — {} von {} Blenden gezeigt.",
+                            f.grenzen.len(),
+                            f.takt.anzahl()
+                        );
+                    }
+                }
+                match leinwand.as_mut() {
+                    Some(g) => {
+                        spieler_karte(
+                            g,
+                            &format!(
+                                "ton.wav - {} Hz - {} Rahmen",
+                                stueck.rate,
+                                stueck.rahmen_zahl()
+                            ),
+                        );
+                        if let Some(f) = film.as_ref() {
+                            // Die Filmkarte ist der allerletzte Blt des
+                            // Bootes — ihr folgt nur noch die stall-Schleife.
+                            film_karte(g, f);
+                        }
+                    }
+                    None => uefi::println!("Medien: Karten entfallen — keine Leinwand."),
+                }
             } else {
                 uefi::println!("Medien: Spielerkarte entfaellt — Stueck nicht gespielt.");
             }
         }
 
+        /// Der Film auf der Btrfs-Root: drei Inline-JPEGs aus dem Gold-
+        /// bild. Fehlt oder taugt auch nur eine Blende, gibt es None
+        /// (benannt) — dann laeuft der Ton allein.
+        fn film_laden(bs: &BootServices) -> Option<Vec<Bild>> {
+            let mut bilder = Vec::new();
+            for name in ["/film-0.jpg", "/film-1.jpg", "/film-2.jpg"] {
+                let Some(daten) = super::disks::datei_lesen(bs, name) else {
+                    uefi::println!("Medien: {name} nicht gelesen — Film entfaellt.");
+                    return None;
+                };
+                match dekodiere_jpeg(&daten) {
+                    Ok(b) => bilder.push(b),
+                    Err(f) => {
+                        uefi::println!("Medien: {name} verworfen — {f}.");
+                        return None;
+                    }
+                }
+            }
+            Some(bilder)
+        }
+
+        /// Die erste oeffnbare GOP — die Leinwand der Karten. Ohne sie
+        /// fehlen nur die Karten; Ton und Filmlogik bleiben.
+        fn leinwand(bs: &BootServices) -> Option<ScopedProtocol<'_, GraphicsOutput>> {
+            let Ok(handles) = bs.locate_handle_buffer(SearchType::from_proto::<GraphicsOutput>())
+            else {
+                return None;
+            };
+            for &handle in handles.iter() {
+                if let Ok(gop) = bs.open_protocol_exclusive::<GraphicsOutput>(handle) {
+                    return Some(gop);
+                }
+            }
+            None
+        }
+
+        /// Ein Film: Blenden, Takt und die aufgezeichneten Grenzen — wann
+        /// der Audio-Zaehler die je naechste Blende freigab.
+        struct Film {
+            bilder: Vec<Bild>,
+            takt: Takt,
+            grenzen: Vec<u32>,
+        }
+
+        impl Film {
+            /// Hat der Audio-Zaehler die naechste Blende erreicht: sie
+            /// weiterzaehlen und melden. Nach einer langen Periode kann
+            /// der Naechstenlauf mehrere verlangen — die Schleife beim
+            /// Aufrufer zeigt sie der Reihe nach.
+            fn naechste(&mut self, proben: u64) -> Option<usize> {
+                let i = self.grenzen.len();
+                if i < self.bilder.len() && self.takt.rahmen(proben) >= i {
+                    self.grenzen.push(proben.min(u32::MAX as u64) as u32);
+                    Some(i)
+                } else {
+                    None
+                }
+            }
+        }
+
+        /// Lage der Filmkarte: mittig unter der Spielerkarte — beide in
+        /// derselben Breite, keins ueberlappt. Zu kleiner Schirm: None,
+        /// dann gibt es nur die Spielerkarte.
+        fn film_layout(sw: usize, sh: usize) -> Option<(usize, usize)> {
+            if sw < KARTE_B + 8 || sh < KARTE_H + FILM_KARTE_H + 24 {
+                return None;
+            }
+            Some(((sw - KARTE_B) / 2, (sh - KARTE_H) / 2 + KARTE_H + 16))
+        }
+
+        /// Eine Blende 2× nearest-neighbour hochskalieren und bliten —
+        /// beim Abspiel wie in der Karte. Ein abgewiesener Blt bleibt hier
+        /// stumm: die Karte meldet ihren eigenen.
+        fn zeige_blende(gop: &mut GraphicsOutput, bild: &Bild, x: usize, y: usize) {
+            let (bw, bh) = (
+                usize::from(bild.breite) * FILM_SKALA,
+                usize::from(bild.hoehe) * FILM_SKALA,
+            );
+            let mut puffer = vec![BltPixel::new(0, 0, 0); bw * bh];
+            for j in 0..usize::from(bild.hoehe) {
+                for i in 0..usize::from(bild.breite) {
+                    let o = (j * usize::from(bild.breite) + i) * 3;
+                    let p = BltPixel::new(bild.rgb[o], bild.rgb[o + 1], bild.rgb[o + 2]);
+                    for dy in 0..FILM_SKALA {
+                        for dx in 0..FILM_SKALA {
+                            puffer[(j * FILM_SKALA + dy) * bw + i * FILM_SKALA + dx] = p;
+                        }
+                    }
+                }
+            }
+            let _ = gop.blt(BltOp::BufferToVideo {
+                buffer: &puffer,
+                src: BltRegion::Full,
+                dest: (x, y),
+                dims: (bw, bh),
+            });
+        }
+
         /// Der erste HDA-Controller traegt den Beweis; Fund wie
         /// Nicht-Fund bleiben benannt (gleiche PciIo-Naht wie `mod hda`).
         /// Rueckgabe: war das Stueck durch den DMA? (Karten-Erlaubnis)
-        fn suche_controller(bs: &BootServices, mixer: &mut Mixer, spur: u32, stueck: &Wav) -> bool {
+        fn suche_controller(
+            bs: &BootServices,
+            mixer: &mut Mixer,
+            spur: u32,
+            stueck: &Wav,
+            film: Option<&mut Film>,
+            leinwand: Option<&mut ScopedProtocol<'_, GraphicsOutput>>,
+        ) -> bool {
             let Ok(handles) = bs.locate_handle_buffer(SearchType::from_proto::<PciIo>()) else {
                 uefi::println!("Medien: PciIo-Protokoll nicht auffindbar.");
                 return false;
@@ -1757,7 +1937,7 @@ mod efi {
                         return false;
                     }
                 };
-                return spiele(&mut steuer, mixer, spur, stueck, &vid);
+                return spiele(&mut steuer, mixer, spur, stueck, &vid, film, leinwand);
             }
             uefi::println!("Medien: kein HDA-Controller — Stueck unbelauscht.");
             false
@@ -1768,14 +1948,26 @@ mod efi {
         /// Mischer ab — der DMA sieht nur Mischwerk. Gepocht wird, bis der
         /// Verzehrszaehler (Umlaeufe mal Ringlaenge + LPIB) das Stueck
         /// ganz verschlungen hat; erst dann ist der letzte Rahmen wirklich
-        /// durch den Controller geflossen.
+        /// durch den Controller geflossen. Seit M3-6 haelt dieselbe
+        /// Schleife den Film: was der DMA verzehrt hat, stellt die Blende.
         fn spiele(
             steuer: &mut Steuerwerk<UefiGeraet<'_>>,
             mixer: &mut Mixer,
             spur: u32,
             stueck: &Wav,
             vid: &str,
+            mut film: Option<&mut Film>,
+            mut leinwand: Option<&mut ScopedProtocol<'_, GraphicsOutput>>,
         ) -> bool {
+            // Wo die Blenden haengen: an der Stelle, die spaeter auch die
+            // Filmkarte nennt — Raterei gibt es nicht.
+            let filmort = match (film.as_ref(), leinwand.as_ref()) {
+                (Some(_), Some(g)) => {
+                    let (sw, sh) = g.current_mode_info().resolution();
+                    film_layout(sw, sh).map(|(kx, ky)| (kx + FILM_BILD_X, ky + FILM_BILD_Y))
+                }
+                _ => None,
+            };
             let mut spieler = Spieler::neu(stueck);
             let inhalt_b = stueck.rahmen_zahl().saturating_mul(4).max(1); // Stereo 16 Bit
             let mut fuellen = |ziel: &mut [u8]| {
@@ -1822,6 +2014,16 @@ mod efi {
                         let verzehrt = u64::from(s.umlaeufe).saturating_mul(u64::from(PUFFER_B))
                             + u64::from(s.lpib);
                         stand = Some(s);
+                        // M3-6: derselbe Zaehler fuer Ton und Bild —
+                        // was der DMA verzehrt hat, stellt die Blende um.
+                        if let (Some(f), Some(g), Some((x, y))) =
+                            (film.as_mut(), leinwand.as_mut(), filmort)
+                        {
+                            let proben = verzehrt / 4; // Stereo-Rahmen, 16 Bit
+                            while let Some(i) = f.naechste(proben) {
+                                zeige_blende(g, &f.bilder[i], x, y);
+                            }
+                        }
                         if verzehrt >= inhalt_b as u64 {
                             fertig = true;
                         }
@@ -1869,27 +2071,11 @@ mod efi {
         }
 
         /// Die Spielerkarte (M3-5 Screenshot-Beweis): mittig auf die freie
-        /// Flaeche, Goldbalken ganz — das Stueck ist durch. Sie ist der
-        /// allerletzte Blt des Bootes; jede Meldung dazu geht vorher raus,
-        /// denn jedes spaetere println setzt Firmware-Text auf die gemalten
-        /// Pixel. Fehlt die Leinwand, fehlt nur die Karte — der Ton bleibt.
-        fn spieler_karte(bs: &BootServices, titel: &str) {
-            let Ok(handles) = bs.locate_handle_buffer(SearchType::from_proto::<GraphicsOutput>())
-            else {
-                uefi::println!("Medien: Spielerkarte ohne Leinwand — kein GOP-Protokoll.");
-                return;
-            };
-            let mut leinwand = None;
-            for &handle in handles.iter() {
-                if let Ok(gop) = bs.open_protocol_exclusive::<GraphicsOutput>(handle) {
-                    leinwand = Some(gop);
-                    break;
-                }
-            }
-            let Some(mut gop) = leinwand else {
-                uefi::println!("Medien: Spielerkarte ohne Leinwand — GOP nicht oeffnbar.");
-                return;
-            };
+        /// Flaeche, Goldbalken ganz — das Stueck ist durch. Sie malt vor
+        /// der Filmkarte; beide zusammen sind der Schlusspunkt, denn
+        /// jedes spaetere println setzt Firmware-Text auf die gemalten
+        /// Pixel. Fehlt die Leinwand, fehlen die Karten — der Ton bleibt.
+        fn spieler_karte(gop: &mut GraphicsOutput, titel: &str) {
             let (sw, sh) = gop.current_mode_info().resolution();
             if sw < KARTE_B + 8 || sh < KARTE_H + 8 {
                 uefi::println!("Medien: Spielerkarte passt nicht auf {sw}x{sh}.");
@@ -1930,6 +2116,84 @@ mod efi {
                 .is_err()
             {
                 uefi::println!("Medien: Spielerkarte — GOP wies den Blt ab.");
+            }
+        }
+
+        /// Die Filmkarte (M3-6 Screenshot-Beweis): letzte Blende im
+        /// Maßstab 2×, Kopf- und Fortschrittszeile, Rand — und die
+        /// serielle Zeile nennt das Blauprobe-Pixel, damit das Boot-
+        /// Skript die Lage nicht rät, sondern abliest. Sie ist der
+        /// allerletzte Blt des Bootes.
+        fn film_karte(gop: &mut GraphicsOutput, film: &Film) {
+            let (sw, sh) = gop.current_mode_info().resolution();
+            let Some((kx, ky)) = film_layout(sw, sh) else {
+                uefi::println!("Medien: Filmkarte passt nicht auf {sw}x{sh}.");
+                return;
+            };
+            let Some(letzte) = film.bilder.last() else {
+                return;
+            };
+            let (bw, bh) = (
+                usize::from(letzte.breite) * FILM_SKALA,
+                usize::from(letzte.hoehe) * FILM_SKALA,
+            );
+            if FILM_BILD_X + bw + 10 > FILM_KARTE_B || FILM_BILD_Y + bh + 16 > FILM_KARTE_H {
+                uefi::println!("Medien: Film {bw}x{bh} passt nicht in die Karte.");
+                return;
+            }
+            let mut flaeche = Flaeche::neu(FILM_KARTE_B as u32, FILM_KARTE_H as u32, KOERPER);
+            flaeche.rand(0, 0, FILM_KARTE_B as u32, FILM_KARTE_H as u32, RAND);
+            flaeche.text(10, 8, "ROSS FILM", TEXT);
+            let zeile = format!(
+                "Blende {}/{} - alle {} Proben",
+                film.grenzen.len().min(film.takt.anzahl()),
+                film.takt.anzahl(),
+                film.takt.schritt()
+            );
+            flaeche.text(10, (FILM_BILD_Y + bh + 6) as u32, &zeile, FOKUS);
+            let mut puffer = vec![BltPixel::new(0, 0, 0); FILM_KARTE_B * FILM_KARTE_H];
+            for y in 0..FILM_KARTE_H {
+                for x in 0..FILM_KARTE_B {
+                    if let Some([r, g, b, _]) = flaeche.pixel(x as u32, y as u32) {
+                        puffer[y * FILM_KARTE_B + x] = BltPixel::new(r, g, b);
+                    }
+                }
+            }
+            // Das Bild liegt über der Fläche — dieselbe 2×-Nearest-
+            // Nachbar-Skalierung wie beim Abspiel.
+            for j in 0..usize::from(letzte.hoehe) {
+                for i in 0..usize::from(letzte.breite) {
+                    let o = (j * usize::from(letzte.breite) + i) * 3;
+                    let p = BltPixel::new(letzte.rgb[o], letzte.rgb[o + 1], letzte.rgb[o + 2]);
+                    for dy in 0..FILM_SKALA {
+                        for dx in 0..FILM_SKALA {
+                            puffer[(FILM_BILD_Y + j * FILM_SKALA + dy) * FILM_KARTE_B
+                                + FILM_BILD_X
+                                + i * FILM_SKALA
+                                + dx] = p;
+                        }
+                    }
+                }
+            }
+            // Blauprobe: Mitte des 2×-Blocks von Quel pixel (2,20) — bei
+            // film-2.jpg das blaue Band (50,70,200), zur Hälfte übermalt
+            // vom Band, immerhin dominiert Blau. Das Skript prüft Dominanz,
+            // nicht Exaktheit: JPEG ist verlustbehaftet.
+            let px = kx + FILM_BILD_X + 2 * FILM_SKALA + 1;
+            let py = ky + FILM_BILD_Y + 20 * FILM_SKALA + 1;
+            uefi::println!(
+                "Medien: Filmkarte gemalt — {FILM_KARTE_B}x{FILM_KARTE_H} bei ({kx},{ky}), Blauprobe bei ({px},{py})."
+            );
+            if gop
+                .blt(BltOp::BufferToVideo {
+                    buffer: &puffer,
+                    src: BltRegion::Full,
+                    dest: (kx, ky),
+                    dims: (FILM_KARTE_B, FILM_KARTE_H),
+                })
+                .is_err()
+            {
+                uefi::println!("Medien: Filmkarte — GOP wies den Blt ab.");
             }
         }
     }

@@ -243,6 +243,13 @@ def ton_wav(rate: int = 8000, dauer: float = 0.25, freq: float = 440.0, amp: int
 
 TON = ton_wav()
 
+# M3-6 Filmrahmen: drei JPEG-Bilder (64x48) aus dem eigenen Schreib-
+# partner scripts/mkmjpeg.py — dieselben Bytes, die als Goldproben in
+# rossvideo/testfixtures liegen. Der Ross-Decoder muss sie treffen.
+import mkmjpeg  # noqa: E402
+
+FILM = [mkmjpeg.jpeg(64, 48, mkmjpeg.balken(i * 8, 64, 48)) for i in range(3)]
+
 # FS-Baum: Inodes, Verweise, Verzeichniseintraege, Extents.
 fs_eintraege = [
     ((256, T_INODE, 0), inode(S_IFDIR | 0o755, 4096, 4)),
@@ -252,12 +259,18 @@ fs_eintraege = [
     ((256, T_DIR_ITEM, name_hash(b"hallo.txt")), dir_item(258, b"hallo.txt")),
     ((256, T_DIR_ITEM, name_hash(b"daten.bin")), dir_item(259, b"daten.bin")),
     ((256, T_DIR_ITEM, name_hash(b"ton.wav")), dir_item(261, b"ton.wav")),
+    ((256, T_DIR_ITEM, name_hash(b"film-0.jpg")), dir_item(262, b"film-0.jpg")),
+    ((256, T_DIR_ITEM, name_hash(b"film-1.jpg")), dir_item(263, b"film-1.jpg")),
+    ((256, T_DIR_ITEM, name_hash(b"film-2.jpg")), dir_item(264, b"film-2.jpg")),
     ((256, T_DIR_INDEX, 1), dir_item(256, b".")),
     ((256, T_DIR_INDEX, 2), dir_item(256, b"..")),
     ((256, T_DIR_INDEX, 3), dir_item(257, b"unter")),
     ((256, T_DIR_INDEX, 4), dir_item(258, b"hallo.txt")),
     ((256, T_DIR_INDEX, 5), dir_item(259, b"daten.bin")),
     ((256, T_DIR_INDEX, 6), dir_item(261, b"ton.wav")),
+    ((256, T_DIR_INDEX, 7), dir_item(262, b"film-0.jpg")),
+    ((256, T_DIR_INDEX, 8), dir_item(263, b"film-1.jpg")),
+    ((256, T_DIR_INDEX, 9), dir_item(264, b"film-2.jpg")),
     ((257, T_INODE, 0), inode(S_IFDIR | 0o755, 4096, 2)),
     ((257, T_INODE_REF, 256), inode_ref(1, b"unter")),
     ((257, T_DIR_ITEM, name_hash(b"..")), dir_item(256, b"..")),
@@ -275,6 +288,15 @@ fs_eintraege = [
     ((261, T_INODE, 0), inode(S_IFREG | 0o644, len(TON), 1)),
     ((261, T_INODE_REF, 256), inode_ref(6, b"ton.wav")),
     ((261, T_EXTENT_DATA, 0), file_extent_inline(TON)),
+    ((262, T_INODE, 0), inode(S_IFREG | 0o644, len(FILM[0]), 1)),
+    ((262, T_INODE_REF, 256), inode_ref(7, b"film-0.jpg")),
+    ((262, T_EXTENT_DATA, 0), file_extent_inline(FILM[0])),
+    ((263, T_INODE, 0), inode(S_IFREG | 0o644, len(FILM[1]), 1)),
+    ((263, T_INODE_REF, 256), inode_ref(8, b"film-1.jpg")),
+    ((263, T_EXTENT_DATA, 0), file_extent_inline(FILM[1])),
+    ((264, T_INODE, 0), inode(S_IFREG | 0o644, len(FILM[2]), 1)),
+    ((264, T_INODE_REF, 256), inode_ref(9, b"film-2.jpg")),
+    ((264, T_EXTENT_DATA, 0), file_extent_inline(FILM[2])),
     ((260, T_INODE, 0), inode(S_IFREG | 0o644, len(TIEF), 1)),
     ((260, T_INODE_REF, 257), inode_ref(3, b"tief.txt")),
     ((260, T_EXTENT_DATA, 0), file_extent_inline(TIEF)),

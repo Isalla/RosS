@@ -41,9 +41,13 @@ Screenshot bewiesen.
    Spielerkarte als letzter Blt mit Pixelprobe — Boot Exit 0
    ([docs/15](docs/15-media-pfad.md)). Stream über M3-4 folgt mit dem
    ersten Gegenstellen-Verbraucher.
-6. **M3-6 — `rossvideo`: GOP-Pfad.** Intra-Frame-Decoder (MJPEG-
+6. **M3-6 — `rossvideo`: GOP-Pfad.** ✅ Intra-Frame-Decoder (MJPEG-
    Teilmenge) + Chronometer-Sync auf `audio`-Takt; Abnahme: bewegtes
-   Bild mit syncronem Ton am Screenshot-Stichprobe.
+   Bild mit syncronem Ton am Screenshot-Stichprobe — drei
+   JPEG-Blenden von der Btrfs-Root (Zweit-Implementierung
+   `scripts/mkmjpeg.py`, 10 Goldproben), Blendenwechsel am
+   Audio-Verzehrszähler, Filmkarte als letzter Blt mit Blauprobe,
+   Boot Exit 0 ([docs/16](docs/16-video-pfad.md)).
 7. **M3-7 — Installer + Ersteinrichtung + Login (§10).** Ross-Layout
    auf leere Platte (GPT+Slots+Depot über den eigenen NVMe-Schreibweg
    M2-12), geleiteter Flow (Disk → Admin → Nutzer/Rollen → Zeit/Land →

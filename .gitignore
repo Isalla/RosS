@@ -8,3 +8,6 @@
 
 # temporäres
 *.tmp
+
+# Python-BYTEcode aus den Fixture-Skripten
+__pycache__/

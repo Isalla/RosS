@@ -79,6 +79,9 @@ fn wurzel_verzeichnis_zeigt_alle_eingaenge() {
             b"hallo.txt".as_slice(),
             b"daten.bin".as_slice(),
             b"ton.wav".as_slice(),
+            b"film-0.jpg".as_slice(),
+            b"film-1.jpg".as_slice(),
+            b"film-2.jpg".as_slice(),
         ],
         "DIR_INDEX-Reihenfolge"
     );
@@ -92,6 +95,14 @@ fn wurzel_verzeichnis_zeigt_alle_eingaenge() {
             b"daten.bin" => {
                 assert_eq!(e.art, Art::Datei);
                 assert_eq!(e.groesse, 4096);
+            }
+            b"film-0.jpg" | b"film-2.jpg" => {
+                assert_eq!(e.art, Art::Datei);
+                assert_eq!(e.groesse, 720);
+            }
+            b"film-1.jpg" => {
+                assert_eq!(e.art, Art::Datei);
+                assert_eq!(e.groesse, 723);
             }
             _ => {}
         }
@@ -242,4 +253,43 @@ fn ton_wav_liest_und_rossmedia_dekodiert_ihn() {
     assert!(sp.ist_fertig());
     // Ein 440-Hz-Sinus ueber exakt 2000 Samples: mittlere Leistung > 0.
     assert!(summe_quadrat / (gesamt as i64) > 1_000_000);
+}
+
+/// M3-6: Die Filmrahmen auf der Goldplatte — derselbe Treffpunkt wie bei
+/// ton.wav, nur für Bilder: rossbtrfs liest die Bytes, rossvideo malt die
+/// Pixel, und zwei Rahmen zeigen Bewegung an der benannten Sonde.
+#[test]
+fn film_liest_und_rossvideo_dekodiert_ihn() {
+    let fs = gold();
+    let mut bilder = Vec::new();
+    for (name, groesse) in [
+        ("/film-0.jpg", 720usize),
+        ("/film-1.jpg", 723),
+        ("/film-2.jpg", 720),
+    ] {
+        let i = fs.info(name).expect("film ist da");
+        assert_eq!(i.art, Art::Datei);
+        assert_eq!(i.groesse as usize, groesse, "{name} groesse");
+        let mut puffer = vec![0u8; 4096];
+        let n = fs.lies_datei(name, &mut puffer).expect("inline-jpeg");
+        assert_eq!(n, groesse, "{name} vollstaendig");
+        bilder
+            .push(rossvideo::dekodieren(&puffer[..n]).expect("ross-dekodiert-seinen-eigenen-film"));
+    }
+    for b in &bilder {
+        assert_eq!((b.breite, b.hoehe), (64, 48));
+    }
+    // Bewegung: dieselbe Sonde (2,6) ist in Rahmen 0 rot, in Rahmen 2
+    // gruen — die Baender wandern, der Decoder sieht es.
+    let (r0, g0, b0) = bilder[0].pixel(2, 6);
+    assert!(
+        r0 > 150 && g0 < 90 && b0 < 90,
+        "0 oben nicht rot: {r0},{g0},{b0}"
+    );
+    let (r2, g2, b2) = bilder[2].pixel(2, 6);
+    assert!(g2 > 120 && r2 < 90, "2 oben nicht gruen: {r2},{g2},{b2}");
+    assert!(
+        bilder[0].unterschied(&bilder[2]).unwrap() > 20,
+        "kein unterschied"
+    );
 }
