@@ -1,0 +1,12 @@
+[package]
+name = "rossai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ross KI-Kern (M4, §13/§22): GGUF-Container (llama-kompatibel), Quanttypen, BPE, Vorwaertspfad, Sammler — reine no_std-Logik, CPU-only, host-geprueft."
+
+[lib]
+name = "rossai"
+path = "src/lib.rs"
+
+[dependencies]

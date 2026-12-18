@@ -1,0 +1,54 @@
+# M4 — KI-Modul (CPU-only): Arbeitspakete
+
+Ziel aus docs/00 §13/§22: **`ai.inference` (CPU-only) + Modell-Store +
+Auswahl**; ab hier sind Screenreader und Sprachsteuerung (§21) möglich.
+Andocken muss in beiden Formen (§22): Ross-nativ über den Broker (Ports,
+Capability `ai.inference`, befristete Session, Quota) und OpenAI-kompatibel
+(Loopback-Endpunkt) — derselbe Vertrag, zwei Türen.
+
+## Die Ersetzung, ehrlich benannt
+
+docs/00 nennt als Backend „llama.cpp". Das ist C/C++ und widerspricht den
+Ross-Gesetzen (keine Fremd-Crates, keine Fremd-Bauten, GPL-3.0-only im
+Workspace — § „Werkzeuge"). Ross baut deshalb, wie bei jedem Treiber seit
+M0, **den Mechanismus selbst**: ein Inferenz-Kern in Rust, der das
+**llama-kompatible GGUF-Format** liest und die llama-Architektur
+(RMSNorm, RoPE, GQA, SwiGLU) auf CPU ausführt. Was „llama.cpp" heißt,
+bedeutet für Ross: **gleiche Modelle (GGUF), gleicher Vertrag (Port),
+eigene Maschine.** Ein echter llama.cpp-Fremdbuild bleibt möglich, sobald
+der Nutzer ihn freigibt — er wäre dann ein Modul wie jedes andere; die
+Abnahme hängt nicht daran.
+
+## Arbeitspakete (Reihenfolge ist Pflicht)
+
+| # | Paket | Beweis |
+|---|---|---|
+| M4-1 | **GGUF-Container-Leser** (`rossai::gguf`): Kopf, KV (alle 13 Werte, verschachtelte Listen), Tensor-Tafel; streng, panikfrei, grenzübprüft | Host-Goldproben: Roundtrip, Stutzen auf jeder Bytegrenze, Bit-Fehlwurf, übertriebene Zahlen, Fremdfassung |
+| M4-2 | **Quanttypen**: Blockgrößen und Dequantisierung F32/F16/Q4_0/Q8_0 (+ K2-K nicht nötig für M4-Fixmodelle), Punktwinkel gegen eine per Hand gerechnete Referenz | Host-Goldproben: bekannte Blöcke, Konsistenz quant→dequant gegen F32-Grenzfehler |
+| M4-3 | **BPE-Tokenizer** aus GGUF-Metadaten (Vokabel, Scores, Token-Typen; Stückelung nach llama-Art ohne Regex-Engine — endlicher Automat aus `tokenizer.ggml.pre`-Fallen) | Host: Roundtrip „in → Stücken → Token → zurück in Text" an einer gebauten Mini-Vokabel |
+| M4-4 | **Vorwärts-Pfad**: Embedding, RMSNorm, RoPE, GQA-Attention, SwiGLU-FFN, Output-Kopf; Schichten aus der Tensor-Tafel | Host: selbstgebautes Mini-GGUF (seedierte Gewichte) — Logits byte-genau gepinnt (Selbstkonsistenz, kein Zufall) |
+| M4-5 | **Sammler + Schleife**: greedy und temperatur-getopft (Pinntests), Generierung mit Budget (Token, Wandzeit, Abbruch) | Host: Generierung terminates immer; Pinntest-Ausgabe fest |
+| M4-6 | **Modell-Store + Auswahl**: `/Modelle` auf der Btrfs-Root wie `/Pakete` (M3-9), Kopf wird gelesen (Größe, Architektur, Vokabellänge), CLI `modell zeigen/setzen` (§18-Parität), Auswahl-Karte | Boot: Store-Zeile im Protokoll, Auswahl an Karte UND Konsole, gleiches Wort |
+| M4-7 | **Port `ai.inference`**: Broker-Sitzung mit Capability-Prüfung und Quota (Token je Minute je Identität), Erststart-Consent (§20/§22: welches Modell, lokal), Widerruf | Host: Broker-Regeln als Goldproben (Antrag, Sitte, Quota-Stopp, Kein-Modell-Weg verweigert höflich) |
+| M4-8 | **OpenAI-kompatibler Endpunkt** (loopback über rossnet-TCP): `POST /v1/chat/completions` → Antworten-JSON; Antwort = Daten, nie Befehl (§22) | Boot: ein Request durch den echten Stapel, Antwort im Protokoll; Host: Leser/Parser-Goldproben |
+
+Abnahme M4 = M4-1 bis M4-8 bewiesen (Host-Tore + Volltrieb-Tore) +
+Gate (§13). Screenreader/TTS/STT (§21) sind **Folge** von M4, nicht Teil
+der Abnahme — „ab hier möglich" steht in docs/00, und die Modelle dafür
+(piper-artige Stimmen, Whisper-artiges STT) folgen als M4-Anträge des
+Nutzers oder mit M5.
+
+## Ehrliche Grenzen
+
+- **CPU-only heißt langsam**: unter QEMU-TCG läuft ein Mini-Modell
+  deterministisch, ein 1-MiB-Fixmodell ebenfalls; ein reales
+  Assistant-Modell (≥ 0.5 B Parameter) braucht echten Blechbau oder M5.
+  Die Tore beweisen die MECHANIK, nicht die Modellgüte — wie bei der
+  Krypto (docs/08): Struktur real, Inhalt austauschbar.
+- **Kein Modell-Download in M4**: Modelle kommen wie Pakete über Scheibe
+  und Depot ins Bild; Netz-Weg (§9) braucht erst die Freigabe der
+  Krypto-Backend. Ein Modell ist ein Datenpaket, seine Pruefung laeuft
+  ueber dieselbe Kette wie ein Modul (Ross-Container, GGUF-Rumpf).
+- **Quota ist Budget, nicht Sicherheit**: sie schützt die Wandzeit, nicht
+  den Speicher gegen jedes Modell; das Seitenkonto (docs/09) bleibt die
+  harte Grenze.
