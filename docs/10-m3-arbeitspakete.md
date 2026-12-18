@@ -69,7 +69,20 @@ Screenshot bewiesen.
    auch im Fehlerfall, kein Blindnachschlag; kein `Clone`, eigenes
    `Debug` ohne Klartext, `Drop` ueberdeckt die Klartextfelder);
    9 Goldproben.
-   **M3-7c** Login Konsole + grafisch + `login.wav`,
+   **M3-7c** ✅ `anmeldung` — Login-Maschine als reiner Zeichen-Automat
+   (Konsole und Desktop teilen dieselbe Maschine, §18; Nutzerfeld nur im
+   Zeichenset der Kontonamen; Verriegelung nach 5 Fehlschlaegen bis
+   Neustart; Kennwortfelder bei Erfolg, Escape und Aufgabe mit Nullen
+   ueberdeckt, `Debug` ohne Klartext), Kernel-Andock: Kontentop-Findeweg
+   ueber BlockIO → UefiDisk → Slot-Plan → State-LBA, Login-Karte 360×96
+   mittig (Caret als Block, Punkte statt Kennwort, Statuszeile) oder
+   Konsolen-Echo, `login.wav` nach gelungener Anmeldung durch denselben
+   DMA-Weg wie der Beweiston (Wanduhr-Budget jetzt Aufrufer-Sache: 12 s),
+   Schlusskarte als letzter Blt. Goldbild: `scripts/mkbtrfs.py --login`
+   legt die WAV als erstes mehrsektriges REG-Extent ab (451
+   Pruefsummen-Steine, Bild waechst auf 5 MiB) — eine gebogene Byte bricht
+   mit `Pruefsumme`; 5 Goldproben der Anschlagtafel
+   ([docs/17](docs/17-anmeldung-und-login.md)).
    **M3-7d** Boot-Beweis auf leerer Platte.
 8. **M3-8 — Rescue-Mini-Build (§9).** `rossrecovery` als eigener
    signierter Build + geschützter Boot-Eintrag: Hauptsystem ro

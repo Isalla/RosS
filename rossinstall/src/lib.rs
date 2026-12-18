@@ -21,6 +21,7 @@ use alloc::vec::Vec;
 use rossblk::gpt::{self, PartSpec};
 use rossblk::{plan, zustand::Bootzustand, BlockDevice, Guid, LBA_BYTES};
 
+pub mod anmeldung;
 pub mod fluss;
 pub mod kdf;
 pub mod nutzer;

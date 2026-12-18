@@ -94,7 +94,13 @@ Controller).
 > bewegte Bilder: drei JPEG-Blenden von der Btrfs-Root durch eigenen
 > Intra-Decoder, Blendengrenzen am Audio-Verzehrszähler — ein Zähler
 > für Ton und Bild — und die Filmkarte als letzter Blt mit Blauprobe
-> im Screenshot ([docs/16](docs/16-video-pfad.md)); der Paketplan für M3
+> im Screenshot ([docs/16](docs/16-video-pfad.md)); seit M3-7c hat Ross
+> eine eigene Anschlagtafel: dieselbe Login-Maschine bedient Konsole und
+> Karte, prüft gegen das Kontentop der State-Partition und verriegelt nach
+> fünf Fehlschlägen bis zum Neustart — nach gelungener Anmeldung spielt
+> `login.wav` von der Btrfs-Root (erstes mehrsektriges EXTENT im Goldbild,
+> 451 Prüfsummen-Steine), der Boot-Beweis auf leerer Platte steht noch aus
+> ([docs/17](docs/17-anmeldung-und-login.md)); der Paketplan für M3
 > steht in [docs/10](docs/10-m3-arbeitspakete.md).
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
 > (auch [auf Englisch](docs/00-zielbild-en.md)); Details:
@@ -113,7 +119,8 @@ Controller).
 > [`docs/13-desktop-andock.md`](docs/13-desktop-andock.md),
 > [`docs/14-udp-ring.md`](docs/14-udp-ring.md),
 > [`docs/15-media-pfad.md`](docs/15-media-pfad.md),
-> [`docs/16-video-pfad.md`](docs/16-video-pfad.md).
+> [`docs/16-video-pfad.md`](docs/16-video-pfad.md),
+> [`docs/17-anmeldung-und-login.md`](docs/17-anmeldung-und-login.md).
 
 ## Was Ross anders macht
 

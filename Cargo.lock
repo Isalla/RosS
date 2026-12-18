@@ -77,6 +77,7 @@ dependencies = [
  "rossbtrfs",
  "rossdisplay",
  "rosshda",
+ "rossinstall",
  "rosslib",
  "rossmedia",
  "rossmod",

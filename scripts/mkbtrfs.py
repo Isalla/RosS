@@ -21,7 +21,14 @@ Layout (alles SINGLE, ein Geraet, CRC32C, unkomprimiert):
 Deterministisch: feste Ids, Zeiten null, keine Zufallszahlen — dasselbe
 Skript baut bei jedem Aufruf bytegleich dasselbe Bild.
 
-Nutzung:  python3 scripts/mkbtrfs.py [--v2] [<out.img>]  (Default: .tools/boot/btrfs.img)
+Nutzung:  python3 scripts/mkbtrfs.py [--v2] [--login <login.wav>] [<out.img>]
+(Default: .tools/boot/btrfs.img)
+
+Mit --login wandert eine echte WAV-Datei (PCM, Ross' login.wav von M3-7)
+als zweites REG-Extent ins Bild: Inode, Verzeichniseintrag, Pruefsummen-
+Steine ueber jeden Sektor, Daten jenseits der 2-MiB-Marke. Das Bild waechst
+dafuer auf 4 MiB — die Root-Partition (6 MiB) traegt es. Ohne die Flagge
+bleibt das Bild byte fuer byte das alte (Goldbeweis M2/M3).
 """
 
 import os
@@ -32,6 +39,13 @@ import sys
 # gleiches Geruest, anderer Dateitext. Deterministisch wie alles hier.
 ARGE = sys.argv[1:]
 V2 = "--v2" in ARGE
+LOGIN = None  # WAV-Pfad, wenn --login gesetzt ist
+if "--login" in ARGE:
+    _stelle = ARGE.index("--login")
+    if _stelle + 1 >= len(ARGE):
+        sys.exit("--login braucht den Pfad zur WAV-Datei")
+    LOGIN = ARGE[_stelle + 1]
+    del ARGE[_stelle : _stelle + 2]
 POSIS = [a for a in ARGE if not a.startswith("--")]
 
 # ---------------------------------------------------------------- Konstanten
@@ -63,7 +77,15 @@ S_IFREG = 0o100000
 
 SEKTOREN = 4096
 KNOTEN = 16384  # nodesize
-DISK_GROESSE = 3 * 1024 * 1024
+# Mit --login waechst das Bild auf 5 MiB: die Login-WAV (1,8 MB) zieht
+# einen dritten DATA-Chunk hinter sich her. Die Root-Partition (6 MiB)
+# traegt beides; ohne Flagge bleibt alles beim alten 3-MiB-Bild.
+W3 = 3 << 20
+LOGIN_LEN = 0  # gepolsterte Extentlaenge der Login-WAV (0 = kein Bild)
+if LOGIN is not None:
+    DISK_GROESSE = 5 * 1024 * 1024
+else:
+    DISK_GROESSE = 3 * 1024 * 1024
 W1 = 1 << 20
 W2 = 2 << 20
 
@@ -167,9 +189,9 @@ def root_item(bytenr: int, dirid: int = 0) -> bytes:
     return bytes(s)
 
 
-def chunk(streifen_offset: int, typ: int) -> bytes:
+def chunk(streifen_offset: int, typ: int, laenge: int = W1) -> bytes:
     s = bytearray(CHUNK_FIX + STREIFEN_GROESSE)
-    struct.pack_into("<Q", s, 0, W1)  # length
+    struct.pack_into("<Q", s, 0, laenge)  # length
     struct.pack_into("<Q", s, 8, 1)  # owner
     struct.pack_into("<Q", s, 16, 65536)  # stripe_len
     struct.pack_into("<Q", s, 24, typ)
@@ -250,6 +272,23 @@ import mkmjpeg  # noqa: E402
 
 FILM = [mkmjpeg.jpeg(64, 48, mkmjpeg.balken(i * 8, 64, 48)) for i in range(3)]
 
+# M3-7: das login.wav — der Greeting-Klang, den der Player nach gelungener
+# Anmeldung spielt. Es ist die einzige Datei im Bild, die als REG-Extent
+# (nicht inline) wohnt und deren PruefsummenStein jeden einzelnen Sektor
+# deckt: 1,8 MB durch den csum-geprueften Weg. Determinismus: die Bytes
+# kommen aus einer Datei im Repo (scripts/fixtures/login.wav), nicht aus
+# dem Zufall — dasselbe Skript, dieselbe WAV, dasselbe Bild.
+LOGIN_DATEN = b""
+LOGIN_GEPOLSTERT = b""
+if LOGIN is not None:
+    with open(LOGIN, "rb") as fh:
+        LOGIN_DATEN = fh.read()
+    if len(LOGIN_DATEN) < 44 or LOGIN_DATEN[:4] != b"RIFF" or LOGIN_DATEN[8:12] != b"WAVE":
+        sys.exit(f"{LOGIN}: keine WAV — login.wav braucht einen RIFF/WAVE-Kopf")
+    REST = (len(LOGIN_DATEN) + SEKTOREN - 1) // SEKTOREN * SEKTOREN
+    LOGIN_GEPOLSTERT = LOGIN_DATEN + bytes(REST - len(LOGIN_DATEN))
+    LOGIN_LEN = REST
+
 # FS-Baum: Inodes, Verweise, Verzeichniseintraege, Extents.
 fs_eintraege = [
     ((256, T_INODE, 0), inode(S_IFDIR | 0o755, 4096, 4)),
@@ -307,6 +346,34 @@ chunk_eintraege = [
     ((3, T_CHUNK_ITEM, W2), chunk(W2, 1)),  # DATA
 ]
 
+csum_eintraege = [
+    ((7, T_EXTENT_CSUM, W2), struct.pack("<I", crc32c(DATEN_MUSTER))),
+]
+
+if LOGIN is not None:
+    # Drittes DATA-Chunk bei 3 MiB, einen MiB-Puffer hinter der WAV-Ladeflaeche
+    # (Extent 2 * 1024 * 1024 = 2 MiB Kapazitaentz — deckt die gepolsterte WAV).
+    chunk_eintraege.append(((3, T_CHUNK_ITEM, W3), chunk(W3, 1, laenge=2 << 20)))
+    # Ein Csum-Stein deckt, in Btrfs-Art, eine zusammenhaengende Folge von
+    # Sektoren ab: hier einer pro Sektor der login.wav.
+    LOGIN_CSUMS = b"".join(
+        struct.pack(
+            "<I",
+            crc32c(LOGIN_GEPOLSTERT[s : s + SEKTOREN]),
+        )
+        for s in range(0, LOGIN_LEN, SEKTOREN)
+    )
+    csum_eintraege.append(((7, T_EXTENT_CSUM, W3), LOGIN_CSUMS))
+    fs_eintraege.extend(
+        [
+            ((256, T_DIR_ITEM, name_hash(b"login.wav")), dir_item(265, b"login.wav")),
+            ((256, T_DIR_INDEX, 10), dir_item(265, b"login.wav")),
+            ((265, T_INODE, 0), inode(S_IFREG | 0o644, len(LOGIN_DATEN), 1)),
+            ((265, T_INODE_REF, 256), inode_ref(10, b"login.wav")),
+            ((265, T_EXTENT_DATA, 0), file_extent_reg(W3, LOGIN_LEN)),
+        ]
+    )
+
 root_eintraege = [
     ((1, T_ROOT_ITEM, 1), root_item(W1 + 1 * KNOTEN)),  # Root-Baum selbst
     ((3, T_ROOT_ITEM, 1), root_item(W1 + 0 * KNOTEN)),  # Chunk-Baum
@@ -314,13 +381,11 @@ root_eintraege = [
     ((7, T_ROOT_ITEM, 1), root_item(W1 + 3 * KNOTEN)),  # Csum-Baum
 ]
 
-csum_eintraege = [
-    ((7, T_EXTENT_CSUM, W2), struct.pack("<I", crc32c(DATEN_MUSTER))),
-]
-
 # -------------------------------------------------------------------- Bild
 bild = bytearray(DISK_GROESSE)
 bild[W2 : W2 + SEKTOREN] = DATEN_MUSTER
+if LOGIN is not None:
+    bild[W3 : W3 + LOGIN_LEN] = LOGIN_GEPOLSTERT
 
 for stelle, eintraege, eigentuemer in (
     (W1 + 0 * KNOTEN, chunk_eintraege, 3),
@@ -348,7 +413,7 @@ struct.pack_into("<Q", sb, 72, 1)  # generation
 struct.pack_into("<Q", sb, 80, W1 + 1 * KNOTEN)  # root (Root-Baum)
 struct.pack_into("<Q", sb, 88, W1 + 0 * KNOTEN)  # chunk_root
 struct.pack_into("<Q", sb, 112, DISK_GROESSE)  # total_bytes
-struct.pack_into("<Q", sb, 120, SB_SIZE + 4 * KNOTEN + SEKTOREN)  # bytes_used
+struct.pack_into("<Q", sb, 120, SB_SIZE + 4 * KNOTEN + SEKTOREN + LOGIN_LEN)  # bytes_used
 struct.pack_into("<Q", sb, 128, 6)  # root_dir_objectid
 struct.pack_into("<Q", sb, 136, 1)  # num_devices
 struct.pack_into("<I", sb, 144, SEKTOREN)  # sectorsize
@@ -388,5 +453,7 @@ with open(out, "wb") as fh:
 pruef = crc32c(bild)
 print(
     f"btrfs-Bild gebaut: {out} — {DISK_GROESSE} Bytes, "
-    f"{4} Baeume, {2} Chunks, crc32c={pruef:08X}" + (" (v2)" if V2 else "")
+    f"{4} Baeume, {len(chunk_eintraege)} Chunks, crc32c={pruef:08X}"
+    + (" (v2)" if V2 else "")
+    + (f" + login.wav {len(LOGIN_DATEN)} B" if LOGIN is not None else "")
 )

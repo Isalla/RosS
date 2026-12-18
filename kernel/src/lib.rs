@@ -332,11 +332,11 @@ pub fn storage_selftest() -> Result<&'static str, &'static str> {
 
         const GOLD: &[u8] = include_bytes!("../../rossbtrfs/testfixtures/btrfs_gold.img");
         let fs = Btrfs::oeffnen(GoldBild(GOLD), 0).map_err(|_| "btrfs: mount")?;
-        if fs.superblock().label != b"ROSS-TEST" || fs.chunk_anzahl() != 2 {
+        if fs.superblock().label != b"ROSS-TEST" || fs.chunk_anzahl() != 3 {
             return Err("btrfs: Superblock");
         }
         let eintraege = fs.liste("/").map_err(|_| "btrfs: liste")?;
-        if eintraege.len() != 9 {
+        if eintraege.len() != 10 {
             return Err("btrfs: Wurzeleintraege");
         }
         if !eintraege
@@ -344,6 +344,14 @@ pub fn storage_selftest() -> Result<&'static str, &'static str> {
             .any(|e| e.name == b"daten.bin" && e.art == Art::Datei && e.groesse == 4096)
         {
             return Err("btrfs: daten.bin");
+        }
+        // M3-7: login.wav wohnt als mehrsektriges REG-Extent — der einzige
+        // Dateipfad im Bild, der den vollen csum-geprueften Scheibenweg geht.
+        if !eintraege
+            .iter()
+            .any(|e| e.name == b"login.wav" && e.art == Art::Datei && e.groesse == 1_843_244)
+        {
+            return Err("btrfs: login.wav");
         }
         let mut text = [0u8; 32];
         let n = fs
@@ -369,6 +377,16 @@ pub fn storage_selftest() -> Result<&'static str, &'static str> {
         }
         if fs.lies_datei("/fehlt", &mut block) != Err(BtrfsError::PfadNichtGefunden) {
             return Err("btrfs: fehlender Pfad akzeptiert");
+        }
+        // M3-7: der Greeting-Klang liegt als mehrsektriges REG-Extent —
+        // der einzige Pfad im Bild, der alle 451 Sektoren einzeln gegen
+        // die Pruefsummensteine antreten laesst. 1,8 MB voller csum-Blick.
+        let mut klang = alloc::vec![0u8; 1_843_244];
+        let n = fs
+            .lies_datei("/login.wav", &mut klang)
+            .map_err(|_| "btrfs: login.wav")?;
+        if n != 1_843_244 || &klang[..4] != b"RIFF" || &klang[8..12] != b"WAVE" {
+            return Err("btrfs: login.wav Inhalt");
         }
         // M3-5 Medienkette: der Inline-Ton muss Leser, Decoder und Spieler
         // auch im eingebetteten Bild ueberstehen — wer hier keinen Ton

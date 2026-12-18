@@ -106,6 +106,13 @@ mod efi {
         // Fund wie Fehlschlag werden benannt; der Boot kippt nicht.
         media::medien_nachweis(&mut st);
 
+        // M3-7c: die Anschlagtafel — Anmeldung gegen das Kontentop der
+        // State-Partition (Konsole oder Karte, je nach GOP). Nach gelungener
+        // Anmeldung spielt der Player login.wav von der Btrfs-Root und die
+        // Schlusskarte wird der letzte Blt dieses Bootes. Ohne Kontentop
+        // (Erstinstallation steht noch aus) vertagt Ross ehrlich.
+        anmeldung::anmelde_nachweis(&mut st);
+
         // M0 steht bewusst hier: kein Reboot, kein Panic. Der Scheduler-Rahmen
         // (M1) wird spaeter an dieser Stelle aufgespannt; stall() haelt die
         // Firmware-aetige Kontrolle, ohne die CPU heiss zu drehen.
@@ -1737,6 +1744,8 @@ mod efi {
                 &mut mixer,
                 spur,
                 &stueck,
+                "ton.wav",
+                3_000,
                 film.as_mut(),
                 leinwand.as_mut(),
             );
@@ -1792,6 +1801,53 @@ mod efi {
             }
         }
 
+        /// M3-7: Der Gruessungsklang nach gelungener Anmeldung — derselbe
+        /// Weg wie der Beweiston: lesen, dekodieren, mischen, bis der DMA
+        /// alles verschlungen hat. Ohne Film, ohne Spielerkarte (die
+        /// Login-Karte ist das Schlussbild). Rueckgabe: hat der Controller
+        /// das Stueck wirklich ganz gehoert?
+        pub(super) fn login_klang(bs: &BootServices) -> bool {
+            let Some(daten) = super::disks::datei_lesen(bs, "/login.wav") else {
+                uefi::println!(
+                    "Login: /login.wav auf keiner Btrfs-Root gelesen — Gruessungsklang entfaellt."
+                );
+                return false;
+            };
+            let stueck = match dekodieren(&daten) {
+                Ok(w) => w,
+                Err(f) => {
+                    uefi::println!(
+                        "Login: login.wav verworfen — {f:?}; Gruessungsklang entfaellt."
+                    );
+                    return false;
+                }
+            };
+            uefi::println!(
+                "Login: login.wav gelesen — {} Hz, {} Kanal, {} Rahmen.",
+                stueck.rate,
+                stueck.kanale,
+                stueck.rahmen_zahl()
+            );
+            let liste = AllowList::new().allow(Class::System, &["audio"]);
+            let mut mixer = Mixer::new();
+            let Ok(spur) = mixer.dock(Class::System, &liste, Latency::Buffered) else {
+                uefi::println!(
+                    "Login: der Mischer hat die Spur abgewiesen — Gruessungsklang entfaellt."
+                );
+                return false;
+            };
+            suche_controller(
+                bs,
+                &mut mixer,
+                spur,
+                &stueck,
+                "login.wav",
+                12_000,
+                None,
+                None,
+            )
+        }
+
         /// Der Film auf der Btrfs-Root: drei Inline-JPEGs aus dem Gold-
         /// bild. Fehlt oder taugt auch nur eine Blende, gibt es None
         /// (benannt) — dann laeuft der Ton allein.
@@ -1815,7 +1871,7 @@ mod efi {
 
         /// Die erste oeffnbare GOP — die Leinwand der Karten. Ohne sie
         /// fehlen nur die Karten; Ton und Filmlogik bleiben.
-        fn leinwand(bs: &BootServices) -> Option<ScopedProtocol<'_, GraphicsOutput>> {
+        pub(super) fn leinwand(bs: &BootServices) -> Option<ScopedProtocol<'_, GraphicsOutput>> {
             let Ok(handles) = bs.locate_handle_buffer(SearchType::from_proto::<GraphicsOutput>())
             else {
                 return None;
@@ -1893,11 +1949,16 @@ mod efi {
         /// Der erste HDA-Controller traegt den Beweis; Fund wie
         /// Nicht-Fund bleiben benannt (gleiche PciIo-Naht wie `mod hda`).
         /// Rueckgabe: war das Stueck durch den DMA? (Karten-Erlaubnis)
+        /// `titel` nennt das Stueck in der Meldung, `budget_ms` ist die
+        /// aeusserste Wanduhr — der kurze Beweiston braucht 3 s, der
+        /// 9,6-s-Gruessungsklang (M3-7) bekommt 12 s.
         fn suche_controller(
             bs: &BootServices,
             mixer: &mut Mixer,
             spur: u32,
             stueck: &Wav,
+            titel: &str,
+            budget_ms: u32,
             film: Option<&mut Film>,
             leinwand: Option<&mut ScopedProtocol<'_, GraphicsOutput>>,
         ) -> bool {
@@ -1937,7 +1998,17 @@ mod efi {
                         return false;
                     }
                 };
-                return spiele(&mut steuer, mixer, spur, stueck, &vid, film, leinwand);
+                return spiele(
+                    &mut steuer,
+                    mixer,
+                    spur,
+                    stueck,
+                    &vid,
+                    titel,
+                    budget_ms,
+                    film,
+                    leinwand,
+                );
             }
             uefi::println!("Medien: kein HDA-Controller — Stueck unbelauscht.");
             false
@@ -1956,6 +2027,8 @@ mod efi {
             spur: u32,
             stueck: &Wav,
             vid: &str,
+            titel: &str,
+            budget_ms: u32,
             mut film: Option<&mut Film>,
             mut leinwand: Option<&mut ScopedProtocol<'_, GraphicsOutput>>,
         ) -> bool {
@@ -2006,9 +2079,10 @@ mod efi {
             // Getrieben wird von der Controller-Wanduhr, nicht von
             // Zaehlungen: unter QEMU-TCG vergeht DMA-Verzehr langsamer als
             // jede Schleifenrate, ein Iterations-Zaehler waere ein Rat.
-            // 3 s sind das aeusserste Budget — ein Beweis, der laenger
-            // braucht, ist keiner.
-            for _ in 0..200_000u32 {
+            // Das Wanduhr-Budget setzt der Aufrufer (kurzer Beweis: 3 s;
+            // Gruessungsklang: 12 s) — die Iterationskappe laeuft mit.
+            let kappe = budget_ms.saturating_mul(500).max(200_000);
+            for _ in 0..kappe {
                 match steuer.pumpe(&mut fuellen) {
                     Ok(s) => {
                         let verzehrt = u64::from(s.umlaeufe).saturating_mul(u64::from(PUFFER_B))
@@ -2037,8 +2111,8 @@ mod efi {
                 if fertig {
                     break;
                 }
-                if steuer.wanduhr().wrapping_sub(an) >= 24_000 * 3_000 {
-                    break; // 3 s Wanduhr — mehr Zeit nimmt kein Beweis
+                if steuer.wanduhr().wrapping_sub(an) >= 24_000 * budget_ms {
+                    break; // Wanduhr-Budget — mehr Zeit nimmt kein Beweis
                 }
             }
             steuer.wiedergabe_stoppen();
@@ -2050,7 +2124,7 @@ mod efi {
                 u64::from(s.umlaeufe).saturating_mul(u64::from(PUFFER_B)) + u64::from(s.lpib);
             if verzehrt >= inhalt_b as u64 {
                 uefi::println!(
-                    "Medien ({vid}): ton.wav gespielt — {} Rahmen, {} B von {} B verzehrt, LPIB {}, Umlaeufe {}, Underruns {}.",
+                    "Medien ({vid}): {titel} gespielt — {} Rahmen, {} B von {} B verzehrt, LPIB {}, Umlaeufe {}, Underruns {}.",
                     stueck.rahmen_zahl(),
                     verzehrt,
                     inhalt_b,
@@ -2447,16 +2521,383 @@ mod efi {
         }
     }
 
+    // — Ross Anmeldung (M3-7c) —
+
+    /// Die Anschlagtafel: Anmeldung gegen das Kontentop der State-Partition.
+    ///
+    /// Dieselbe Maschine (`rossinstall::anmeldung`) bedient die Konsole (Text,
+    /// Echo) und den Desktop (Karte uber GOP) — beide Ziele verhalten sich
+    /// identisch (§18), die Entscheidung fllt der host-geprufte Automat, hier
+    /// wohnen nur Andock und Beweis.
+    ///
+    /// Nach gelungener Anmeldung spielt der Player `login.wav` von der
+    /// Btrfs-Root (derselbe DMA-Weg wie der Beweiston aus M3-5) und die
+    /// Schlusskarte ist der letzte Blt des Bootes — der Pixelbeweis von M3-7d
+    /// sitzt genau auf ihr.
+    mod anmeldung {
+        use super::{vec, BltOp, BltPixel, BltRegion, GraphicsOutput};
+        use alloc::format;
+        use alloc::string::{String, ToString};
+        use alloc::vec::Vec;
+        use rossblk::{gpt, plan, BlockDevice};
+        use rossdisplay::{Flaeche, DUNKEL, FOKUS, KOERPER, RAND, TEXT};
+        use rossinstall::anmeldung::{Anmeldung, Ereignis, Feld, Grund};
+        use rossinstall::nutzer::{Kontentop, KONTO_LBA_ABSTAND};
+        use rossmod::identity::Role;
+        use uefi::prelude::*;
+        use uefi::proto::console::text::Key;
+        use uefi::proto::media::block::BlockIO;
+        use uefi::table::boot::{BootServices, SearchType};
+        use uefi::table::SystemTable;
+
+        /// Zeit fuer die ganze Eingabe: 60 s — das Boot-Skript tippt Name und
+        /// Kennwort per QMP. Kommt nichts, vertagt Ross die Anmeldung und sagt
+        /// es ehrlich (kein Anmeldeautomat, der etwas raeet).
+        const BUDGET_MS: u64 = 60_000;
+        /// Poll-Abstand: stall in 100-ns-Einheiten (10 ms).
+        const POLL: usize = 100_000;
+        /// Poll-Fortschritt in ms — der Zaehler, der BUDGET_MS errechnet.
+        const SCHRITT_MS: u64 = 10;
+        /// Login-Karte in Pixeln. Bei 1024x768 sitzt ihr linker oberer
+        /// Eckpixel bei (332, 336) — der Pixelbeweis greift genau dort zu,
+        /// weil die Karte hier steht und nicht irgendwo.
+        const KARTE_B: usize = 360;
+        const KARTE_H: usize = 96;
+
+        /// Das Kontentop der ersten Ross-Platte mit State-Partition. Ein
+        /// unlesbares Top ist kein Grund zum Weiterbochen: benannt und weg.
+        fn kontentop_finden(bs: &BootServices) -> Option<Kontentop> {
+            let handles = bs
+                .locate_handle_buffer(SearchType::from_proto::<BlockIO>())
+                .ok()?;
+            for &handle in handles.iter() {
+                let Ok(io) = bs.open_protocol_exclusive::<BlockIO>(handle) else {
+                    continue;
+                };
+                let Some(dev) = super::disks::UefiDisk::new(&io) else {
+                    continue;
+                };
+                let dev = &dev as &dyn BlockDevice;
+                let Ok(tabelle) = gpt::parse(dev) else {
+                    continue;
+                };
+                let Ok(layout) = plan::resolve(&tabelle) else {
+                    continue;
+                };
+                let Some(state) = layout.state else {
+                    continue;
+                };
+                match Kontentop::lies(dev, state.first_lba + KONTO_LBA_ABSTAND) {
+                    Ok(Some(top)) => return Some(top),
+                    Ok(None) => {}
+                    Err(f) => uefi::println!("Login: Kontentop-Block unlesbar — {f:?}."),
+                }
+            }
+            None
+        }
+
+        fn rolle_text(rolle: Role) -> &'static str {
+            match rolle {
+                Role::Admin => "Admin",
+                Role::Standard => "Standard",
+            }
+        }
+
+        /// Warum eine Eingabe ablehnte — die Karte malt den Text, die
+        /// Maschine entscheidet ihn (derselbe Text an Konsole und Karte).
+        fn grund_text(g: Grund, versuche: u8) -> String {
+            match g {
+                Grund::KeinNutzer => "Erst den Nutzer eintippen".to_string(),
+                Grund::NameUngueltig => "Name ungueltig".to_string(),
+                Grund::KennwortFalsch => format!("Kennwort falsch (Versuch {versuche}/5)"),
+                Grund::Gesperrt => "Zu viele Versuche — bis Neustart gesperrt".to_string(),
+            }
+        }
+
+        // ------------------------------------------------------------ Karte
+
+        /// Flaeche -> BltPuffer: Ross' RGBA in das BGRX der Firmware.
+        fn puffer(flaeche: &Flaeche) -> Vec<BltPixel> {
+            let (w, h) = (flaeche.breite() as usize, flaeche.höhe() as usize);
+            let mut buf = vec![BltPixel::new(0, 0, 0); w * h];
+            for y in 0..h {
+                for x in 0..w {
+                    if let Some([r, g, b, _]) = flaeche.pixel(x as u32, y as u32) {
+                        buf[y * w + x] = BltPixel::new(r, g, b);
+                    }
+                }
+            }
+            buf
+        }
+
+        fn blite(gop: &mut GraphicsOutput, f: &Flaeche) {
+            let (w, h) = (f.breite() as usize, f.höhe() as usize);
+            let buf = puffer(f);
+            let _ = gop.blt(BltOp::BufferToVideo {
+                buffer: &buf,
+                src: BltRegion::Full,
+                dest: (0, 0),
+                dims: (w, h),
+            });
+        }
+
+        /// Die Kartenlage auf diesem Bildschirm: None ohne GOP, auf einer
+        /// unvertretbar grossen Zahl (theoretisch) oder auf einer Aufloesung,
+        /// die die Karte nicht ganz faesst.
+        fn lage(gop: &GraphicsOutput) -> Option<(u32, u32)> {
+            let (w, h) = gop.current_mode_info().resolution();
+            let (w, h) = (u32::try_from(w).ok()?, u32::try_from(h).ok()?);
+            (w as usize >= KARTE_B && h as usize >= KARTE_H).then_some((w, h))
+        }
+
+        /// Rahmen um die Karte: vier Streifen — die Flaeche kennt nur Full-Rects.
+        fn rand(f: &mut Flaeche, x: u32, y: u32, b: u32, h: u32) {
+            f.rechteck(x, y, b, 1, RAND);
+            f.rechteck(x, y + h - 1, b, 1, RAND);
+            f.rechteck(x, y, 1, h, RAND);
+            f.rechteck(x + b - 1, y, 1, h, RAND);
+        }
+
+        fn karte(f: &mut Flaeche) -> (u32, u32) {
+            let (w, h) = (f.breite(), f.höhe());
+            f.rechteck(0, 0, w, h, DUNKEL);
+            let kx = (w as usize - KARTE_B) as u32 / 2;
+            let ky = (h as usize - KARTE_H) as u32 / 2;
+            f.rechteck(kx, ky, KARTE_B as u32, KARTE_H as u32, KOERPER);
+            rand(f, kx, ky, KARTE_B as u32, KARTE_H as u32);
+            f.text(kx + 8, ky + 6, "Ross Login", FOKUS);
+            (kx, ky)
+        }
+
+        /// Die Karte WAHREND der Eingabe: beide Felder, Caret als gefuellter
+        /// Block, Punktezahl statt Kennwort, Statuszeile.
+        fn male_eingabe(f: &mut Flaeche, maschine: &Anmeldung, status: &str) {
+            let (kx, ky) = karte(f);
+            let nutzer = format!("Nutzer: {}", maschine.nutzer_eingabe());
+            let kennwort = format!("Kennwort: {}", "*".repeat(maschine.kennwort_anzahl()));
+            f.text(kx + 8, ky + 24, &nutzer, TEXT);
+            f.text(kx + 8, ky + 40, &kennwort, TEXT);
+            if maschine.feld() == Feld::Nutzer {
+                f.rechteck(kx + 8 + Flaeche::text_breite(&nutzer), ky + 24, 5, 7, FOKUS);
+            } else {
+                f.rechteck(
+                    kx + 8 + Flaeche::text_breite(&kennwort),
+                    ky + 40,
+                    5,
+                    7,
+                    FOKUS,
+                );
+            }
+            f.text(kx + 8, ky + KARTE_H as u32 - 14, status, RAND);
+        }
+
+        /// Die Schlusskarte: angemeldeter Nutzer, Rolle, Klangbeweis. Sie ist
+        /// das Schlussbild des Bootes — deshalb wird sie zuletzt gemalt.
+        fn male_schluss(f: &mut Flaeche, name: &str, rolle: Role, geklungen: bool) {
+            let (kx, ky) = karte(f);
+            f.text(
+                kx + 8,
+                ky + 24,
+                &format!("Angemeldet: {name} ({})", rolle_text(rolle)),
+                TEXT,
+            );
+            f.text(
+                kx + 8,
+                ky + 40,
+                if geklungen {
+                    "login.wav gespielt"
+                } else {
+                    "Gruessungsklang entfallen"
+                },
+                TEXT,
+            );
+            f.text(kx + 8, ky + KARTE_H as u32 - 14, "Ross steht bereit", RAND);
+        }
+
+        // ---------------------------------------------------------- Nachweis
+
+        /// Der Nachweis: Kontentop finden, dieselbe Maschine an Konsole oder
+        /// Karte fuettern, beim Erfolg `login.wav` spielen und schliessen.
+        pub fn anmelde_nachweis(st: &mut SystemTable<Boot>) {
+            let Some(top) = kontentop_finden(st.boot_services()) else {
+                uefi::println!(
+                    "Login: kein Kontentop auf einer Ross-Platte — Anmeldung vertagt (Erstinstallation steht aus)."
+                );
+                return;
+            };
+            uefi::println!(
+                "Login: Kontentop gelesen — {} Konto(se), Anschlagtafel offen.",
+                top.anzahl()
+            );
+            let mut maschine = Anmeldung::neu(&top);
+            // Kein Leinwand-Handle wird ueber die Schleife gehalten: die
+            // Taste braucht `&mut st`, die Karte die Boot-Services — also
+            // wird die GOP fuer jeden Rahmen neu geholt und abgegeben.
+            let aufloesung = super::media::leinwand(st.boot_services()).and_then(|g| lage(&g));
+            let mut status = String::from("Warten auf Eingabe");
+            if aufloesung.is_some() {
+                zeige_eingabe(st, aufloesung, &maschine, &status);
+            } else {
+                uefi::println!("Login (Konsole): Nutzer eintippen, Enter, Kennwort, Enter.");
+            }
+            let mut ergebnis: Option<(String, Role)> = None;
+            let mut verstrichen: u64 = 0;
+            while verstrichen < BUDGET_MS {
+                // Die Taste zuerst, als Wert (Key ist Copy) — danach ist die
+                // Leihgabe an `st` zurueck und die Karte darf sie haben.
+                let taste = match st.stdin().read_key() {
+                    Ok(Some(ev)) => Some(ev),
+                    _ => None,
+                };
+                if let Some(c) = taste.and_then(druckbares_zeichen) {
+                    if aufloesung.is_none() {
+                        echo_konsole(&maschine, c);
+                    }
+                    // Ein neuer Status wird nur gemeldet, wenn eine Antwort
+                    // ihn geaendert hat — reines Tippen bleibt still.
+                    let antwort = match maschine.gabe(c) {
+                        Ereignis::Angekommen(name, rolle) => {
+                            ergebnis = Some((name, rolle));
+                            true
+                        }
+                        Ereignis::Abgewiesen(g) => {
+                            status = grund_text(g, maschine.versuche());
+                            true
+                        }
+                        Ereignis::Weiter => {
+                            status = "Kennwort bitte".to_string();
+                            true
+                        }
+                        Ereignis::Abbruch => {
+                            status = "Feld geleert".to_string();
+                            true
+                        }
+                        Ereignis::Nichts => false,
+                    };
+                    // Die Karte malt jeden Anschlag neu (Caret und Punkte
+                    // folgen dem Zeichen); die Konsole nennt nur die Antwort.
+                    if aufloesung.is_some() {
+                        zeige_eingabe(st, aufloesung, &maschine, &status);
+                    } else if antwort {
+                        uefi::println!("Login: {status}");
+                    }
+                }
+                if maschine.ist_gesperrt() || ergebnis.is_some() {
+                    break;
+                }
+                verstrichen += SCHRITT_MS;
+                let _ = st.boot_services().stall(POLL);
+            }
+            let Some((name, rolle)) = ergebnis else {
+                maschine.verriegeln();
+                let grund = if maschine.ist_gesperrt() {
+                    "gesperrt nach zu vielen Versuchen"
+                } else {
+                    "Budget abgelaufen"
+                };
+                uefi::println!("Login: keine Anmeldung — {grund}; Boot bleibt arbeitsfaehig.");
+                return;
+            };
+            uefi::println!("Login: {} ({}) angemeldet.", name, rolle_text(rolle));
+            // Meldungen ZUERST, Karten ZULETZT: jedes spaetere println
+            // malte Firmware-Text ueber die gemalten Pixel.
+            let geklungen = super::media::login_klang(st.boot_services());
+            if !geklungen {
+                uefi::println!("Login: Gruessungsklang blieb stumm — die Karte nennt es ehrlich.");
+            }
+            if aufloesung.is_some() {
+                if zeige_schluss(st, aufloesung, &name, rolle, geklungen) {
+                    uefi::println!("Login: Schlusskarte steht — letztes Bild dieses Bootes.");
+                } else {
+                    uefi::println!("Login: Schlusskarte nicht gemalt — keine Leinwand mehr da.");
+                }
+            } else {
+                uefi::println!(
+                    "Login (Konsole): {} ({}) — Ross steht bereit.",
+                    name,
+                    rolle_text(rolle)
+                );
+            }
+        }
+
+        /// Ein Rahmen der Eingabekarte: frische Leinwand, Flaeche in der
+        /// Aufloesung von `lage`, Blt. Ohne Leinwand bleibt es beim Text.
+        fn zeige_eingabe(
+            st: &mut SystemTable<Boot>,
+            lage: Option<(u32, u32)>,
+            maschine: &Anmeldung,
+            status: &str,
+        ) {
+            let Some((w, h)) = lage else { return };
+            let Some(mut gop) = super::media::leinwand(st.boot_services()) else {
+                return;
+            };
+            let mut f = Flaeche::neu(w, h, DUNKEL);
+            male_eingabe(&mut f, maschine, status);
+            blite(&mut gop, &f);
+        }
+
+        /// Die Schlusskarte — der letzte Blt des Bootes. Rueckgabe: hat sie
+        /// wirklich auf dem Bildschirm gestanden (Beweis dafuer liefert M3-7d).
+        fn zeige_schluss(
+            st: &mut SystemTable<Boot>,
+            lage: Option<(u32, u32)>,
+            name: &str,
+            rolle: Role,
+            geklungen: bool,
+        ) -> bool {
+            let Some((w, h)) = lage else { return false };
+            let Some(mut gop) = super::media::leinwand(st.boot_services()) else {
+                return false;
+            };
+            let mut f = Flaeche::neu(w, h, DUNKEL);
+            male_schluss(&mut f, name, rolle, geklungen);
+            blite(&mut gop, &f);
+            true
+        }
+
+        /// Die Firmware meldet druckbare Tasten als `Printable(Char16)`,
+        /// Sonderasten (Pfeile, Funktion) als `Special` ohne Zeichen — die
+        /// Maschine nimmt Zeichen, also wird hier auf char abgebildet.
+        fn druckbares_zeichen(ev: Key) -> Option<char> {
+            match ev {
+                Key::Printable(c) => char::from_u32(u16::from(c) as u32),
+                Key::Special(_) => None,
+            }
+        }
+
+        /// Was eine Taste an der Konsole zurueckgibt: der Name sichtbar, das
+        /// Kennwort nur als Punkt — die Maschine selbst gibt nie ein Passwort
+        /// aus, hier wird hoechstens getipptes Echo gezeigt.
+        fn echo_konsole(maschine: &Anmeldung, c: char) {
+            match c {
+                '\n' | '\r' => uefi::println!("Login: sende {}", maschine.feld_name()),
+                '\u{8}' | '\u{7f}' => {
+                    uefi::println!("Login: rueckgaenig im {}", maschine.feld_name())
+                }
+                '\u{1b}' => uefi::println!("Login: Feld geleert"),
+                x if (x as u32) < ' ' as u32 => {}
+                x => {
+                    if maschine.feld() == Feld::Kennwort {
+                        uefi::print!("*");
+                    } else {
+                        uefi::print!("{x}");
+                    }
+                }
+            }
+        }
+    }
+
     // — Ross Desktop (M3-3) —
 
     /// Ross' Desktop-Pfad: `rossdisplay` malt, `rossshell` entscheidet —
     /// hier docken sie zusammen: GOP als Leinwand, ConIn als Taste.
     /// Dieselbe Architektur wie die Treiber-Module: die Logik liegt in
-    /// den host-geprüften Crates, hier wohnen nur Andock und Beweis.
+    /// den host-geprueften Crates, hier wohnen nur Andock und Beweis.
     ///
-    /// Der Beweis ist der Rücklese-Guard (M2-Lektion: glauben ist keine
-    /// Prüfung): nach jedem Blt holt `VideoToBuffer` die Pixel vom
-    /// **echten** Framebuffer zurück und verlangt Gold am richtigen Fleck
+    /// Der Beweis ist der Ruecklese-Guard (M2-Lektion: glauben ist keine
+    /// Pruefung): nach jedem Blt holt `VideoToBuffer` die Pixel vom
+    /// **echten** Framebuffer zurueck und verlangt Gold am richtigen Fleck
     /// — erst dann meldet der Desktop Stand.
     mod desktop {
         use super::{vec, BltOp, BltPixel, BltRegion, GraphicsOutput};

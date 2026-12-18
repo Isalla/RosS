@@ -141,7 +141,7 @@ fn installation_legt_layout_und_laesst_sich_mounten() {
     let sicht: &dyn BlockDevice = &scheibe;
     let fs = rossbtrfs::Btrfs::oeffnen(sicht, layout.root_a.first_lba).expect("mount");
     let eintraege = fs.liste("/").expect("liste");
-    assert_eq!(eintraege.len(), 9, "installierte wurzel");
+    assert_eq!(eintraege.len(), 10, "installierte wurzel");
     let mut puffer = [0u8; 4096];
     let n = fs.lies_datei("/film-0.jpg", &mut puffer).expect("film");
     assert_eq!(&puffer[..n], FILM0, "bytegleich verlegt");

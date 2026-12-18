@@ -62,7 +62,7 @@ fn mount_liest_superblock_und_karten() {
     assert_eq!(sb.generation, 1);
     assert_eq!(sb.sectorsize, 4096);
     assert_eq!(sb.nodesize, 16384);
-    assert_eq!(fs.chunk_anzahl(), 2);
+    assert_eq!(fs.chunk_anzahl(), 3);
 }
 
 #[test]
@@ -82,6 +82,7 @@ fn wurzel_verzeichnis_zeigt_alle_eingaenge() {
             b"film-0.jpg".as_slice(),
             b"film-1.jpg".as_slice(),
             b"film-2.jpg".as_slice(),
+            b"login.wav".as_slice(),
         ],
         "DIR_INDEX-Reihenfolge"
     );
@@ -103,6 +104,10 @@ fn wurzel_verzeichnis_zeigt_alle_eingaenge() {
             b"film-1.jpg" => {
                 assert_eq!(e.art, Art::Datei);
                 assert_eq!(e.groesse, 723);
+            }
+            b"login.wav" => {
+                assert_eq!(e.art, Art::Datei);
+                assert_eq!(e.groesse, 1_843_244);
             }
             _ => {}
         }
@@ -291,5 +296,45 @@ fn film_liest_und_rossvideo_dekodiert_ihn() {
     assert!(
         bilder[0].unterschied(&bilder[2]).unwrap() > 20,
         "kein unterschied"
+    );
+}
+
+/// M3-7: Der Greeting-Klang — erstes mehrsektriges REG-Extent im Goldbild.
+/// Bewiesen wird beides: dass alle 451 Sektor-Pruefsummen durchgehen und
+/// dass eine einzige gebogene Datenbyte davon erwischt wird.
+#[test]
+fn login_wav_liest_bytegleich_und_csum_eroescht_faelschung() {
+    let vorlage = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../scripts/fixtures/login.wav"
+    ))
+    .expect("login.wav-Vorlage im Repository");
+    assert_eq!(vorlage.len(), 1_843_244);
+
+    let fs = gold();
+    let i = fs.info("/login.wav").expect("login.wav ist da");
+    assert_eq!(i.art, Art::Datei);
+    assert_eq!(i.groesse as usize, vorlage.len());
+    let mut puffer = vec![0u8; vorlage.len()];
+    let n = fs
+        .lies_datei("/login.wav", &mut puffer)
+        .expect("REG-Extent gelesen");
+    assert_eq!(n, vorlage.len(), "vollstaendig");
+    assert_eq!(puffer, vorlage, "bytegleich durch 451 Csum-Sektoren");
+
+    // Fälschung: ein Byte tief in Sektor 200 des Extents (physikalisch
+    // identisch zur logischen Adresse — das Bild bildet identity).
+    let mut daten = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/testfixtures/btrfs_gold.img"
+    ))
+    .expect("Goldbild");
+    daten[3 * 1024 * 1024 + 200 * 4096 + 17] ^= 0xFF;
+    let fs = Btrfs::oeffnen(Ram { daten }, 0).expect("mountet weiter");
+    let mut puffer = vec![0u8; vorlage.len()];
+    assert_eq!(
+        fs.lies_datei("/login.wav", &mut puffer),
+        Err(BtrfsError::Pruefsumme),
+        "ein gebogenes Byte muss an der Pruefsumme scheitern"
     );
 }
