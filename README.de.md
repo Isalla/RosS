@@ -67,7 +67,13 @@ Controller).
 > Mock (mit drei Lektionen: EERD.DONE ist Bit 4, nicht Bit 1; QEMU hält
 > die RX-Tür nach jedem RCTL-Griff eine Sekunde zu; der Filter läuft
 > gegen das RA-Feld bei 0x5400) und abgenommen an `-device e1000` im
-> User-Mode-Netz ([docs/09](docs/09-netz-e1000.md)).
+> User-Mode-Netz ([docs/09](docs/09-netz-e1000.md)). Und seit M3-1 steht
+> die Desktop-Domäne: [`rossshell`](rossshell) hält Sitzung/Targets,
+> App-Raster, Verknüpfungen im Nutzerordner, Explorer-Sicht nach Rolle
+> und das Einstellungs-Schema als einzige API — Konfig-Parität heißt:
+> GUI und CLI rufen exakt dieselbe Funktion auf; 13 Goldproben belegen
+> jede §5/§6/§10/§18/§19-Regel einzeln
+> ([docs/11](docs/11-shell-domane.md)).
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
 > (auch [auf Englisch](docs/00-zielbild-en.md)); Details:
 > [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md),
@@ -78,7 +84,9 @@ Controller).
 > [`docs/06-gui-grundfundament.md`](docs/06-gui-grundfundament.md),
 > [`docs/07-nvme-logic.md`](docs/07-nvme-logic.md),
 > [`docs/08-audio-hda.md`](docs/08-audio-hda.md),
-> [`docs/09-netz-e1000.md`](docs/09-netz-e1000.md).
+> [`docs/09-netz-e1000.md`](docs/09-netz-e1000.md),
+> [`docs/10-m3-arbeitspakete.md`](docs/10-m3-arbeitspakete.md),
+> [`docs/11-shell-domane.md`](docs/11-shell-domane.md).
 
 ## Was Ross anders macht
 
@@ -113,7 +121,7 @@ Controller).
 | **M0** ✅ | Bootloader (UEFI+CSM, A/B-Slots, OS-Erkennung) + Minimal-UEFI-Kernel, bootbar in QEMU |
 | **M1** ✅ | Modul-Mechanismus (`.rpp`, Signaturen, Lifecycle, IPC, Rollback) + Identitäten |
 | **M2** ✅ | Btrfs + Read-only-Root + zRAM + Audio/Netzwerk + signierte A/B-Updates — bewiesen an NVMe, intel-hda und e1000 unter QEMU |
-| **M3** | Desktop-Shell, Explorer, Einstellungen, Installer, Rescue-System |
+| **M3** 🔨 | Desktop-Shell, Explorer, Einstellungen, Installer, Rescue-System — Arbeitspakete: [`docs/10`](docs/10-m3-arbeitspakete.md) |
 | **M4** | KI-Modul (`ai.inference`) + Sprachsteuerung / Screenreader |
 | **M5–M7** | GPU-Compute (Vulkan, Multihead) → Gäste per Passthrough → Gaming-Modul |
 
@@ -126,6 +134,13 @@ rosslib/   Schutzklassen, Install-Scope, A/B-Slot-Logik (no_std, getestet)
 rossmod/   Modul-Mechanismus: Manifest, .rpp, Lifecycle, Broker/IPC, Updates
 rossaudio/ Audio-Kern: Mischer mit Latenzpfad, §22-Andockregeln
 rossblk/   Blockebene: BlockDevice, strenger GPT, Ross-Partitionierungsplan
+rosszram/  Speicherschonung: LZ4-komprimierter Auslagerungsbehälter (zRAM)
+rossbtrfs/ Read-only-Btrfs-Leser: Superblock, Freespace-Tree, Slot-Check
+rossgui/   GUI-Grundfundament: a11y-Baum (AccessKit-Vokabular), i18n
+rossnvme/  NVMe-Hostkern: Admin-/IO-Pfad, PRP, MDTS, TRIM — über Geraet-Naht
+rosshda/   Intel-HDA-Treiber: CORB/RIRB, Widget-Kur, Wiedergabe-DMA
+rossnet/   e1000-Treiber: EEPROM-MAC, RX/TX-Ringe, ARP — über Geraet-Naht
+rossshell/ Desktop-Domäne: Targets, App-Raster, Verknüpfungen, Einstellungen
 kernel/    Kernel-Skelett (host-testbare Logik; UEFI-Einstieg folgt)
 boot/      Bootloader-Logik: OS-Erkennung per Signatur, Slot-Wahl
 docs/      Zielbild/Spec, Toolchain-Notizen, Referenzen

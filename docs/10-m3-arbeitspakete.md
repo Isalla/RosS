@@ -1,0 +1,56 @@
+# M3 — Arbeitspakete (Shell + Apps + Ersteinrichtung + Rescue)
+
+§13 macht M3 zum bisher grössten Meilenstein: Desktop, Startmenü, Explorer,
+Einstellungen, Modul-/Programmverwaltung, Paketmanager; Installer
+(Nutzer/Rollen) + Login; Rescue-Mini-Build; Medien-Abnahme (Musikspieler
+Dateien + Streams, Video GOP mit syncronem Ton) → „Rechner läuft als
+Medien-PC". Ross bleibt treu zum M2-Bewährten: **erst reine no_std-Logik
+mit Goldtests auf dem Host, dann Andock im Kernel, dann Boot-Abnahme.**
+Das Headless-Target (§18) ist schon jetzt der Beweis-Zwilling: jede
+Aktion braucht ihr CLI-Gegenstück (Konfig-Parität) — die Abnahme darf
+deshalb grossenteils kopflos erfolgen, der Desktop wird zusätzlich am
+Screenshot bewiesen.
+
+## Reihenfolge der Pakete
+
+1. **M3-1 — `rossshell` (Domänenmodell).** Sitzung + Targets (§18),
+   App-Raster mit Startmenü und den §10-Regeln (Standard-Nutzer
+   installiert/entfernt `standard`/`optional` selbst, `system`/`core`
+   nur Admin bzw. nie — mit lesbarem Grund), Verknüpfungen als
+   Nutzerordner-Dateien (§19, verschwinden mit dem Nutzer),
+   deterministische Fallback-Icon-Farbe (§19: gleicher Name → gleiche
+   Fläche), Explorer-Sichtbarkeit nach Rolle (§6), Einstellungs-Schema
+   mit Konfig-Parität (§18). Reine Logik, Goldtests.
+2. **M3-2 — `rossdisplay` (Compositor minimal).** a11y-Baum
+   (`rossgui`) → linearer Framebuffer: eigener Bitmap-Font
+   (Ross-Design, GPL-rein), Rechtecke/Fokus, ein Fenster-Stapel.
+   Host-Goldtest: erwartete Pixel.
+3. **M3-3 — Kernel-Andock Desktop.** GOP-Framebuffer + SimpleText-
+   Eingabe → `rossshell`-Zustand sichtbar und bedienbar; Abnahme:
+   QMP-Screenshot zeigt Startmenü nach Tastendruck.
+4. **M3-4 — Netzwerk-Stack (`rossnet` wächst).** ARP → IPv4/UDP/TCP
+   (pure Logik + Mock); Stream-Auftritt erst damit möglich.
+5. **M3-5 — `rossmedia`: Musikspieler.** WAV (16-Bit-PCM) dekodieren →
+   `rossaudio`-Mischer → `rosshda`-DMA; Dateien aus Btrfs-Root/
+   Scratch; Stream über M3-4. Abnahme: LPIB rollt mit_player-Nachweis
+   + Screenshot des Spielers.
+6. **M3-6 — `rossvideo`: GOP-Pfad.** Intra-Frame-Decoder (MJPEG-
+   Teilmenge) + Chronometer-Sync auf `audio`-Takt; Abnahme: bewegtes
+   Bild mit syncronem Ton am Screenshot-Stichprobe.
+7. **M3-7 — Installer + Ersteinrichtung + Login (§10).** Ross-Layout
+   auf leere Platte (GPT+Slots+Depot über den eigenen NVMe-Schreibweg
+   M2-12), geleiteter Flow (Disk → Admin → Nutzer/Rollen → Zeit/Land →
+   Ziel), Login Konsole + grafisch je Target.
+8. **M3-8 — Rescue-Mini-Build (§9).** `rossrecovery` als eigener
+   signierter Build + geschützter Boot-Eintrag: Hauptsystem ro
+   einhängen, Slot-Rollback, Modul deaktivieren, Diagnose, Nachladen
+   über Netz.
+9. **M3-9 — Modul-/Programmverwaltung + Paketmanager (UI + CLI).**
+   Rechtklick-Pfade aus §10, Ersteinrichtungs-Dialog (§17 Konsent),
+   Paket-Operationen über `rossmod`-Depot.
+
+Gate (§13): nach M3-9 — Sicherheits-/Bug-Check des M3-Zuwachses,
+README-Tafel M3 ✅.
+
+Siehe [`docs/11-shell-domane.md`](docs/11-shell-domane.md) für die
+Domänenregeln von M3-1.

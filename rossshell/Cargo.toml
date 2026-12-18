@@ -1,0 +1,14 @@
+[package]
+name = "rossshell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ross Desktop-Domäne (M3-1): Sitzung/Targets, App-Raster, Verknüpfungen, Explorer-Sicht, Einstellungen — reine no_std-Logik mit Konfig-Parität."
+
+[lib]
+name = "rossshell"
+path = "src/lib.rs"
+
+[dependencies]
+rosslib = { path = "../rosslib" }
+rossmod = { path = "../rossmod" }

@@ -134,6 +134,14 @@ name = "rossnvme"
 version = "0.0.0"
 
 [[package]]
+name = "rossshell"
+version = "0.0.0"
+dependencies = [
+ "rosslib",
+ "rossmod",
+]
+
+[[package]]
 name = "rosszram"
 version = "0.0.0"
 dependencies = [
