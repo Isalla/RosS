@@ -2474,10 +2474,12 @@ mod efi {
     /// Geraet-Naht, dann reine no_std-Logik aus dem Crate.
     mod netz {
         use super::nvme::PciIo;
+        use alloc::boxed::Box;
         use alloc::format;
         use alloc::vec::Vec;
         use rossai::dienst::Dienst;
         use rossai::endpunkt::Endpunkt;
+        use rossai::geraet::CpuRechner;
         use rossai::sprecher::Sprecher;
         use rossnet::http::{self, Schritt};
         use rossnet::lausch::{Lausch, Zustand};
@@ -2836,17 +2838,25 @@ mod efi {
                 steuer.abschalten();
                 return;
             }
-            let mut rot = match Sprecher::neu(stoff, KI_SCHLAUCH) {
-                Ok(r) => r,
-                Err(f) => {
-                    uefi::println!("KI-Dienst ({vid}): Bild spricht nicht — {f}");
-                    steuer.abschalten();
-                    return;
-                }
-            };
+            // M5-4: der Redner laeuft ueber die M5-2-Schiene — eine
+            // Maschine (hier die CPU-Referenz, das Geraet folgt mit M6)
+            // fuehrt jeden Vorwaertsschritt als Zug aus. Dieselbe Maschine
+            // rechnet bitgleich wie der direkte Pfad (von der M5-2-Randwacht
+            // gehalten und hier am vollen Bild belegt), also ist die Antwort
+            // wortgleich — die Beweiszeile nennt die Maschine beim Namen.
+            let mut rot =
+                match Sprecher::mit_rechner(stoff, KI_SCHLAUCH, Box::new(CpuRechner::neu())) {
+                    Ok(r) => r,
+                    Err(f) => {
+                        uefi::println!("KI-Dienst ({vid}): Bild spricht nicht — {f}");
+                        steuer.abschalten();
+                        return;
+                    }
+                };
             uefi::println!(
-                "KI-Dienst ({vid}): Redner steht — {name} mit {} Woertern am Schlauch {KI_SCHLAUCH}.",
-                rot.vokabel().umfang()
+                "KI-Dienst ({vid}): Redner steht — {name} mit {} Woertern am Schlauch {KI_SCHLAUCH} auf der Schiene, Rechner '{}'.",
+                rot.vokabel().umfang(),
+                rot.maschine()
             );
             let mut dienst = Dienst::neu(KI_KAPPE);
             dienst.modell_setzen(name);

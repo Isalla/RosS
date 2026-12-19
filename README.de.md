@@ -172,7 +172,7 @@ Controller).
 | **M2** ✅ | Btrfs + Read-only-Root + zRAM + Audio/Netzwerk + signierte A/B-Updates — bewiesen an NVMe, intel-hda und e1000 unter QEMU |
 | **M3** ✅ | Desktop-Shell, Explorer, Einstellungen, Installer, Rescue-System + Paketverwaltung mit §17-Konsent und §9-Sperrliste — bewiesen an GOP-Karte, Konsole und echten Medien unter QEMU; Arbeitspakete: [`docs/10`](docs/10-m3-arbeitspakete.md) |
 | **M4** ✅ | Eigener Inferenz-Kern (`rossai`: GGUF-Leser, Quantisierung, BPE, Sammler, Sprecher) + KI-Dienst durch den eigenen Stapel — bewiesen an echtem GGUF-Bild, echtem POST und Wirtantwort unter QEMU; Sprachsteuerung/Screenreader (§21) sind Folge und folgen als Anträge; Arbeitspakete: [`docs/20`](docs/20-m4-ki-modul.md) |
-| **M5** ⏳ | GPU-Compute: Vulkan-Wrapper und Multihead — Arbeitspaket: [`docs/21`](docs/21-m5-gpu-compute.md) |
+| **M5** ✅ | GPU-Compute: eigener Bochs-VBE-Treiber (`rossgpu`, zweiter Kopf mit echtem EDID), Compute-Schiene (`rossai::geraet` — Backend-Vertrag + CPU-Referenz, bitgleich zum direkten Pfad), Multihead im Compositor (Kopf-Register, Hotplug-Bergung, Rückgabe an die Konsole) und KI am Gerät (chat.completion über die Schiene, Antwort-Gold bytegenau) — bewiesen im Volltrieb unter QEMU; die gerättragende Maschine folgt mit M6; Arbeitspaket: [`docs/21`](docs/21-m5-gpu-compute.md) |
 | **M6–M7** | Gäste per Passthrough → Gaming-Modul |
 
 Details und alle Architektur-Entscheidungen: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md).

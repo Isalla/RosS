@@ -28,6 +28,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::bpe::Vokabel;
+use crate::geraet::{Rechner, RechnerFehler, Schlauchwerk};
 use crate::math::hoch_e;
 use crate::vorwaerts::{Modell, ModellFehler, Schlauch};
 
@@ -226,6 +227,9 @@ pub enum Schleifenfehler {
     AnfangLeer,
     /// Der Vorwaertspfad verweigerte mit seinem benannten Grund.
     Vorwaerts(ModellFehler),
+    /// Die Maschine auf der Schiene verweigerte mit ihrem benannten
+    /// Grund (M5-4) — derselbe Fall, andere Strecke.
+    Rechner(RechnerFehler),
     /// Der Sammler fand keine Wahl (undendliche Logits, leere Liste).
     Sammler(SammlerFehler),
 }
@@ -316,6 +320,81 @@ pub fn generiere(
         letztere = modell
             .vorwaerts(schlauch, kennung)
             .map_err(Schleifenfehler::Vorwaerts)?;
+        folgen.push(kennung);
+    }
+}
+
+/// Eine Folge ueber die **Schiene** erzeugen (M5-4): dieselbe Schleife,
+/// dieselben fuenf Grenzen, derselbe Sammler — nur holt die Schleife
+/// ihre Logits nicht vom direkten Vorwaertspfad, sondern fuehrt jeden
+/// Schritt als Zug auf der Maschine aus (`schiene_vorwaerts`). Die
+/// Schlauch-Fuellung lebt im `Schlauchwerk`, unabhaengig vom Rust-
+/// `Schlauch`. Da jeder Zug bitgenau dem direkten Pfad folgt (M5-2),
+/// muss auch die Rede bitgleich sein — das ist der Beweis, nicht eine
+/// Aehnlichkeit.
+#[allow(clippy::too_many_arguments)]
+pub fn generiere_schiene(
+    modell: &Modell,
+    vokabel: &Vokabel,
+    werk: &mut Schlauchwerk,
+    rechner: &mut dyn Rechner,
+    anfang: &[u32],
+    sammler: &mut Sammler,
+    grenze: &Grenze,
+    zeit: &mut dyn FnMut() -> u64,
+    abbruch: &AtomicBool,
+) -> Result<Auswurf, Schleifenfehler> {
+    if anfang.is_empty() {
+        return Err(Schleifenfehler::AnfangLeer);
+    }
+    let start = zeit();
+    let schritte = grenze.schritte.min(SCHRITTE_KAPPE);
+    let vergangen = |zeit: &mut dyn FnMut() -> u64| zeit().saturating_sub(start);
+    let voll = |werk: &Schlauchwerk| werk.fuellen >= werk.kapazitaet;
+    let mut folgen: Vec<u32> = Vec::new();
+
+    // 1. Der Anfang: jedes Token fuellt eine Stellung auf der Maschine,
+    //    nur der letzte Zug traegt die Logits fuer den ersten Wurf.
+    let mut letztere: Vec<f32> = Vec::new();
+    for &kennung in anfang {
+        if abbruch.load(Ordering::Relaxed) {
+            return Ok(abschliessen(vokabel, folgen, Ende::Abbruch));
+        }
+        if vergangen(zeit) >= grenze.takte {
+            return Ok(abschliessen(vokabel, folgen, Ende::Zeitbudget));
+        }
+        if voll(werk) {
+            return Ok(abschliessen(vokabel, folgen, Ende::Vollschlauch));
+        }
+        letztere = modell
+            .schiene_vorwaerts(werk, rechner, kennung)
+            .map_err(Schleifenfehler::Rechner)?;
+    }
+
+    // 2. Die Folge: jede Runde schiebt genau ein Token voran oder endet
+    //    an einer Grenze — Wortwahl und Ende sind mit `generiere` identisch.
+    loop {
+        if abbruch.load(Ordering::Relaxed) {
+            return Ok(abschliessen(vokabel, folgen, Ende::Abbruch));
+        }
+        if vergangen(zeit) >= grenze.takte {
+            return Ok(abschliessen(vokabel, folgen, Ende::Zeitbudget));
+        }
+        if folgen.len() >= schritte {
+            return Ok(abschliessen(vokabel, folgen, Ende::Schrittbudget));
+        }
+        if voll(werk) {
+            return Ok(abschliessen(vokabel, folgen, Ende::Vollschlauch));
+        }
+        let kennung = sammler
+            .waehle(&letztere)
+            .map_err(Schleifenfehler::Sammler)?;
+        if vokabel.eos() == Some(kennung) {
+            return Ok(abschliessen(vokabel, folgen, Ende::Fertig));
+        }
+        letztere = modell
+            .schiene_vorwaerts(werk, rechner, kennung)
+            .map_err(Schleifenfehler::Rechner)?;
         folgen.push(kennung);
     }
 }

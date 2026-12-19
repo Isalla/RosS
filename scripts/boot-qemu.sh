@@ -199,7 +199,20 @@ req = urllib.request.Request(
 print(urllib.request.urlopen(req, timeout=20).read().decode())
 PYEOF
     then
-      grep -q '"choices"' "$BOOT/ki-antwort.txt" 2>/dev/null && break
+      # Antwort-Gold (M5-4): "ij" x21 — bytegenau der Weg des direkten
+      # Pfades (M4-8, Lauf boot-m5c). Laeuft der Redner ueber die
+      # Schiene, muss dieselbe Antwort herauskommen: bitgleich am Leib.
+      if grep -q '"choices"' "$BOOT/ki-antwort.txt" 2>/dev/null \
+         && python3 - "$BOOT/ki-antwort.txt" >/dev/null 2>&1 <<'GOLDEOF'
+import json
+import sys
+d = json.load(open(sys.argv[1]))
+gold = " ".join(["ij"] * 21)
+sys.exit(0 if d["choices"][0]["message"]["content"] == gold else 1)
+GOLDEOF
+      then
+        break
+      fi
     fi
     sleep 2
   done
@@ -675,6 +688,24 @@ then
 fi
 echo "Login-Pixelprobe (Rand/Koerper/Grund der Schlusskarte): $login_pixel"
 
+# Antwort-Gold (M5-4): die Wirtantwort muss inhaltlich bytegenau "ij"
+# x21 sein — genau der Weg des direkten Vorwaertspfades (M4-8). Laeuft
+# der Redner ueber die Schiene, liefert die Maschine bitgleich dasselbe;
+# ein Abweichen waere ein echter Befund, kein Rundungsfehler.
+ki_gold=nein
+if grep -q '"choices"' "$BOOT/ki-antwort.txt" 2>/dev/null \
+   && python3 - "$BOOT/ki-antwort.txt" >/dev/null 2>&1 <<'GOLDEOF'
+import json
+import sys
+d = json.load(open(sys.argv[1]))
+gold = " ".join(["ij"] * 21)
+sys.exit(0 if d["choices"][0]["message"]["content"] == gold else 1)
+GOLDEOF
+then
+  ki_gold=ja
+fi
+echo "KI-Antwort-Gold (chat.completion ueber die Schiene, bitgleich): $ki_gold"
+
 # jede Zeile hat genau einen Urheber-Boot — Pruefung pro Datei, nicht gegeneinander verrechnet.
 if grep -q "Long Mode erreicht" "$S1" \
   && grep -q "Modul-Mechanismus: Selbsttest OK" "$S1" \
@@ -748,15 +779,15 @@ if grep -q "Long Mode erreicht" "$S1" \
   && grep -q "Rescue: Rollback auf A — gut A (Gen 6)" "$SR" \
   && grep -q "Rescue: Mini-Build endet" "$SR" \
   && grep -q "Modell-Lager: 1 Modell(e)" "$SM" \
-  && grep -q "Redner steht — mini mit 11 Woertern" "$SM" \
+  && grep -q "Redner steht — mini mit 11 Woertern.*auf der Schiene, Rechner 'cpu-referenz'" "$SM" \
   && grep -q "KI-Beweis: 200" "$SM" \
-  && grep -q '"choices"' "$BOOT/ki-antwort.txt" \
+  && [ "$ki_gold" = ja ] \
   && printf '%s\n' "$sr_rueckgabe" | grep -q "aktiv=A gut=A versuche=0 boden=7 anhaenge=9 gen=6" \
   && printf '%s\n' "$sr_sperren" | grep -q "netz.e1000" \
   && [ "$pixel_ok" = ja ] \
   && [ "$zweit_ok" = ja ] \
   && [ "$login_pixel" = ja ]; then
-  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet, A/B-Update-Bahn beweisen: Depot signiert, Slot B vorgemerkt, Versuch bestaetigt, Rueckfall auf Rettungsstand, Audio-Geraet per eigenem Treiber: Codec 1af4:0022 gefunden und Wiedergabe-DMA rollt (LPIB + Positionspuffer), Desktop (M3-3): rossdisplay-Rahmen auf echtem GOP zurueckgelesen, Startmenue auf echten Tastendruck geoeffnet, Goldring im Screenshot-Pixel bewiesen (Bildschirm: $BOOT/screen.png), Netzwerk (M3-4): IPv4/UDP-Datagramm per eigenem Treiber durch den echten Ring gedrahtet (DD quittiert), Medien (M3-5): ton.wav von der Btrfs-Root durch Decoder, Mischer und HDA-DMA gespielt (LPIB verzeichnet vollen Verzehr), Film (M3-6): drei JPEG-Blenden per eigenem Intra-Decoder, Blendenwechsel am Audio-Verzehrszaehler synchron, Filmkarte als letzter Blt im Screenshot-Pixel bewiesen, Anmeldung (M3-7): Zielplatte durch den Installer (Fluss + Kontentop) gebaut, Anschlagtafel gegen das Kontentop der State-Partition — Karte UND Konsole angemeldet, login.wav durch den HDA-DMA gespielt, Schlusskarte im Screenshot-Pixel bewiesen, fuenf Fehlschlaege verriegelt, Rescue (M3-8): Mini-Build als zweites EFI auf echtem Medium — haengende Lage erkannt, Inventur read-only gemountet, Sperrliste am Bild gelesen und Rollback B→A mit Ruecklesung bewiesen, Paketverwaltung (M3-9): Modulpakete von der Scheibe durch die Pruefkette — §10-Ablehnung mit lesbarem Grund, Konsent an der Karte per echter Taste (Pixel rueckgelesen) UND als Konsolenbefehl, Erststart-Waechter vor und nach dem Ja, ohne Antwort bleibt es zu, KI-Dienst (M4-8): volles GGUF-Bild (Python-Zweitbau) von der Scheibe als Redner aufgerichtet, POST /v1/chat/completions durch den eigenen Stapel — TCP-Lausch, HTTP-Leser, JSON-Endpunkt, Dienstpforte mit Consent und Vorwaertspfad — Antwort mit generierten Silben beim Wirt angekommen, Bildwerk (M5-1b): zweiter Kopf am eigenen Bochs-VBE-Treiber — echtes EDID gelesen, Maß verhandelt und nachgelesen, Doppel-Puffer-Wechsel am Zweitkopf-Pixel bewiesen <<<"
+  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet, A/B-Update-Bahn beweisen: Depot signiert, Slot B vorgemerkt, Versuch bestaetigt, Rueckfall auf Rettungsstand, Audio-Geraet per eigenem Treiber: Codec 1af4:0022 gefunden und Wiedergabe-DMA rollt (LPIB + Positionspuffer), Desktop (M3-3): rossdisplay-Rahmen auf echtem GOP zurueckgelesen, Startmenue auf echten Tastendruck geoeffnet, Goldring im Screenshot-Pixel bewiesen (Bildschirm: $BOOT/screen.png), Netzwerk (M3-4): IPv4/UDP-Datagramm per eigenem Treiber durch den echten Ring gedrahtet (DD quittiert), Medien (M3-5): ton.wav von der Btrfs-Root durch Decoder, Mischer und HDA-DMA gespielt (LPIB verzeichnet vollen Verzehr), Film (M3-6): drei JPEG-Blenden per eigenem Intra-Decoder, Blendenwechsel am Audio-Verzehrszaehler synchron, Filmkarte als letzter Blt im Screenshot-Pixel bewiesen, Anmeldung (M3-7): Zielplatte durch den Installer (Fluss + Kontentop) gebaut, Anschlagtafel gegen das Kontentop der State-Partition — Karte UND Konsole angemeldet, login.wav durch den HDA-DMA gespielt, Schlusskarte im Screenshot-Pixel bewiesen, fuenf Fehlschlaege verriegelt, Rescue (M3-8): Mini-Build als zweites EFI auf echtem Medium — haengende Lage erkannt, Inventur read-only gemountet, Sperrliste am Bild gelesen und Rollback B→A mit Ruecklesung bewiesen, Paketverwaltung (M3-9): Modulpakete von der Scheibe durch die Pruefkette — §10-Ablehnung mit lesbarem Grund, Konsent an der Karte per echter Taste (Pixel rueckgelesen) UND als Konsolenbefehl, Erststart-Waechter vor und nach dem Ja, ohne Antwort bleibt es zu, KI-Dienst (M4-8): volles GGUF-Bild (Python-Zweitbau) von der Scheibe als Redner aufgerichtet, POST /v1/chat/completions durch den eigenen Stapel — TCP-Lausch, HTTP-Leser, JSON-Endpunkt, Dienstpforte mit Consent und Vorwaertspfad — Antwort mit generierten Silben beim Wirt angekommen, Bildwerk (M5-1b): zweiter Kopf am eigenen Bochs-VBE-Treiber — echtes EDID gelesen, Maß verhandelt und nachgelesen, Doppel-Puffer-Wechsel am Zweitkopf-Pixel bewiesen, Multihead (M5-3): Kopf-Register im Compositor — Zweitkopf-Fenster auf der Streifen-Tapete, Koerper und Ring aus dem Linearspeicher zurueckgelesen, Hotplug-Bergung und Rueckgabe an die Konsole bewiesen, KI am Geraet (M5-4): chat.completion laeuft ueber die Compute-Schiene — die Maschine 'cpu-referenz' fuehrt jeden Schritt als Zug aus und die Antwort ist bitgleich zum direkten Pfad (Geraet-Maschine folgt mit M6) <<<"
 else
   echo ">>> Banner oder Selbsttest nicht gefunden — Kernel nicht korrekt gestartet <<<"
   exit 1

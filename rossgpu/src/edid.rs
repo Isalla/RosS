@@ -1,4 +1,4 @@
-//! EDID-Lesung (M5-3): der Grundblock eines Gerätes, ehrlich geprüft.
+//! EDID-Lesung (M5-1): der Grundblock eines Gerätes, ehrlich geprüft.
 //!
 //! Ein Ausgang ohne gelesenes EDID ist für Ross ein Ausgang ohne Maß —
 //! darum wird der Grundblock erst geprüft (Kopf, Quersumme), ehe ein

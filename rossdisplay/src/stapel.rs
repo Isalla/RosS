@@ -154,6 +154,12 @@ impl Stapel {
     /// Klick: vorderstes Fenster mit Punkt bekommt Fokus, `None` wenn
     /// keines trifft (Klick ins Leere löst den Fokus nicht — Ross hält
     /// den Fokus, wo er ist, bis ein Fenster ihn verdient).
+    /// **Grenze (M5-3, ehrlich benannt):** die Trefferprobe ist
+    /// kopf-blind — sie vergleicht logische Koordinaten quer durch alle
+    /// Fenster. Solange kein Zeiger-Treiber existiert (M6/M7), ruft sie
+    /// nur der Einkopf-Pfad; mit dem Zeiger kommt die Kopf-Vorsonde
+    /// (Wandpunkt → Kopf über [`crate::koepfe::Köpfe::punkt_auf_kopf`],
+    /// dann Probe gegen dessen Fenster in dessen Logik).
     pub fn klicke(&mut self, px: u32, py: u32) -> Option<u64> {
         let idx = self.fenster.iter().rposition(|f| f.enthält(px, py))?;
         let id = self.fenster[idx].id;

@@ -151,9 +151,13 @@ impl Rahmen {
         ort.checked_add((x as usize).checked_mul(4)?)
     }
 
-    /// Der Null-Puffer beginnt an Byte 0; der n-te Puffer liegt
-    /// `n * groesse` Bytes dahinter — ganzzahlig, ohne Umlauf:
-    /// `puffer_an` prüft die Grenze gegen den Bildwerfer.
+    /// Bereichspruefung fuer den n-ten Rahmen: die verhandelte
+    /// Gesamtflaeche (`anzahl * groesse`) muss in den Bildwerfer passen;
+    /// sonst None. Achtung: der rueckgegebene Byte-Offset
+    /// (`nr * groesse`) ist ein Bereichs-Token aus senkrechter
+    /// Stapelrechnung und **kein Schreibziel** — Ross legt die Rahmen
+    /// waagerecht an, ihre Lage nennt [`puffer_byte_an`](Self::puffer_byte_an).
+    /// Kein Aufrufer darf den Wert als Adresse benutzen.
     pub fn puffer_an(&self, nr: u32, bildwerfer: usize) -> Option<usize> {
         let ende = self.groesse.checked_mul(nr as usize + 1)?;
         if ende <= bildwerfer {
