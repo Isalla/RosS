@@ -20,8 +20,12 @@ extern crate alloc;
 
 pub mod bpe;
 pub mod gguf;
+pub mod math;
 pub mod quanten;
+pub mod vorwaerts;
 
 pub use bpe::{KodeFehler, Vokabel, Vokabelfehler};
 pub use gguf::{lesen, GGUFehler, Kopf, TensorInfo, Typ, Wert};
+pub use math::{hoch_e, ln, potenz, sin_cos, wurzel};
 pub use quanten::{half_zu_f32, reihe_entpacken, QuantenFehler};
+pub use vorwaerts::{Mass, Modell, ModellFehler, Schlauch};
