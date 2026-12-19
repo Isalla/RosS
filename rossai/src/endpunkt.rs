@@ -114,6 +114,17 @@ impl Endpunkt {
                 "keine Nutzerzeile mit Text in messages.",
             );
         };
+        // Groessenordnung vor dem Aufbau: eine Bitte ueber der Dienstkappe
+        // wurde sonst erst als 1-MiB-String in den Dienstoff gebaut, ehe
+        // der Dienst sie abgewiesen haette (Gate-Fund F5).
+        if bitte.len() > crate::dienst::BITTE_KAPPE {
+            return fehle(
+                400,
+                "Bad Request",
+                "bitte_zu_lang",
+                "die Bitte uebersteht die Zeichenkappe des Dienstes.",
+            );
+        }
 
         // Uebung durch die Dienstpforte — zwei Griffe: Sitzung sichern,
         // dann bitten. Der Dienst haelt Wort: was er sagt, wird Daten.

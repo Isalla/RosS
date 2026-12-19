@@ -9,3 +9,13 @@ members = ["rosslib", "rossmod", "rossaudio", "rossblk", "rosszram", "rossbtrfs"
 version = "0.0.0"
 edition = "2021"
 license = "GPL-3.0-only"
+
+# §13-Gate M4: Release-Bauten pruefen Ganzzahl-Operationen — der Kernel
+# parset unvertraute Bilder (GGUF, HTTP, JSON, TCP) und ein gewrappter
+# Ueberlauf in einer Laengen-/Offset-Rechnung waere ein stiller Trugschluss
+# bis in die Indizies. Ein Ueberlauf meldet die Panik des uefi-Crates auf
+# Konsole und Serial und bringt den Kernel zum Stehen, statt falsch zu
+# rechnen. (Debug-Bauten pruefen ohnehin seit je — die Tests liefen schon
+# immer mit Checks; nur der Release-Kern war bisher blind.)
+[profile.release]
+overflow-checks = true

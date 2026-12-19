@@ -350,3 +350,53 @@ fn gaeste_ende_und_verweigerter_antrag() {
     // Schließen ohne Verbindung: nichts.
     assert!(lauscher().schliessen().is_none());
 }
+
+/// Gate-Fund F7: Nach dem Gast-FIN bleibt die Bitte lesbar — aber der
+/// naechste SYN eroeffnet eine VERBINDUNG NEU. Alte Bytes duerfen einem
+/// neuen Gaest nicht vor den Kopf gesetzt werden.
+#[test]
+fn neue_verbindung_uebernimmt_kein_altes_stuben() {
+    let (mut l, seq, ack) = bis_offen();
+    l.verarbeite(&segment(
+        marke_gast(),
+        FAHNE_PSH | FAHNE_ACK,
+        seq,
+        ack,
+        b"alt",
+    ));
+    l.verarbeite(&segment(
+        marke_gast(),
+        FAHNE_FIN | FAHNE_ACK,
+        seq + 3,
+        ack,
+        b"",
+    ));
+    assert_eq!(l.zustand(), Zustand::Lauschend);
+    // Vor der Kur war das Stuben noch da — ein nimm Haette es geliefert.
+    let ant = l.verarbeite(&segment(marke_gast(), FAHNE_SYN, 5000, 0, b""));
+    assert_eq!(ant.len(), 1, "ein neuer SYN eroeffnet neu");
+    let ant = l.verarbeite(&segment(
+        marke_gast(),
+        FAHNE_ACK,
+        5001,
+        ant[0].sequenz + 1,
+        b"",
+    ));
+    assert!(ant.is_empty());
+    let mut puffer = [0u8; 16];
+    assert_eq!(
+        l.nimm(&mut puffer),
+        0,
+        "der neue Gaest sieht kein altes Stuben"
+    );
+    // Und die neue Bitte liesse sich normal lesen.
+    l.verarbeite(&segment(
+        marke_gast(),
+        FAHNE_PSH | FAHNE_ACK,
+        5001,
+        8,
+        b"neu",
+    ));
+    assert_eq!(l.nimm(&mut puffer), 3);
+    assert_eq!(&puffer[..3], b"neu");
+}

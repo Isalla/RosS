@@ -374,3 +374,58 @@ fn schreiber_fluechtet_pflichtgetreu() {
         json::lese(format!("{{\"a\":{}}}", json::text_escaped(urmu)).as_bytes()).expect("lesbar");
     assert_eq!(umweg.feld().unwrap().get("a").unwrap().text(), Some(urmu));
 }
+
+/// Gate-Fund F5: Eine Bitte ueber der Dienstkappe wurde sonst erst als
+/// Megabyte-String in den Dienstoff gebaut — der Endpunkt haelt sie
+/// vorher und nennt den Grund benannt (400, bitte_zu_lang).
+#[test]
+fn bitte_ueber_der_dienstkappe_wird_vom_endpunkt_gehalten() {
+    let mut dienst = Dienst::neu(1000);
+    genehm(&mut dienst);
+    let mut ep = Endpunkt::neu();
+    let lang = "a".repeat(5000);
+    let (status, grund, leib) = ep.behandele(
+        &mut dienst,
+        &mut Echo::default(),
+        0,
+        7,
+        &post(PFAD, &bote(&lang)),
+    );
+    assert_eq!((status, grund), (400, "Bad Request"));
+    assert_eq!(
+        fehltyp(&leib),
+        "die Bitte uebersteht die Zeichenkappe des Dienstes."
+    );
+    // Und die Kappe selbst trifft nicht zu frueh: 4096 Zeichen gehen noch.
+    let knapp = "b".repeat(4096);
+    let (status, _, _) = ep.behandele(
+        &mut dienst,
+        &mut Echo::default(),
+        0,
+        7,
+        &post(PFAD, &bote(&knapp)),
+    );
+    assert_eq!(status, 200, "die Kappe gilt erst ueber 4096");
+}
+
+/// Gate-Fund F8: Rust rechnet 1e999 still in unendliche Weiten — der
+/// Leser nennt es ausser Reich, statt einen inf-Wert durchzureichen.
+#[test]
+fn unendliche_zahlen_sind_ausser_reich() {
+    for stoff in [
+        &br#"{"z": 1e999}"#[..],
+        &br#"{"z": -1e999}"#[..],
+        b"{\"z\": 1e99999999999999999999}",
+    ] {
+        assert!(
+            json::lese(stoff).is_err(),
+            "{stoff:?} muesste ausser Reich sein"
+        );
+    }
+    // Erdliche Exponenten bleiben lesbar.
+    let wert = json::lese(br#"{"z": 1e308}"#).expect("lesbar");
+    assert!(matches!(
+        wert.feld().unwrap().get("z").unwrap(),
+        json::Wert::Zahl(_)
+    ));
+}

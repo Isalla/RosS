@@ -33,7 +33,12 @@ const SITZ_KAPPE: usize = 64;
 /// Nie mehr Consents verwaltet als dieses; Namen sind ohnehin gekappt.
 const FREIGABE_KAPPE: usize = 32;
 /// Eine Bitte ueber dieser Laenge erreicht den Redner nicht.
-const BITTE_KAPPE: usize = 4096;
+pub const BITTE_KAPPE: usize = 4096;
+/// Groesstenmoeglicher Dienstoff: „antrag <wer> " + Bitekappe (mit Luft
+/// fuer Ziffern und Leerlauf). Laengeres wird an der Tür abgewiesen, ehe
+/// Zerteilen und Joinen einen 1-MiB-Wust erst aufblaehen — die Kappe
+/// nach dem Aufbau waere eine halbe Wahrheit (Gate-Fund F5).
+const STOFF_KAPPE: usize = BITTE_KAPPE + 64;
 /// Modellnamen bleiben klein — der Consent-Vorrat waechst sonst mit Muell.
 /// 255 ist die Laenge, die ein Btrfs-Verzeichniseintrag traegt: jeder
 /// Name, den das Lager ueberhaupt führen kann, findet so sein Consent.
@@ -134,6 +139,11 @@ impl Dienst {
                 "nein: der Dienstoff ist kein lesbarer Text — die Hilfe nennt die Grammatik.\n",
             );
         };
+        if stoff.len() > STOFF_KAPPE {
+            return format!(
+                "nein: der Dienstoff uebersteht {STOFF_KAPPE} Bytes — die Bitte bleibt unter {BITTE_KAPPE} Zeichen.\n"
+            );
+        }
         let felder: Vec<&str> = zeile.split_whitespace().collect();
         match felder.as_slice() {
             [] | ["hilfe"] => hilfe(),

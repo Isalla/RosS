@@ -203,6 +203,11 @@ impl Lausch {
             return Vec::new();
         }
         self.gegner = Some((seg.marke.umdrehen(), seg.quell_mac));
+        // Neue Verbindung, frischer Strom: Bytes des letzten Gastes
+        // duerfen einem neuen Request nicht vor den Kopf gesetzt werden
+        // (verbindung_ende haelt sie lesbar — hier sind sie verbraucht).
+        self.eingang.clear();
+        self.gelesen = 0;
         self.rcv_nxt = seg.sequenz.wrapping_add(1);
         self.snd_nxt = self.anfangsfolge;
         self.zustand = Zustand::Angemeldet;

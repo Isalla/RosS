@@ -205,7 +205,14 @@ fn kopfzeilen(kopf: &[u8]) -> Result<usize, String> {
                 "eine Kopfzeile spaltet sich nicht an einem Doppelpunkt.",
             ));
         };
-        let name = ascii_klein(name.trim());
+        // Kein Leerlauf um den Doppelpunkt: RFC 9110 verbietet ihn dort,
+        // und ein Nachschlagen mit trim() machte aus `Content-Length : 5`
+        // eine Leiblaenge, die ein strenges Frontend nicht saehe — die
+        // Schleichpfad-Klasse (Gate-Fund F6). Lieber hart ablehnen.
+        if name.is_empty() || name.trim() != name {
+            return Err(String::from("ein Headername traegt Leerlauf — so nicht."));
+        }
+        let name = ascii_klein(name);
         let wert = wert.trim();
         if name == "transfer-encoding" {
             return Err(String::from(

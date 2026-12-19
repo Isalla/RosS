@@ -27,6 +27,13 @@ pub const FASSUNG_BIS: u32 = 3;
 /// Hoechste Listentiefe, die der Leser mitgeht — ein feindliches Bild
 /// stapelt sonst Listen bis zum Stackumlauf.
 const TIEFE_MAX: usize = 16;
+/// Wertetat des ganzen Bildes: Die Byte-Deckung allein genuegt nicht,
+/// denn eine Liste wandelt ein Eingabebyte in einen 32-Byte-`Wert` um
+/// — ein 60-MiB-Bild koennte so ~2 GiB Speicher fordern. Der Etat
+/// (1 Mi Werte) deckelt die Gesamtzahl aller Werte, Tensor-Eintraege
+/// und Metadatumpaare; ein ueberzuegiges Bild wird abgelehnt, nicht
+/// teuer gelesen.
+const WERT_ETAT: u64 = 1 << 20;
 /// Achsenzahl je Tensor: llama nutzt 1..=4, die Kappe 8 ist Groesse fuer
 /// alles Werkzeuguebliche — mehr ist ein benannter Widerspruch.
 const ACHSEN_MAX: u32 = 8;
@@ -328,7 +335,12 @@ fn wert_lesen(
     kennung: u64,
     fassung: u32,
     tiefe: usize,
+    etat: &mut u64,
 ) -> Result<Wert, GGUFehler> {
+    if *etat == 0 {
+        return Err(GGUFehler::Ungueltig("Wertvorrat des Bildes ist erschopft"));
+    }
+    *etat -= 1;
     Ok(match kennung {
         0 => Wert::U8(z.u8()?),
         1 => Wert::I8(z.u8()? as i8),
@@ -356,9 +368,12 @@ fn wert_lesen(
                 return Err(GGUFehler::Abgeschnitten);
             }
             let anzahl = usize::try_from(anzahl).map_err(|_| GGUFehler::Abgeschnitten)?;
+            if anzahl as u64 > *etat {
+                return Err(GGUFehler::Ungueltig("Wertvorrat des Bildes ist erschopft"));
+            }
             let mut liste = Vec::new();
             for _ in 0..anzahl {
-                liste.push(wert_lesen(z, element, fassung, tiefe + 1)?);
+                liste.push(wert_lesen(z, element, fassung, tiefe + 1, etat)?);
             }
             Wert::Liste(liste)
         }
@@ -393,6 +408,16 @@ pub fn lesen(bytes: &[u8]) -> Result<Kopf, GGUFehler> {
     if anzahl_paare > z.ruhe() as u64 {
         return Err(GGUFehler::Abgeschnitten);
     }
+    // Und keiner Zahl wird mehr versprochen, als der Wertetat traegt:
+    // erklaerte Paare werden hier, Tensoren an ihrer eigenen Stelle
+    // (nach deren Byte-Deckung) vom Etat abgebucht — die genauere Meldung
+    // `Abgeschnitten` hat Vorrang, wo beide zutraefen.
+    if anzahl_paare > WERT_ETAT {
+        return Err(GGUFehler::Ungueltig(
+            "Bild verspricht mehr Werte, als der Etat traegt",
+        ));
+    }
+    let mut etat: u64 = WERT_ETAT - anzahl_paare;
     let mut eintraege = Vec::new();
     for _ in 0..anzahl_paare {
         let schluessel = z.zeichenkette()?;
@@ -400,12 +425,17 @@ pub fn lesen(bytes: &[u8]) -> Result<Kopf, GGUFehler> {
             return Err(GGUFehler::Ungueltig("Schluessel ist leer"));
         }
         let kennung = z.kennung(fassung)?;
-        let wert = wert_lesen(&mut z, kennung, fassung, 0)?;
+        let wert = wert_lesen(&mut z, kennung, fassung, 0, &mut etat)?;
         eintraege.push(Eintrag { schluessel, wert });
     }
 
     if anzahl_tensor > z.ruhe() as u64 {
         return Err(GGUFehler::Abgeschnitten);
+    }
+    if anzahl_tensor > etat {
+        return Err(GGUFehler::Ungueltig(
+            "Bild verspricht mehr Werte, als der Etat traegt",
+        ));
     }
     let mut tensoren = Vec::new();
     for _ in 0..anzahl_tensor {

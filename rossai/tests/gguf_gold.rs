@@ -419,3 +419,43 @@ fn u32_teil(d: &mut [u8], stelle: usize, wert: u32) {
 fn u64_teil(d: &mut [u8], stelle: usize, wert: u64) {
     d[stelle..stelle + 8].copy_from_slice(&wert.to_le_bytes());
 }
+
+/// Gate-Fund F3: Die Byte-Deckung allein genuegt nicht — eine Liste
+/// verwandelt ein Eingabebyte in einen 32-Byte-Wert. Ein Bild, das mehr
+/// erklaert als der Wertetat traegt, wird benannt abgelehnt, ehe der
+/// erste Wert allokiert ist.
+#[test]
+fn paare_ueber_dem_wertetat_werden_benannt_abgelehnt() {
+    let mut d = Vec::new();
+    d.extend_from_slice(MAGIE);
+    u32_rein(&mut d, 3);
+    u64_rein(&mut d, 0); // keine Tensoren
+    u64_rein(&mut d, 2_000_000); // ueber dem Etat (1 << 20)
+    d.extend(std::iter::repeat_n(0u8, 2 << 20)); // ruhe deckt die Zahl
+    assert_eq!(
+        lesen(&d),
+        Err(GGUFehler::Ungueltig(
+            "Bild verspricht mehr Werte, als der Etat traegt"
+        ))
+    );
+}
+
+/// Dasselbe im Kleingedruckten: eine Liste, deren Elementzahl den
+/// restlichen Etat sprengt, endet benannt — nicht alsAllocator-Tod.
+#[test]
+fn listen_ueber_dem_wertetat_enden_benannt() {
+    let mut d = Vec::new();
+    d.extend_from_slice(MAGIE);
+    u32_rein(&mut d, 3);
+    u64_rein(&mut d, 0);
+    u64_rein(&mut d, 1);
+    let mut wert = Vec::new();
+    u64_rein(&mut wert, 0); // Elementkennung u8
+    u64_rein(&mut wert, 1_048_575); // so gross wie der ganze Etat
+    wert.extend(std::iter::repeat_n(0u8, 1_048_575));
+    paare3(&mut d, "probe.liste", 9, &wert);
+    assert_eq!(
+        lesen(&d),
+        Err(GGUFehler::Ungueltig("Wertvorrat des Bildes ist erschopft"))
+    );
+}

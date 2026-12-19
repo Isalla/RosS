@@ -453,3 +453,19 @@ fn stand_nennt_den_dienststand() {
     assert!(stand.contains("Quota 300 Token/Minute"), "{stand}");
     assert!(stand.contains("1 Sitzung(en) offen"), "{stand}");
 }
+
+/// Gate-Fund F5: Ein uebergrosser Dienstoff wurde erst zerlegt und
+/// gejoint, ehe die Bitekappe griff — jetzt haelt die Stoffkappe an der
+/// Tuer, der Redner ruft nie.
+#[test]
+fn uebergrosser_dienstoff_wird_an_der_tuer_gehalten() {
+    let mut dienst = Dienst::neu(1000);
+    let mut rot = Echo::default();
+    let stoff = format!("antrag 1 {}", "x".repeat(4200));
+    let wort = sprech(&mut dienst, &mut rot, 0, &stoff);
+    assert!(
+        wort.starts_with("nein: der Dienstoff uebersteht 4160"),
+        "{wort}"
+    );
+    assert_eq!(rot.anrufe, 0, "ein unmoeglicher Dienstoff spricht nicht");
+}

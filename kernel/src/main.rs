@@ -2774,14 +2774,22 @@ mod efi {
             uefi::println!("KI-Dienst ({vid}): {antwort}");
             let mut porte = Endpunkt::neu();
             let mut lausch = Lausch::neu(ROSS_IPV4, KI_PORT, KI_ISN);
+            // Sammel-Kappe: Die Pumpe holt jedes Segment voll ab, damit
+            // kappt der Lausch nur ungelesene Bytes — ueber den Strom
+            // wuerfe ein Gast sonst beliebig viel Haufen (bis zum
+            // Allocator-Tod). HTTP-Kopf + Leib ist, was der Leser je
+            // vertragen kann; mehr zu sammeln waehre luegen.
+            const STROM_MAX: usize = http::KOPF_KAPPE + http::KOERPER_KAPPE;
             let mut strom: Vec<u8> = Vec::new();
             let mut puffer = [0u8; KI_LESE_B];
             let an = steuer.wanduhr();
             let mut beantwortet = false;
             let mut abgewiesen = false;
+            let mut verworfen = false;
             let mut arp_gemeldet = false;
             let mut gez_arp = 0u32;
             let mut gez_tcp = 0u32;
+            let mut gez_schaden = 0u32;
             loop {
                 match steuer.eingang_abholen() {
                     Ok(Some(Eingang::Arp(frage))) => {
@@ -2835,9 +2843,32 @@ mod efi {
                             if n == 0 {
                                 break;
                             }
+                            if verworfen || beantwortet {
+                                continue; // empfangen und quittiert, aber nicht mehr gesammelt
+                            }
+                            if strom.len() + n > STROM_MAX {
+                                let rest = STROM_MAX - strom.len();
+                                strom.extend_from_slice(&puffer[..rest.min(n)]);
+                                verworfen = true;
+                                uefi::println!(
+                                    "KI-Dienst ({vid}): Bitte ueber der Sammelkappe — Verbindung wird geschlossen."
+                                );
+                                if let Some(r) = lausch.schliessen() {
+                                    let _ = steuer.tcp_abschicken(
+                                        &r.ziel_mac,
+                                        &r.marke,
+                                        r.sequenz,
+                                        r.bestaetigung,
+                                        r.fahnen,
+                                        r.fenster,
+                                        &r.daten,
+                                    );
+                                }
+                                continue;
+                            }
                             strom.extend_from_slice(&puffer[..n]);
                         }
-                        if !beantwortet {
+                        if !beantwortet && !verworfen {
                             match http::lese(&strom) {
                                 Schritt::Fertig(anfrage) => {
                                     beantwortet = true;
@@ -2879,7 +2910,19 @@ mod efi {
                                     if !abgewiesen {
                                         abgewiesen = true;
                                         uefi::println!("KI-Dienst ({vid}): HTTP verworfen — {g}");
+                                        if let Some(r) = lausch.schliessen() {
+                                            let _ = steuer.tcp_abschicken(
+                                                &r.ziel_mac,
+                                                &r.marke,
+                                                r.sequenz,
+                                                r.bestaetigung,
+                                                r.fahnen,
+                                                r.fenster,
+                                                &r.daten,
+                                            );
+                                        }
                                     }
+                                    verworfen = true; // nie erneut ueber den ganzen Strom parsen
                                 }
                                 Schritt::BrauchtMehr => {}
                             }
@@ -2889,8 +2932,16 @@ mod efi {
                         steuer.wanduhr();
                     }
                     Err(e) => {
-                        uefi::println!("KI-Dienst ({vid}): Segment verworfen — {e:?}.");
-                        break;
+                        // Schad-Rahmen sind Ballast, kein Dienst-Ende: Ein
+                        // einzelter Stoerer (IHL-Trick, Wackel-Pruefsumme,
+                        // Rand-Rahmen) darf den Dienst nicht fuer den Rest
+                        // des Bootes toeten. Meldet dreimal, dann still.
+                        gez_schaden += 1;
+                        if gez_schaden <= 3 {
+                            uefi::println!(
+                                "KI-Dienst ({vid}): Schad-Rahmen uebergangen ({gez_schaden}): {e:?}."
+                            );
+                        }
                     }
                 }
                 if beantwortet && lausch.zustand() == Zustand::Lauschend {
@@ -2910,7 +2961,7 @@ mod efi {
             }
             steuer.abschalten();
             uefi::println!(
-                "KI-Dienst ({vid}): Zaehlwerk — TCP {gez_tcp}, ARP {gez_arp}, Rahmen durch den Cursor {}.",
+                "KI-Dienst ({vid}): Zaehlwerk — TCP {gez_tcp}, ARP {gez_arp}, Schad {gez_schaden}, Rahmen durch den Cursor {}.",
                 steuer.befund.empfangen
             );
             uefi::println!("KI-Dienst ({vid}): Werke gestellt.");
@@ -3952,6 +4003,10 @@ mod efi {
         /// Groesse ist auf diesem Rechner keine Lagerware — und sein
         /// halber Kopf waere eine Luege im Protokoll.
         const KOPF_MAX: u64 = 64 << 20;
+        /// Gesamtetat ueber alle Bilder einer Ablage: die Kappe je Datei
+        /// begrenzt kein Verzeichnis — 40 Dateien a 64 MiB waeren 2,5 GiB
+        /// resident, bevor das Lager das erste Bild ablehnen koennte.
+        const GESAMT_MAX: u64 = 128 << 20;
         /// Auswahl-Karte in Pixeln; faest sie nicht auf den Schirm,
         /// bleibt es beim Konsolenpfad — die Karte tut nicht so, als waere sie da.
         const KARTE_B: usize = 440;
@@ -3962,6 +4017,7 @@ mod efi {
         /// ganz lesbar ist, wird zur benannten Warnung — nie zum Schweigen.
         fn platten_koepfe(bs: &BootServices) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
             let mut funde = Vec::new();
+            let mut gesamt: u64 = 0;
             let mut warnungen = Vec::new();
             let Ok(handles) = bs.locate_handle_buffer(SearchType::from_proto::<BlockIO>()) else {
                 return (funde, warnungen);
@@ -4007,9 +4063,18 @@ mod efi {
                             ));
                             continue;
                         }
+                        if gesamt.saturating_add(e.groesse) > GESAMT_MAX {
+                            warnungen.push(format!(
+                                "{pfad} — Gesamtetat der Ablage ({GESAMT_MAX} Bytes) erschoepft — nicht gelesen."
+                            ));
+                            continue;
+                        }
                         let mut puffer = vec![0u8; e.groesse as usize];
                         match fs.lies_datei(&pfad, &mut puffer) {
-                            Ok(n) if n == e.groesse as usize => funde.push((pfad, puffer)),
+                            Ok(n) if n == e.groesse as usize => {
+                                gesamt += e.groesse;
+                                funde.push((pfad, puffer));
+                            }
                             _ => warnungen
                                 .push(format!("{pfad} nicht vollstaendig gelesen — uebergangen.")),
                         }
@@ -4154,14 +4219,14 @@ mod efi {
             gewaehlt.and_then(|name| {
                 let ende = format!("/{name}.gguf");
                 funde
-                    .iter()
+                    .into_iter()
                     .find(|(pfad, _)| pfad.ends_with(&ende))
                     .map(|(pfad, bytes)| {
                         uefi::println!(
                             "Modell: Bildbytes fuer den KI-Dienst — {pfad} ({} Bytes).",
                             bytes.len()
                         );
-                        (name.clone(), bytes.clone())
+                        (name, bytes)
                     })
             })
         }

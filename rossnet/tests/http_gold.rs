@@ -187,3 +187,26 @@ fn antwort_bytebild_ist_fest() {
         b"HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: 7\r\nConnection: close\r\n\r\n{\"a\":1}"
     );
 }
+
+/// Gate-Fund F6: `Content-Length : 5` (Leerlauf vor dem Doppelpunkt)
+/// uebersieht ein strenges Frontend — Ross darf darin keine Leiblaenge
+/// sehen (Schleichpfad-Klasse). Ablehnung ist die ehrliche Antwort.
+#[test]
+fn headername_mit_leerlauf_um_den_doppelpunkt_wird_abgelehnt() {
+    for stoff in [
+        &b"POST / HTTP/1.1\r\nContent-Length : 5\r\n\r\n"[..],
+        &b"POST / HTTP/1.1\r\nContent-Length\t: 5\r\n\r\n"[..],
+        &b"POST / HTTP/1.1\r\n Content-Length: 5\r\n\r\n"[..],
+    ] {
+        match lese(stoff) {
+            Schritt::Misslungen(g) => assert!(g.contains("Leerlauf"), "{g}"),
+            anderes => panic!("Misslungen erwartet, kam: {anderes:?}"),
+        }
+    }
+    // Namensraum DAHINTER bleibt erlaubt (RFC-Sitte): nur um den
+    // Doppelpunkt selbst ist Leerlauf verwaist.
+    assert!(matches!(
+        lese(&b"POST / HTTP/1.1\r\nContent-Length: 5\r\n\r\n"[..]),
+        Schritt::BrauchtMehr
+    ));
+}

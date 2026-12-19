@@ -180,6 +180,12 @@ impl<'a> Leser<'a> {
         let wert = text
             .parse::<f64>()
             .map_err(|_| self.meldung("die Zahl ist ausser Reich"))?;
+        // Rust rechnet uebergrosse Exponenten still in unendliche Weiten
+        // (1e999 -> inf) — wo Ross doch partout nichts raten will, ist
+        // ausser Reich hier benannt, nicht durchgewinkt (Gate-Fund F8).
+        if !wert.is_finite() {
+            return Err(self.meldung("die Zahl ist ausser Reich"));
+        }
         Ok(Wert::Zahl(wert))
     }
 
