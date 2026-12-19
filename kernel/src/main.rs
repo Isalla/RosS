@@ -127,6 +127,13 @@ mod efi {
         // deren Schlusskarte bleibt der letzte Blt des Bootes.
         pakete::paket_nachweis(&mut st, &sperren);
 
+        // M4-6: das Modellager dockt an — GGUF-Bilder aus `/Modelle` der
+        // Btrfs-Root werden durch `rossmodell` zu gelesenen Koepfen und
+        // einer Auswahl; Store-Zeile im Protokoll, Auswahlwort wortgleich
+        // auf Konsole und Karte (§18-Paritaet). Vor der Anmeldung, deren
+        // Schlusskarte bleibt der letzte Blt des Bootes.
+        modelle::modell_nachweis(&mut st);
+
         // M3-7c: die Anschlagtafel — Anmeldung gegen das Kontentop der
         // State-Partition (Konsole oder Karte, je nach GOP). Nach gelungener
         // Anmeldung spielt der Player login.wav von der Btrfs-Root und die
@@ -3631,6 +3638,232 @@ mod efi {
                 st.boot_services().stall(POLL);
             }
             None
+        }
+    }
+
+    // — Modellager (M4-6) —
+
+    /// Das Modellager dockt an: GGUF-Bilder aus `/Modelle` der Btrfs-Root
+    /// (dieselbe Ablage-Sitte wie `/Pakete`) werden durch `rossmodell` zu
+    /// gelesenen Koepfen — Bauart, Wortschatz, Groesse — und zu einem
+    /// Vorrat mit Auswahl. Die Store-Zeile steht im Boot-Protokoll; das
+    /// gewaehlte Wort sprechen Konsole und Karte wortgleich (§18-Paritaet:
+    /// dasselbe String-Objekt, zwei Medien). Ein Bild ueber der Kopf-Kappe
+    /// wird nicht halb gelesen und als ganz ausgegeben: es wird benannt
+    /// uebergangen. Der Boot kippt bei nichts.
+    mod modelle {
+        use super::{vec, BltOp, BltPixel, BltRegion, GraphicsOutput};
+        use alloc::format;
+        use alloc::string::String;
+        use alloc::string::ToString;
+        use alloc::vec::Vec;
+        use rossblk::{gpt, plan, BlockDevice};
+        use rossbtrfs::{Art, Btrfs};
+        use rossdisplay::{Flaeche, DUNKEL, FOKUS, KOERPER, RAND, TEXT};
+        use rossmodell::lager::BAUART;
+        use rossmodell::{ausfuehren, Auswahl, Lager};
+        use uefi::prelude::*;
+        use uefi::proto::media::block::BlockIO;
+        use uefi::table::boot::{BootServices, SearchType};
+        use uefi::table::SystemTable;
+
+        /// Ablagepfad der Modellbilder auf der Root.
+        const ABLAGE: &str = "/Modelle";
+        /// Groessenkappe je Bild fuer den Lagerblick: ein GGUF dieser
+        /// Groesse ist auf diesem Rechner keine Lagerware — und sein
+        /// halber Kopf waere eine Luege im Protokoll.
+        const KOPF_MAX: u64 = 64 << 20;
+        /// Auswahl-Karte in Pixeln; faest sie nicht auf den Schirm,
+        /// bleibt es beim Konsolenpfad — die Karte tut nicht so, als waere sie da.
+        const KARTE_B: usize = 440;
+        const KARTE_H: usize = 150;
+
+        /// Die GGUF-Dateien der ersten geoeffneten Root jeder Ross-Platte,
+        /// je mit Pfad und vollen Bytes. Was die Kappe sprengt oder nicht
+        /// ganz lesbar ist, wird zur benannten Warnung — nie zum Schweigen.
+        fn platten_koepfe(bs: &BootServices) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
+            let mut funde = Vec::new();
+            let mut warnungen = Vec::new();
+            let Ok(handles) = bs.locate_handle_buffer(SearchType::from_proto::<BlockIO>()) else {
+                return (funde, warnungen);
+            };
+            for &handle in handles.iter() {
+                let Ok(io) = bs.open_protocol_exclusive::<BlockIO>(handle) else {
+                    continue;
+                };
+                let Some(dev) = super::disks::UefiDisk::new(&io) else {
+                    continue;
+                };
+                let dev = &dev as &dyn BlockDevice;
+                let Ok(tabelle) = gpt::parse(dev) else {
+                    continue;
+                };
+                let Ok(layout) = plan::resolve(&tabelle) else {
+                    continue;
+                };
+                // Wie beim Paketlager: die erste geoeffnete Root zaehlt —
+                // die zweite (Rettungsstand) koennte ein anderes Lager zeigen.
+                for part in [&layout.root_a, &layout.root_b] {
+                    let Ok(fs) = Btrfs::oeffnen(dev, part.first_lba) else {
+                        continue;
+                    };
+                    let Ok(eintraege) = fs.liste(ABLAGE) else {
+                        break;
+                    };
+                    for e in &eintraege {
+                        let Some(name) = core::str::from_utf8(&e.name).ok() else {
+                            warnungen.push(format!(
+                                "{ABLAGE}: Eintrag mit unlesbarer Name — uebergangen."
+                            ));
+                            continue;
+                        };
+                        if e.art != Art::Datei || !name.ends_with(".gguf") {
+                            continue;
+                        }
+                        let pfad = format!("{ABLAGE}/{name}");
+                        if e.groesse > KOPF_MAX {
+                            warnungen.push(format!(
+                                "{pfad} — {groesse} Bytes ueber der Kopf-Kappe — nicht gelesen.",
+                                groesse = e.groesse
+                            ));
+                            continue;
+                        }
+                        let mut puffer = vec![0u8; e.groesse as usize];
+                        match fs.lies_datei(&pfad, &mut puffer) {
+                            Ok(n) if n == e.groesse as usize => funde.push((pfad, puffer)),
+                            _ => warnungen
+                                .push(format!("{pfad} nicht vollstaendig gelesen — uebergangen.")),
+                        }
+                    }
+                    break;
+                }
+            }
+            (funde, warnungen)
+        }
+
+        // ------------------------------------------------------------- Konsole
+
+        /// Ein Befehl durch das CLI-Gegenstueck, die Antwort unveraendert
+        /// auf den Leitstand — Konsole als Beweis-Zwilling der Karte (§18).
+        fn konsole_zeile(lager: &Lager, wahl: &mut Auswahl, zeile: &str) {
+            let antwort = ausfuehren(lager, wahl, zeile);
+            uefi::println!("Modell CLI: {zeile}");
+            uefi::print!("{antwort}");
+        }
+
+        // ----------------------------------------------------------------- Karte
+
+        /// Flaeche -> BltPuffer: Ross' RGBA in das BGRX der Firmware.
+        fn puffer(flaeche: &Flaeche) -> Vec<BltPixel> {
+            let (w, h) = (flaeche.breite() as usize, flaeche.höhe() as usize);
+            let mut buf = vec![BltPixel::new(0, 0, 0); w * h];
+            for y in 0..h {
+                for x in 0..w {
+                    if let Some([r, g, b, _]) = flaeche.pixel(x as u32, y as u32) {
+                        buf[y * w + x] = BltPixel::new(r, g, b);
+                    }
+                }
+            }
+            buf
+        }
+
+        fn blite(gop: &mut GraphicsOutput, f: &Flaeche) {
+            let (w, h) = (f.breite() as usize, f.höhe() as usize);
+            let buf = puffer(f);
+            let _ = gop.blt(BltOp::BufferToVideo {
+                buffer: &buf,
+                src: BltRegion::Full,
+                dest: (0, 0),
+                dims: (w, h),
+            });
+        }
+
+        /// Kartenlage auf diesem Bildschirm: None, wenn die Karte nicht
+        /// ganz faesst — dann bleibt es beim Konsolenpfad.
+        fn lage(gop: &GraphicsOutput) -> Option<(u32, u32)> {
+            let (w, h) = gop.current_mode_info().resolution();
+            let (w, h) = (u32::try_from(w).ok()?, u32::try_from(h).ok()?);
+            (w as usize >= KARTE_B && h as usize >= KARTE_H).then_some((w, h))
+        }
+
+        /// Zeilentext auf Kartebreite kuerzen — die Karte luegt nicht,
+        /// indem sie Text abschneidet, ohne es zu zeigen.
+        fn kuerzen(t: &str, zeichen: usize) -> String {
+            if t.chars().count() <= zeichen {
+                return t.to_string();
+            }
+            let mut k: String = t.chars().take(zeichen.saturating_sub(3)).collect();
+            k.push_str("...");
+            k
+        }
+
+        /// Die Auswahl-Karte: oben das Auswahl-Wort — wortgleich mit der
+        /// Konsole, weil dasselbe Objekt — darunter der Vorrat, Zeile fuer
+        /// Zeile dieselben Anzeigen wie im CLI.
+        fn male_karte(f: &mut Flaeche, lager: &Lager, wort: &str) {
+            let (w, h) = (f.breite(), f.höhe());
+            f.rechteck(0, 0, w, h, DUNKEL);
+            let kx = (w as usize - KARTE_B) as u32 / 2;
+            let ky = (h as usize - KARTE_H) as u32 / 2;
+            f.rechteck(kx, ky, KARTE_B as u32, KARTE_H as u32, KOERPER);
+            f.rand(kx, ky, KARTE_B as u32, KARTE_H as u32, RAND);
+            f.text(kx + 8, ky + 6, "Modell-Auswahl", FOKUS);
+            f.text(kx + 8, ky + 24, &kuerzen(wort, 52), RAND);
+            for (i, sicht) in lager.inventar().iter().take(6).enumerate() {
+                f.text(
+                    kx + 8,
+                    ky + 44 + 14 * i as u32,
+                    &kuerzen(&sicht.anzeige(), 52),
+                    TEXT,
+                );
+            }
+        }
+
+        /// Ein Rahmen der Karte: frische Leinwand, Blt, Leinwand weg —
+        /// dieselbe Leihgabe-Regel wie bei Konsent und Login.
+        fn zeige_karte(st: &mut SystemTable<Boot>, lager: &Lager, wort: &str) {
+            if let Some(mut gop) = super::media::leinwand(st.boot_services()) {
+                if let Some((w, h)) = lage(&gop) {
+                    let mut f = Flaeche::neu(w, h, DUNKEL);
+                    male_karte(&mut f, lager, wort);
+                    blite(&mut gop, &f);
+                } else {
+                    uefi::println!(
+                        "Modell: Schirm zu klein fuer die Karte — Auswahl bleibt auf der Konsole."
+                    );
+                }
+            }
+        }
+
+        // -------------------------------------------------------------- Nachweis
+
+        /// Der Nachweis: Vorrat von der Scheibe, Auswahl durch dasselbe
+        /// CLI-Gegenstueck wie die Karte, Store-Zeile im Protokoll.
+        pub fn modell_nachweis(st: &mut SystemTable<Boot>) {
+            let (funde, warnungen) = platten_koepfe(st.boot_services());
+            for w in warnungen {
+                uefi::println!("Modell: {w}");
+            }
+            let lager = Lager::lesen(&funde, KOPF_MAX);
+            for f in lager.abgelehnt() {
+                uefi::println!("Modell: abgelehnt — {}", f.text());
+            }
+            // Uebung durch das CLI-Gegenstueck (§18): wenn das Lager ein
+            // Bild traegt, setzt Ross es — per Befehlszeile, nicht per Gunst.
+            let mut wahl = Auswahl::neu();
+            if let Some(erstes) = lager.inventar().iter().find(|s| s.baumuster == BAUART) {
+                let zeile = format!("modell setzen {}", erstes.name);
+                konsole_zeile(&lager, &mut wahl, &zeile);
+            }
+            // Store-Zeile im Protokoll (M4-6-Abnahme) — mit dem Auswahlwort.
+            let wort = wahl.wort(&lager);
+            uefi::println!(
+                "Modell-Lager: {n} Modell(e), {a} abgelehnt — {wort}",
+                n = lager.inventar().len(),
+                a = lager.abgelehnt().len(),
+            );
+            // Und dasselbe Wort auf die Karte: ein String, zwei Medien.
+            zeige_karte(st, &lager, &wort);
         }
     }
 

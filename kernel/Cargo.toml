@@ -33,6 +33,7 @@ rossmedia = { path = "../rossmedia" }
 rossvideo = { path = "../rossvideo" }
 rossinstall = { path = "../rossinstall" }
 rosspaket = { path = "../rosspaket" }
+rossmodell = { path = "../rossmodell" }
 rossrecovery = { path = "../rossrecovery" }
 
 # uefi wird nur auf dem UEFI-Target benoetigt (isolierte .tools-Toolchain).

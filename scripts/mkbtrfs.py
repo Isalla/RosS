@@ -52,6 +52,12 @@ if "--login" in ARGE:
 PAKETE = "--pakete" in ARGE
 if PAKETE:
     ARGE.remove("--pakete")
+# M4-6: --modelle betaettet die Modell-Ablage /Modelle ein (Inodes 270/271,
+# inline): ein handgebautes Mini-GGUF, Kopf nur. Gold- und V2-Bilder ohne
+# die Flagge bleiben byte-fuer-byte die alten.
+MODELLE = "--modelle" in ARGE
+if MODELLE:
+    ARGE.remove("--modelle")
 POSIS = [a for a in ARGE if not a.startswith("--")]
 
 # ---------------------------------------------------------------- Konstanten
@@ -419,6 +425,58 @@ if PAKETE:
         ]
     )
 
+if MODELLE:
+    # M4-6: die Ablage /Modelle — ein handgebautes Mini-GGUF (Fassung 3,
+    # reiner Kopf: Bauart und Wortschatz, keine Tensor-Tafel). Das
+    # Kernel-Andock (mod modelle) liest es ueber rossbtrfs und gibt die
+    # Bytes an rossmodell weiter; der Host-Test
+    # rossmodell/tests/bild_pfad.haelt diese Bytes an die Kette.
+    # Inodes 270/271, Wurzel-Index 12 — frei neben allen anderen Flaggen.
+    def zeichen(s):
+        b = s.encode("utf-8")
+        return len(b).to_bytes(8, "little") + b
+
+    def gguf_kopf():
+        # Wertkennungen nach rossai::gguf: 8 = Text, 9 = Liste.
+        meta = [
+            zeichen("general.architecture")
+            + (8).to_bytes(8, "little")
+            + zeichen("llama"),
+            zeichen("tokenizer.ggml.tokens")
+            + (9).to_bytes(8, "little")
+            + (8).to_bytes(8, "little")
+            + (9).to_bytes(8, "little")
+            + b"".join(zeichen(f"w{i}") for i in range(9)),
+        ]
+        return (
+            b"GGUF"
+            + (3).to_bytes(4, "little")
+            + (0).to_bytes(8, "little")  # keine Tensoren
+            + len(meta).to_bytes(8, "little")
+            + b"".join(meta)
+        )
+
+    MINIGGUF = gguf_kopf()
+    fs_eintraege.extend(
+        [
+            ((256, T_DIR_ITEM, name_hash(b"Modelle")), dir_item(270, b"Modelle")),
+            ((256, T_DIR_INDEX, 12), dir_item(270, b"Modelle")),
+            ((270, T_INODE, 0), inode(S_IFDIR | 0o755, 4096, 2)),
+            ((270, T_DIR_ITEM, name_hash(b"..")), dir_item(256, b"..")),
+            ((270, T_DIR_ITEM, name_hash(b".")), dir_item(270, b".")),
+            (
+                (270, T_DIR_ITEM, name_hash(b"mini.gguf")),
+                dir_item(271, b"mini.gguf"),
+            ),
+            ((270, T_DIR_INDEX, 1), dir_item(270, b".")),
+            ((270, T_DIR_INDEX, 2), dir_item(256, b"..")),
+            ((270, T_DIR_INDEX, 3), dir_item(271, b"mini.gguf")),
+            ((271, T_INODE, 0), inode(S_IFREG | 0o644, len(MINIGGUF), 1)),
+            ((271, T_INODE_REF, 270), inode_ref(3, b"mini.gguf")),
+            ((271, T_EXTENT_DATA, 0), file_extent_inline(MINIGGUF)),
+        ]
+    )
+
 root_eintraege = [
     ((1, T_ROOT_ITEM, 1), root_item(W1 + 1 * KNOTEN)),  # Root-Baum selbst
     ((3, T_ROOT_ITEM, 1), root_item(W1 + 0 * KNOTEN)),  # Chunk-Baum
@@ -491,6 +549,7 @@ sb[0:4] = struct.pack("<I", crc32c(sb[32:]))  # Speicherspalte LE32 an [0..4)
 bild[SB_OFF : SB_OFF + SB_SIZE] = sb
 
 # ----------------------------------------------------------------- Ausgabe
+
 out = POSIS[0] if POSIS else ".tools/boot/btrfs.img"
 os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
 with open(out, "wb") as fh:

@@ -81,6 +81,7 @@ dependencies = [
  "rosslib",
  "rossmedia",
  "rossmod",
+ "rossmodell",
  "rossnet",
  "rossnvme",
  "rosspaket",
@@ -171,6 +172,8 @@ name = "rossmodell"
 version = "0.0.0"
 dependencies = [
  "rossai",
+ "rossblk",
+ "rossbtrfs",
 ]
 
 [[package]]
