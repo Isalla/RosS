@@ -21,6 +21,10 @@
 #           Schlusskarte als .tools/boot/login-screen.png.
 set -euo pipefail
 
+# Cargo-Aufrufe brauchen das Workspace-Verzeichnis — von wo auch immer
+# das Skript aufgerufen wird.
+cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
 ROSS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PREFIX="$ROSS/.tools/qemu"
 BOOT="$ROSS/.tools/boot"
@@ -164,9 +168,17 @@ boot_durchlauf 3 keine
 # durch TCP-Lausch, HTTP-Leser, Endpunkt, Dienst und Vorwaertspfad.
 # Gewartet wird kausal: erst die KI-Beweis-Zeile, dann Ende.
 echo "== KI-Dienst (M4-8): ein Request durch den echten Stapel =="
-rm -f "$BOOT/ki-antwort.txt"
+rm -f "$BOOT/ki-antwort.txt" "$BOOT/serial-m4.log"
 (
-  for _ in $(seq 1 100); do
+  # Kausal sondeieren: erst wenn die Pumpe auf der Konsole offen steht
+  # ("consent frei"), darf der POST kommen. Ein SYN, das vorher eintrifft,
+  # wartet im Ring so lang, bis der Wirts-Client (timeout!) abspringt —
+  # Ross antwortet dann auf eine Leiche und der Wirt sieht nichts.
+  waitsaar=0
+  until grep -q "consent frei" "$BOOT/serial-m4.log" 2>/dev/null || [ "$waitsaar" -ge 240 ]; do
+    sleep 1; waitsaar=$(( waitsaar + 1 ))
+  done
+  for _ in $(seq 1 20); do
     if python3 - >"$BOOT/ki-antwort.txt" 2>/dev/null <<'PYEOF'
 import json
 import urllib.request
@@ -176,12 +188,12 @@ req = urllib.request.Request(
     data=json.dumps(leib).encode(),
     headers={"Content-Type": "application/json"},
 )
-print(urllib.request.urlopen(req, timeout=5).read().decode())
+print(urllib.request.urlopen(req, timeout=20).read().decode())
 PYEOF
     then
       grep -q '"choices"' "$BOOT/ki-antwort.txt" 2>/dev/null && break
     fi
-    sleep 3
+    sleep 2
   done
 ) &
 ki_sonde=$!

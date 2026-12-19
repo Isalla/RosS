@@ -2399,7 +2399,7 @@ mod efi {
         use rossnet::http::{self, Schritt};
         use rossnet::lausch::{Lausch, Zustand};
         use rossnet::paket::Segment;
-        use rossnet::{Fehler, Geraet, Rahmen, Steuerwerk};
+        use rossnet::{Eingang, Fehler, Geraet, Rahmen, Steuerwerk};
         use uefi::table::boot::{
             AllocateType, BootServices, MemoryType, OpenProtocolAttributes, OpenProtocolParams,
             SearchType,
@@ -2743,6 +2743,16 @@ mod efi {
                     return;
                 }
             };
+            // Damit der Wirt Ross ueberhaupt adressieren kann, muss das
+            // User-Netz Ross' MAC zu seiner IP kennen — derselbe Weg wie
+            // M3-4: eine ARP-Anfrage vors Gateway, seine Antwort ist
+            // Ballast fuer den Lauscher. Ohne diese Tat bleibt jeder
+            // hostfwd-SYN in der Net-Core-Warteschlange stecken.
+            if let Err(f) = steuer.wer_frage(ROSS_IPV4, [10, 0, 2, 2]) {
+                uefi::println!("KI-Dienst ({vid}): ARP-Anfrage gescheitert — {f:?}.");
+                steuer.abschalten();
+                return;
+            }
             let mut rot = match Sprecher::neu(stoff, KI_SCHLAUCH) {
                 Ok(r) => r,
                 Err(f) => {
@@ -2768,9 +2778,38 @@ mod efi {
             let mut puffer = [0u8; KI_LESE_B];
             let an = steuer.wanduhr();
             let mut beantwortet = false;
+            let mut abgewiesen = false;
+            let mut arp_gemeldet = false;
+            let mut gez_arp = 0u32;
+            let mut gez_tcp = 0u32;
             loop {
-                match steuer.tcp_abholen() {
-                    Ok(Some(fang)) => {
+                match steuer.eingang_abholen() {
+                    Ok(Some(Eingang::Arp(frage))) => {
+                        gez_arp += 1;
+                        if frage.wer_ip == ROSS_IPV4 {
+                            match steuer.antworte_arp(&frage, &ROSS_IPV4) {
+                                Ok(()) => {
+                                    if !arp_gemeldet {
+                                        arp_gemeldet = true;
+                                        uefi::println!(
+                                            "KI-Dienst ({vid}): ARP beantwortet — {}.{}.{}.{} will Ross erreichen.",
+                                            frage.quell_ip[0],
+                                            frage.quell_ip[1],
+                                            frage.quell_ip[2],
+                                            frage.quell_ip[3]
+                                        );
+                                    }
+                                }
+                                Err(f) => {
+                                    uefi::println!(
+                                        "KI-Dienst ({vid}): ARP-Antwort gescheitert — {f:?}."
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Ok(Some(Eingang::Tcp(fang))) => {
+                        gez_tcp += 1;
                         let seg = Segment {
                             quell_mac: fang.quell_mac,
                             marke: fang.marke,
@@ -2799,40 +2838,50 @@ mod efi {
                             strom.extend_from_slice(&puffer[..n]);
                         }
                         if !beantwortet {
-                            if let Schritt::Fertig(anfrage) = http::lese(&strom) {
-                                beantwortet = true;
-                                let zeit = 2_000 + steuer.wanduhr().wrapping_sub(an);
-                                let (status, grund, leib) =
-                                    porte.behandele(&mut dienst, &mut rot, zeit, 1, &anfrage);
-                                uefi::println!(
+                            match http::lese(&strom) {
+                                Schritt::Fertig(anfrage) => {
+                                    beantwortet = true;
+                                    let zeit = 2_000 + steuer.wanduhr().wrapping_sub(an);
+                                    let (status, grund, leib) =
+                                        porte.behandele(&mut dienst, &mut rot, zeit, 1, &anfrage);
+                                    uefi::println!(
                                     "KI-Dienst ({vid}): KI-Beweis: {status} {grund} — {} Bytes Bitte, {} Bytes Antwort durch den echten Stapel.",
                                     anfrage.koerper.len(),
                                     leib.len()
                                 );
-                                uefi::println!("KI-Dienst ({vid}): Antwort: {grund}");
-                                let feld = http::antwort(status, grund, "application/json", &leib);
-                                for r in lausch.senden(&feld) {
-                                    let _ = steuer.tcp_abschicken(
-                                        &r.ziel_mac,
-                                        &r.marke,
-                                        r.sequenz,
-                                        r.bestaetigung,
-                                        r.fahnen,
-                                        r.fenster,
-                                        &r.daten,
-                                    );
+                                    uefi::println!("KI-Dienst ({vid}): Antwort: {grund}");
+                                    let feld =
+                                        http::antwort(status, grund, "application/json", &leib);
+                                    for r in lausch.senden(&feld) {
+                                        let _ = steuer.tcp_abschicken(
+                                            &r.ziel_mac,
+                                            &r.marke,
+                                            r.sequenz,
+                                            r.bestaetigung,
+                                            r.fahnen,
+                                            r.fenster,
+                                            &r.daten,
+                                        );
+                                    }
+                                    if let Some(r) = lausch.schliessen() {
+                                        let _ = steuer.tcp_abschicken(
+                                            &r.ziel_mac,
+                                            &r.marke,
+                                            r.sequenz,
+                                            r.bestaetigung,
+                                            r.fahnen,
+                                            r.fenster,
+                                            &r.daten,
+                                        );
+                                    }
                                 }
-                                if let Some(r) = lausch.schliessen() {
-                                    let _ = steuer.tcp_abschicken(
-                                        &r.ziel_mac,
-                                        &r.marke,
-                                        r.sequenz,
-                                        r.bestaetigung,
-                                        r.fahnen,
-                                        r.fenster,
-                                        &r.daten,
-                                    );
+                                Schritt::Misslungen(g) => {
+                                    if !abgewiesen {
+                                        abgewiesen = true;
+                                        uefi::println!("KI-Dienst ({vid}): HTTP verworfen — {g}");
+                                    }
                                 }
+                                Schritt::BrauchtMehr => {}
                             }
                         }
                     }
@@ -2860,6 +2909,10 @@ mod efi {
                 core::hint::spin_loop();
             }
             steuer.abschalten();
+            uefi::println!(
+                "KI-Dienst ({vid}): Zaehlwerk — TCP {gez_tcp}, ARP {gez_arp}, Rahmen durch den Cursor {}.",
+                steuer.befund.empfangen
+            );
             uefi::println!("KI-Dienst ({vid}): Werke gestellt.");
         }
     }

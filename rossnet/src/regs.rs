@@ -28,10 +28,23 @@ pub const EERD_DATEN_SHIFT: u32 = 16;
 pub const EEPROM_MAX_INDEX: u32 = 0x3f; // EEPROM_CHECKSUM_REG
 
 pub const RCTL_EN: u32 = 0x0000_0002;
-/// 2048 Byte RX-Puffer (M4-8): ganze HTTP-Rahmen durch den Ring —
-/// der 256er-Puffer (M3) liess keine 1514er-Rahmen (BSIZE-Feld 10b).
-pub const RCTL_SZ_2048: u32 = 0x0002_0000;
+/// 2048 Byte RX-Puffer: nach QEMU-Sitte die **Nullstellung** des
+/// BSIZE-Feldes (e1000x_rxbufsize: ohne BSEX und ohne BSIZE-Bits sind
+/// 2048 gemeint — die 0x0002_0000 waeren 512!). Der 256er-Puffer (M3)
+/// liess keine 1514er-Rahmen durch — ganze HTTP-Rahmen brauchen 2048.
+pub const RCTL_SZ_2048: u32 = 0x0000_0000;
 pub const RCTL_SECRC: u32 = 0x0400_0000; // CRC abziehen — Laenge ohne FCS
+/// Broadcast annehmen: das QEMU-Modell (e1000x_rx_group_filter) liest
+/// Bit 15, das 82540EM-Datenblatt definiert Bit 27 — Ross setzt beide
+/// und haelt damit Modell- wie Hardware-Sitte. Ohne dieses Bit verwirft
+/// der Empfaenger jede Broadcast-Rundfrage (ARP `who-has`) — und ohne
+/// Antwort darauf kann kein fremder Rechner Ross je adressieren.
+pub const RCTL_BAM: u32 = 0x0000_8000 | 0x0800_0000;
+/// Broadcast-Suchlauf im RA-Filter (RAH bit 30, Datenblatt): nimmt die
+/// Broadcast-Zieladresse ueber die eigene Adresszeile an. QEMU kennt
+/// nur den RCTL-Pfad (BAM) — das Bit ist dort wirkungslos, auf echter
+/// Karte aber die zweite moegliche Tuer.
+pub const RAH_BSE: u32 = 0x4000_0000;
 
 pub const TCTL_EN: u32 = 0x0000_0002;
 pub const TCTL_PSP: u32 = 0x0000_0008; // kurze Rahmen aufpolstern
@@ -45,6 +58,10 @@ pub const RDBAL: u32 = 0x2800;
 pub const RDBAH: u32 = 0x2804;
 pub const RDLEN: u32 = 0x2808;
 pub const RDT: u32 = 0x2818;
+/// Receive Descriptor Head — hardware-verwaltet, aber beim Aufschalten
+/// vom Treiber genullt (Linux-Sitte): sonst holte ein zweiter Besuch
+/// desselben Controllers die Rahmen ab, wo der erste stehen blieb.
+pub const RDH: u32 = 0x2810;
 
 // — TX-Ring (Legacy) —
 pub const TDBAL: u32 = 0x3800;

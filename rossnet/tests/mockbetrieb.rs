@@ -53,9 +53,8 @@ const TDT: u32 = 0x3818;
 
 const STATUS_LU: u32 = 0x0000_0002;
 const RCTL_EN: u32 = 0x0000_0002;
-const RCTL_BAM: u32 = 0x0000_8000;
+const RCTL_BAM: u32 = 0x0000_8000; // QEMU-Sitte: Broadcast-Tuer in Bit 15
 const RCTL_MPE: u32 = 0x0000_0010;
-const RCTL_SZ_256: u32 = 0x0003_0000;
 const TCTL_EN: u32 = 0x0000_0002;
 const TXD_RS: u32 = 0x0800_0000; // Bit 27 im lower-Wort
 const TXD_DEXT: u32 = 0x2000_0000;
@@ -379,10 +378,16 @@ impl Geraet for Mock {
                 self.regs.insert(off, wert & 0xffff);
             }
             RCTL => {
-                self.rxbuf = if wert & 0x0007_0000 == RCTL_SZ_256 {
-                    256
-                } else {
-                    2048
+                // e1000x_rxbufsize (QEMU-Spiegel) — Maske BSEX|BSIZE,
+                // Nullstellung = 2048, BSEX-Stufen 4096/8192/16384.
+                self.rxbuf = match wert & 0x0203_0000 {
+                    0x0201_0000 => 16384, // BSEX | 16384-Stufe
+                    0x0202_0000 => 8192,  // BSEX | 8192-Stufe
+                    0x0203_0000 => 4096,  // BSEX | 4096-Stufe
+                    0x0001_0000 => 1024,
+                    0x0002_0000 => 512,
+                    0x0003_0000 => 256,
+                    _ => 2048,
                 };
                 self.regs.insert(off, wert);
                 // QEMU: set_rx_control bewaffnet nur den 1000-ms-Timer —
@@ -550,6 +555,29 @@ fn zweiter_austausch_zeigt_nachlauf_des_rings() {
     assert_eq!(befund.empfangen, 2);
 }
 
+/// Der zweite Besuch desselben Controllers (M4-8: erst der UDP-Beweis,
+/// dann der KI-Dienst) muss beim **ersten** Descriptor anfangen — RDH
+/// ueberlebt das Abschalten, und QEMU-nullt es nur, wenn der Treiber
+/// es selbst schreibt. Ohne diese Null lieferte das Geraet hinter den
+/// alten Cursor, und der neue Leser wartete stumm auf Descriptor 0.
+#[test]
+fn zweiter_gast_startet_beim_ersten_descriptor() {
+    let mut m = Mock::neu();
+    m.vorlegen(fremder_broadcast_prober_unicast());
+    let mut s = Steuerwerk::anschalten(&mut m).unwrap();
+    warte_auf_rahmen(&mut s, 4000).expect("erster Rahmen");
+    s.abschalten();
+    s.geraet_zurueck();
+    assert_eq!(m.rdh(), 1, "erster Gast hat den Hardware-Cursor bewegt");
+    // Zweiter Besuch desselben Geraets: RDH wird beim Anschalten genullt,
+    // der neue Rahmen sitzt wieder auf Descriptor 0 — vor der Null ware
+    // er auf Descriptor 1 gelandet und der neue Leser waere stumm geblieben.
+    m.schleuse(fremder_broadcast_prober_unicast());
+    let mut s2 = Steuerwerk::anschalten(&mut m).unwrap();
+    warte_auf_rahmen(&mut s2, 4000).expect("zweiter Gast sieht Descriptor 0");
+    assert_eq!(s2.befund.empfangen, 1);
+}
+
 #[test]
 fn fremde_rahmen_gehen_nicht_durch_eigene_doch() {
     let mut m = Mock::neu();
@@ -557,18 +585,23 @@ fn fremde_rahmen_gehen_nicht_durch_eigene_doch() {
     s.geraet_zurueck();
     // Timer abgelaufen — ab hier gilt nur noch der Filter.
     m.uhr_weiter(1500);
-    // Broadcast ohne BAM -> gefiltert; Unicast an fremde MAC -> gefiltert.
+    // Seit M4-8 hoert Ross Rundfragen: Broadcast geht durch (BAM steht),
+    // fremde Einzeladresse nicht, die eigene doch.
     m.schleuse(fremder_broadcast_prober());
-    assert_eq!(m.rx_dd_zahl(), 0);
+    assert_eq!(
+        m.rx_dd_zahl(),
+        1,
+        "Broadcast-Rundfragen sind seit M4-8 Kunde"
+    );
     let mut fremd = fremder_broadcast_prober();
     fremd[..6].copy_from_slice(&[0x00, 0x99, 0x22, 0x33, 0x44, 0x55]);
     m.schleuse(fremd.clone());
-    assert_eq!(m.rx_dd_zahl(), 0);
+    assert_eq!(m.rx_dd_zahl(), 1, "fremde Einzeladresse bleibt gefiltert");
     // Unicast auf unsere MAC -> durch (die Quell-MAC ist dem Filter egal).
     let mut eigen = fremd;
     eigen[..6].copy_from_slice(&GERAT_MAC);
     m.schleuse(eigen);
-    assert_eq!(m.rx_dd_zahl(), 1);
+    assert_eq!(m.rx_dd_zahl(), 2);
 }
 
 #[test]
@@ -986,4 +1019,90 @@ fn tcp_lausch_rundlauf_durch_den_ring() {
         stuecke, antwort_feld,
         "die Antwort traf bytegenau auf dem draht auf"
     );
+}
+
+/// ARP-Antwortgeber (M4-8): Ross hoert die Broadcast-Rundfrage an sich
+/// selbst (Filterbit BAM/BSE — das kann nur der Boot-Beweis zeigen),
+/// beantwortet sie mit Name und Adresse, und das dazwischenliegende
+/// TCP-Segment bleibt am gemeinsamen Cursor heil — keiner frisst dem
+/// anderen die Rahmen als Ballast.
+#[test]
+fn arp_rundfrage_wird_beantwortet_tcp_bleibt_heil() {
+    use rossnet::{ArpFrage, Eingang};
+
+    // Rundfrage des Gateways: wer hat 10.0.2.15?
+    let mut anfrage = vec![0xffu8; 6];
+    anfrage.extend_from_slice(&SLIRP_MAC);
+    anfrage.extend_from_slice(&0x0806u16.to_be_bytes()); // Ethertyp ARP
+    anfrage.extend_from_slice(&1u16.to_be_bytes()); // htype Ethernet
+    anfrage.extend_from_slice(&0x0800u16.to_be_bytes()); // ptype IPv4
+    anfrage.push(6); // hlen
+    anfrage.push(4); // plen
+    anfrage.extend_from_slice(&1u16.to_be_bytes()); // op = Anfrage
+    anfrage.extend_from_slice(&SLIRP_MAC); // sha
+    anfrage.extend_from_slice(&SLIRP_IP); // spa
+    anfrage.extend_from_slice(&[0u8; 6]); // tha noch leer
+    anfrage.extend_from_slice(&ROSS_IP); // tpa = Ross
+                                         // Dazwischen ein echtes TCP-Segment — derselbe Ring, derselbe Cursor.
+    let marke = Marke {
+        quell_ip: SLIRP_IP,
+        ziel_ip: ROSS_IP,
+        quell_port: 44_444,
+        ziel_port: 8080,
+    };
+    let (feld, laenge) = paket::tcp_bauen(
+        &SLIRP_MAC, &GERAT_MAC, &marke, 1000, 8, FAHNE_SYN, 65_535, b"",
+    )
+    .expect("Rahmen passt");
+    let mut m = Mock::neu();
+    m.vorlegen(anfrage);
+    m.vorlegen(feld[..laenge].to_vec());
+    let mut s = Steuerwerk::anschalten(&mut m).unwrap();
+    // 1) Die Rundfrage kommt durch den Cursor an.
+    let frage = loop {
+        match s.eingang_abholen().expect("Eingang spricht nie stumm") {
+            Some(Eingang::Arp(f)) => break f,
+            Some(anderer) => panic!("ARP erwartet, kam {anderer:?}"),
+            None => {
+                s.wanduhr();
+            }
+        }
+    };
+    assert_eq!(
+        frage,
+        ArpFrage {
+            quell_mac: SLIRP_MAC,
+            quell_ip: SLIRP_IP,
+            wer_ip: ROSS_IP,
+        }
+    );
+    s.antworte_arp(&frage, &ROSS_IP)
+        .expect("Antwort durch den Ring");
+    // 2) Das dazwischenliegende SYN ueberlebt.
+    let seg = loop {
+        match s.eingang_abholen().expect("Eingang spricht nie stumm") {
+            Some(Eingang::Tcp(f)) => break f,
+            Some(anderer) => panic!("TCP erwartet, kam {anderer:?}"),
+            None => {
+                s.wanduhr();
+            }
+        }
+    };
+    assert_eq!(seg.sequenz, 1000);
+    assert_ne!(seg.fahnen & FAHNE_SYN, 0);
+    // 3) Der Antwortrahmen: Einzeladresse an den Fragesteller, op 2,
+    //    Ross mit Namen (MAC) und Adresse (IP) in beide Richtungen.
+    let rahmen = {
+        let g = s.geraet_zurueck();
+        g.gesendet.last().cloned()
+    }
+    .expect("ein Antwortrahmen");
+    assert_eq!(&rahmen[..6], &SLIRP_MAC[..], "Einzeladresse");
+    assert_eq!(&rahmen[6..12], &GERAT_MAC[..]);
+    assert_eq!(&rahmen[12..14], &0x0806u16.to_be_bytes()[..]);
+    assert_eq!(&rahmen[20..22], &2u16.to_be_bytes()[..], "op = Antwort");
+    assert_eq!(&rahmen[22..28], &GERAT_MAC[..], "sha = Ross");
+    assert_eq!(&rahmen[28..32], &ROSS_IP[..], "spa = Ross' IP");
+    assert_eq!(&rahmen[32..38], &SLIRP_MAC[..], "tha = Fragesteller");
+    assert_eq!(&rahmen[38..42], &SLIRP_IP[..], "tpa = seine IP");
 }

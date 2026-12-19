@@ -86,6 +86,33 @@ pub struct TcpFang {
     pub laenge: usize,
 }
 
+/// Eine ARP-Rundfrage durch den Ring (M4-8): der Fragesteller mit MAC
+/// und IP und die erfragte IP. Ross beantwortet sie — ein Wirt, der
+/// eine Bitte schicken will, muss Ross' MAC kennen, und erfragt ihn
+/// sonst per Broadcast, den der Filter ohne BAM/BSE verwirft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArpFrage {
+    /// MAC des Fragestellers.
+    pub quell_mac: [u8; 6],
+    /// IP des Fragestellers.
+    pub quell_ip: [u8; 4],
+    /// Erfragte IP (das `tpa`-Feld der Anfrage).
+    pub wer_ip: [u8; 4],
+}
+
+/// Ein Eingang durch den Ring: TCP-Segment oder ARP-Anfrage. Beide
+/// wohnen im selben Ring — eine Pumpe, die beide Arten bedient, muss
+/// sie an einem Cursor lesen, damit keiner dem anderen die Rahmen als
+/// Ballast frisst.
+#[derive(Debug)]
+#[allow(clippy::large_enum_variant)] // TcpFang bleibt gestapelt — der Treiberweg kennt keinen Haufen.
+pub enum Eingang {
+    /// IPv4/TCP-Segment.
+    Tcp(TcpFang),
+    /// ARP-Rundfrage an irgendeine Adresse.
+    Arp(ArpFrage),
+}
+
 /// Getriebener e1000: ein Geraet, zwei Ringe, Wanduhr-Budgets.
 pub struct Steuerwerk<'g, G: Geraet> {
     geraet: &'g mut G,
@@ -148,7 +175,7 @@ impl<'g, G: Geraet> Steuerwerk<'g, G> {
             | (u32::from(s.mac[1]) << 8)
             | (u32::from(s.mac[2]) << 16)
             | (u32::from(s.mac[3]) << 24);
-        let rah = u32::from(s.mac[4]) | (u32::from(s.mac[5]) << 8) | 0x8000_0000;
+        let rah = u32::from(s.mac[4]) | (u32::from(s.mac[5]) << 8) | 0x8000_0000 | RAH_BSE;
         s.geraet.reg_schreiben(RAL0, ral);
         s.geraet.reg_schreiben(RAH0, rah);
         // 4. Seiten und RX-Ring.
@@ -164,10 +191,15 @@ impl<'g, G: Geraet> Steuerwerk<'g, G> {
             return Err(Fehler::RingAusDerFassung);
         }
         s.geraet
-            .reg_schreiben(RCTL, RCTL_EN | RCTL_SECRC | RCTL_SZ_2048);
+            .reg_schreiben(RCTL, RCTL_EN | RCTL_SECRC | RCTL_SZ_2048 | RCTL_BAM);
         if s.geraet.reg_lesen(RCTL) & RCTL_EN == 0 {
             return Err(Fehler::RingAusDerFassung);
         }
+        // Kopf des Rings auf Null: RDH ueberlebt Abschalten und QEMUs
+        // RST-Schreibung tut nichts — ohne diese Null wuerde ein zweiter
+        // Besuch desselben Controllers die neuen Rahmen hinter dem alten
+        // Cursor suchen, wo nie ein Descriptor mit DD liegt.
+        s.geraet.reg_schreiben(RDH, 0);
         s.geraet.reg_schreiben(RDT, (RING - 1) as u32);
         // 5. TX-Ring.
         s.setze_ring_basis(TDBAL, TDBAH, s.ring_seit);
@@ -331,6 +363,28 @@ impl<'g, G: Geraet> Steuerwerk<'g, G> {
         self.rahmen_senden(&feld)
     }
 
+    /// Eine ARP-Anfrage an die eigene IP beantworten: Fragesteller wird
+    /// Ziel, Ross nennt MAC und IP. Seit M4-8 die Pflichtübung jedes
+    /// Dienstes — die `wer_frage`-Anfrage lernt nur dem Gateway Ross
+    /// kennen, nicht jedem Wirt, der zuerst klopft.
+    pub fn antworte_arp(&mut self, frage: &ArpFrage, eigene_ip: &[u8; 4]) -> Result<(), Fehler> {
+        let mut feld = [0u8; RAHMEN_KOPF_B + ARP_LAENGE_B];
+        feld[..6].copy_from_slice(&frage.quell_mac);
+        feld[6..12].copy_from_slice(&self.mac);
+        feld[12..14].copy_from_slice(&ETHERTYP_ARP.to_be_bytes());
+        let a = RAHMEN_KOPF_B;
+        feld[a..a + 2].copy_from_slice(&1u16.to_be_bytes()); // htype Ethernet
+        feld[a + 2..a + 4].copy_from_slice(&0x0800u16.to_be_bytes()); // ptype IPv4
+        feld[a + 4] = 6;
+        feld[a + 5] = 4;
+        feld[a + 6..a + 8].copy_from_slice(&ARP_OP_ANTWORT.to_be_bytes());
+        feld[a + 8..a + 14].copy_from_slice(&self.mac); // sha
+        feld[a + 14..a + 18].copy_from_slice(eigene_ip); // spa
+        feld[a + 18..a + 24].copy_from_slice(&frage.quell_mac); // tha
+        feld[a + 24..a + 28].copy_from_slice(&frage.quell_ip); // tpa
+        self.rahmen_senden(&feld)
+    }
+
     /// Naechsten gelieferten Rahmen abholen, deuten und den Descriptor
     /// re-armed zurueckgeben. None heisst: noch nichts da.
     pub fn rahmen_abholen(&mut self) -> Result<Option<Rahmen>, Fehler> {
@@ -392,7 +446,45 @@ impl<'g, G: Geraet> Steuerwerk<'g, G> {
             Ok(Some(g)) => g,
             Ok(None) | Err(_) => return Ok(None),
         };
-        match paket::tcp_lesen(&feld[..gerahmt]) {
+        self.tcp_fangen(&feld[..gerahmt])
+    }
+
+    /// Ein Eingang durch den Ring: ARP-Anfrage oder TCP-Segment, am
+    /// selben Cursor gelesen. Für Pumpen, die beide Arten bedienen —
+    /// die getrennten `tcp_abholen`/`udp_abholen` würden dem anderen
+    /// die Rahmen als Ballast fressen.
+    pub fn eingang_abholen(&mut self) -> Result<Option<Eingang>, PaketFehler> {
+        let mut feld = [0u8; PUFFER_B];
+        let gerahmt = match self.rahmen_kopieren(&mut feld) {
+            Ok(Some(g)) => g,
+            Ok(None) | Err(_) => return Ok(None),
+        };
+        let a = RAHMEN_KOPF_B;
+        let typ = u16::from_be_bytes([feld[12], feld[13]]);
+        if typ == ETHERTYP_ARP && gerahmt >= RAHMEN_KOPF_B + ARP_LAENGE_B {
+            if u16::from_be_bytes([feld[a + 6], feld[a + 7]]) == ARP_OP_ANFRAGE {
+                let mut quell_mac = [0u8; 6];
+                quell_mac.copy_from_slice(&feld[a + 8..a + 14]);
+                let mut quell_ip = [0u8; 4];
+                quell_ip.copy_from_slice(&feld[a + 14..a + 18]);
+                let mut wer_ip = [0u8; 4];
+                wer_ip.copy_from_slice(&feld[a + 24..a + 28]);
+                return Ok(Some(Eingang::Arp(ArpFrage {
+                    quell_mac,
+                    quell_ip,
+                    wer_ip,
+                })));
+            }
+            return Ok(None);
+        }
+        self.tcp_fangen(&feld[..gerahmt])
+            .map(|opt| opt.map(Eingang::Tcp))
+    }
+
+    /// Segmentdeutung eines geholten Rahmens: TCP mit eigenem Feld oder
+    /// stilles `None` fuer jeden anderen Ethertyp.
+    fn tcp_fangen(&mut self, feld: &[u8]) -> Result<Option<TcpFang>, PaketFehler> {
+        match paket::tcp_lesen(feld) {
             Ok(s) => {
                 if s.daten.len() > TCP_DATEN_MAX {
                     return Err(PaketFehler::DatenZuLang);
