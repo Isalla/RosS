@@ -45,3 +45,4 @@ uefi = { version = "0.30", optional = true, features = ["panic_handler", "global
 rossnvme = { path = "../rossnvme" }
 rosshda = { path = "../rosshda" }
 rossnet = { path = "../rossnet" }
+rossgpu = { path = "../rossgpu" }

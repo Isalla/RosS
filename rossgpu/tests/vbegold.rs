@@ -324,6 +324,49 @@ fn puffer_grenze_sitzt_auf_der_kante() {
     assert_eq!(r.puffer_an(u32::MAX, VRAM), None, "kein Umlauf");
 }
 
+/// Die Speicher-Naht für den Doppel-Puffer: der Schritt ist die Weite
+/// (zwei Rahmen nebeneinander), der zweite Rahmen beginnt bei Byte
+/// `zeilenlaenge`, und jenseits von Maß und Rahmenzahl gibt es nur
+/// Absagen — die Rechnung läuft ohne Umlauf.
+#[test]
+fn zelle_adr_traegt_den_doppel_puffer() {
+    let r = Rahmen {
+        breite: 64,
+        hoehe: 32,
+        zeilenlaenge: 256,
+        groesse: 32 * 256,
+        anzahl: 2,
+    };
+    assert_eq!(r.pitch(), 512);
+    assert_eq!(r.puffer_byte_an(0), Some(0));
+    assert_eq!(r.puffer_byte_an(1), Some(256));
+    assert_eq!(r.puffer_byte_an(2), None);
+    assert_eq!(r.zelle_adr(0, 0, 0), Some(0));
+    assert_eq!(
+        r.zelle_adr(1, 0, 0),
+        Some(256),
+        "zweiter Rahmen: eine Rahmenbreite"
+    );
+    assert_eq!(r.zelle_adr(1, 1, 1), Some(256 + 512 + 4));
+    assert_eq!(
+        r.zelle_adr(0, 64, 0),
+        None,
+        "ueber die Breite hinaus: Absage"
+    );
+    assert_eq!(
+        r.zelle_adr(0, 0, 32),
+        None,
+        "ueber die Hoehe hinaus: Absage"
+    );
+    // Die letzte Zelle des letzten Rahmens endet genau an der Setzgrenze.
+    let letzte = r.zelle_adr(1, 63, 31).expect("letzte Zelle");
+    assert_eq!(
+        letzte + 4,
+        2 * r.groesse,
+        "Bildwerferanteil exakt ausgereizt"
+    );
+}
+
 /// Bit-Fehlwurf: hunderttausend rohe Registerwürfe treffen den Spiegel,
 /// nie eine Panic — und solange die Ansage steht, tragen die Geräte-
 /// Invarianten (Breite durch 8, Rahmen im Bildwerfer, Start im Bildwerfer).

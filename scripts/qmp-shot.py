@@ -89,13 +89,32 @@ def ppm_to_png(ppm_path, png_path):
 
 
 def main():
-    if len(sys.argv) not in (3, 4):
-        sys.exit("usage: qmp-shot.py <qmp.sock> (<out.ppm> <out.png> | --quit | --sendkey KEY)")
-    sock_path = sys.argv[1]
-    quit_only = sys.argv[2] == "--quit"
-    sendkey = sys.argv[2] == "--sendkey"
-    if not quit_only and not sendkey and len(sys.argv) != 4:
-        sys.exit("usage: qmp-shot.py <qmp.sock> <out.ppm> <out.png>")
+    # Optionale Kopf-Wahl (M5-1b): --device <Geraete-id> --head N dumpen
+    # den zweiten Ausgang (QEMU screendump sucht die Geraete-id, nicht
+    # den QOM-Pfad — am Spiegel verifiziert).
+    argv = sys.argv[1:]
+    device, head, stelle = None, None, []
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--device":
+            device = argv[i + 1]
+            i += 2
+        elif argv[i] == "--head":
+            head = int(argv[i + 1])
+            i += 2
+        else:
+            stelle.append(argv[i])
+            i += 1
+    if len(stelle) not in (1, 2, 3):
+        sys.exit(
+            "usage: qmp-shot.py <qmp.sock> (<out.ppm> <out.png> | --quit | --sendkey KEY)"
+            " [--device GERAT] [--head N]"
+        )
+    sock_path = stelle[0]
+    quit_only = len(stelle) >= 2 and stelle[1] == "--quit"
+    sendkey = len(stelle) >= 2 and stelle[1] == "--sendkey"
+    if not quit_only and not sendkey and len(stelle) != 3:
+        sys.exit("usage: qmp-shot.py <qmp.sock> <out.ppm> <out.png> [--device GERAT] [--head N]")
     s = socket.socket(socket.AF_UNIX)
     s.settimeout(20)
     s.connect(sock_path)
@@ -116,7 +135,7 @@ def main():
         # (diagnostiziert: CommandNotFound) — der HMP-Weg ueber
         # human-monitor-command wirkt dagegen. Erst QMP versuchen, dann
         # HMP-Fallback; beide Fehlschlaege werden benannt.
-        key = sys.argv[3]
+        key = stelle[2]
         m = qmp_try(w, r, "sendkey", {"key": key})
         if "error" in m:
             h = qmp_try(
@@ -129,11 +148,17 @@ def main():
                 )
         s.close()
         return
-    ppm_path, png_path = sys.argv[2], sys.argv[3]
-    qmp_call(w, r, "screendump", {"filename": ppm_path})
+    ppm_path, png_path = stelle[1], stelle[2]
+    zeuge = {"filename": ppm_path}
+    if device:
+        zeuge["device"] = device
+    if head is not None:
+        zeuge["head"] = head
+    qmp_call(w, r, "screendump", zeuge)
     s.close()
     ppm_to_png(ppm_path, png_path)
-    print(f"Screenshot: {png_path}")
+    zusatz = f" (Geraet {device}, Kopf {head})" if device else ""
+    print(f"Screenshot: {png_path}{zusatz}")
 
 
 if __name__ == "__main__":

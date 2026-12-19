@@ -117,6 +117,40 @@ pub struct Rahmen {
 }
 
 impl Rahmen {
+    /// Geräte-Schritt: Bytes von Zeilenanfang zu Zeilenanfang im
+    /// Linearspeicher — alle verhandelten Rahmen liegen nebeneinander,
+    /// darum ist der Schritt die Weite (`anzahl * zeilenlaenge`), nicht
+    /// die Rahmenbreite. Wer direkt in den Linearspeicher malt, muss
+    /// mit diesem Wert springen, nicht mit `zeilenlaenge`.
+    pub fn pitch(&self) -> usize {
+        self.zeilenlaenge * self.anzahl as usize
+    }
+
+    /// Byte, an dem der n-te Rahmen im Linearspeicher beginnt — die
+    /// waagerechte Lage (X-Abseits mal 4). Jenseits der verhandelten
+    /// Rahmenzahl: None, nie eine Lage im Ungesicherten.
+    pub fn puffer_byte_an(&self, nr: u32) -> Option<usize> {
+        if nr >= self.anzahl {
+            return None;
+        }
+        (nr as usize).checked_mul(self.zeilenlaenge)
+    }
+
+    /// Die Speicher-Naht: Byte-Position eines Punktes im Linearspeicher.
+    /// Alle Grenzen sind geprüft (Rahmenzahl, Breite, Höhe) und die
+    /// Rechnung läuft ohne Umlauf — ein `None` ist eine Absage, niemals
+    /// ein Schreibzugriff jenseits des verhandelten Bildwerferanteils.
+    /// Die Gerätegesamtlänge `anzahl * groesse` liegt durch die Setzung
+    /// ohnehin innerhalb des Bildwerfers.
+    pub fn zelle_adr(&self, nr: u32, x: u32, y: u32) -> Option<usize> {
+        let an = self.puffer_byte_an(nr)?;
+        if x >= self.breite as u32 || y >= self.hoehe as u32 {
+            return None;
+        }
+        let ort = an.checked_add((y as usize).checked_mul(self.pitch())?)?;
+        ort.checked_add((x as usize).checked_mul(4)?)
+    }
+
     /// Der Null-Puffer beginnt an Byte 0; der n-te Puffer liegt
     /// `n * groesse` Bytes dahinter — ganzzahlig, ohne Umlauf:
     /// `puffer_an` prüft die Grenze gegen den Bildwerfer.

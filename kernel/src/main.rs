@@ -93,6 +93,11 @@ mod efi {
         // EEPROM-MAC, Ringe, ARP-Austausch mit dem Gateway. Fund wie
         // Fehlschlag werden benannt; der Boot kippt nicht.
         netz::netz_suche(st.boot_services(), &sperren);
+        // Ross' zweiter Ausgang (M5-1b): das Bochs-VBE-Bildwerk dockt
+        // an — Modus aus dem gelesenen EDID, Verhandlung und Nachlese
+        // durch `rossgpu`, Farbstreifen auf Kopf zwei. Der erste Ausgang
+        // (GOP) bleibt unberuehrt; Fund wie Fehlschlag werden benannt.
+        bild::bild_suche(st.boot_services(), &sperren);
         uefi::println!("Als Nächstes: Interrupts, erster Task.");
 
         // Der Bildschirm-Banner kommt zum Schluss: jeder spaetere println!
@@ -731,8 +736,13 @@ mod efi {
             *mut usize,
         ) -> Status;
         type FnAttrs = unsafe extern "efiapi" fn(*mut PciIo, u32, u64, *mut u64) -> Status;
+        /// Die Spec-Rueckgabe ist ein Status; der HostAddress-Ausgang
+        /// traegt die physische BAR-Basis. Ross braucht beides nicht —
+        /// die `mem`-Zugriffe rechnen die Basis selbst (nach BAR-Nummer),
+        /// und der Linearspeicher kommt aus dem Konfigurationswort.
+        /// Der Eintrag erhaelt nur die Vtabelle-Position.
         type FnGetBarAttrs =
-            unsafe extern "efiapi" fn(*mut PciIo, u8, *mut u64, *mut *mut c_void) -> Status;
+            unsafe extern "efiapi" fn(*mut PciIo, u8, *mut *mut c_void, *mut u64) -> Status;
         type FnSetBarAttrs =
             unsafe extern "efiapi" fn(*mut PciIo, u64, u8, *mut u64, *mut u64) -> Status;
 
@@ -790,6 +800,11 @@ mod efi {
         const KLASSE_HDA: u32 = 0x0004_0300;
         /// Ethernet-Controller: Basisklasse 02h (Netz) — M2-15.
         const KLASSE_NETZ: u32 = 0x0002_0000;
+        /// Bildwerk ohne VGA-Bios (Klasse 03h, Subklasse 80h) — M5-1:
+        /// genau dieser Kopf ist Ross' zweiter Ausgang. Der erste
+        /// (0300, VGA) haelt still zur GOP der Firmware und wird nicht
+        /// angefasst.
+        const KLASSE_BILDWERK: u32 = 0x0003_8000;
 
         impl PciIo {
             fn ptr(&self) -> *mut PciIo {
@@ -835,6 +850,35 @@ mod efi {
                 }
             }
 
+            /// Bildwerk ohne VGA-Bios (Klasse 03h Subklasse 80h, z. B.
+            /// QEMU `secondary-vga` 1234:1111) — Ross' zweiter Ausgang
+            /// (M5-1b). Der VGA-Kopf 0300 bleibt unberuehrt: die
+            /// Firmware-hat ihn schon an die GOP uebergeben.
+            pub fn ist_bildwerk(&self) -> bool {
+                unsafe { self.cfg(8).is_some_and(|k| k >> 8 == KLASSE_BILDWERK) }
+            }
+
+            /// Roher BAR-Wort aus dem Konfigurationsraum (Diagnose:
+            /// hat die Firmware den BAR ueberhaupt zugewiesen?).
+            pub fn bar_wort(&self, nr: u8) -> Option<u32> {
+                unsafe { self.cfg(0x10 + 4 * nr as u32) }
+            }
+
+            /// Physische Basis eines 32-Bit-Speicher-BARs aus dem
+            /// Konfigurationsraum (Typ-Bits abgeblendet, 64-Bit-Slots
+            /// werden nicht Unterstuetzt — das Bildwerk fuehrt keiner).
+            /// Fuer den Linearspeicher gilt bis ExitBootServices das
+            /// 1:1-Identity-Mapping der UEFI-Spec, derselbe Zeiger gilt
+            /// fuer CPU und Gerat.
+            pub fn bar_basis(&self, nr: u8) -> Option<u64> {
+                if !matches!(nr, 0 | 2 | 4) {
+                    return None;
+                }
+                let wert = unsafe { self.cfg(0x10 + 4 * nr as u32)? };
+                let basis = (wert & !0xF) as u64;
+                (basis != 0).then_some(basis)
+            }
+
             /// Memory-, IO- und Busmaster-Decode einschalten.
             pub fn einschalten(&self) -> bool {
                 unsafe {
@@ -843,16 +887,21 @@ mod efi {
                 }
             }
 
-            /// 32-Bit-Register aus BAR0 (MMIO-Fenster des Controllers).
-            /// Ein abgelehnter Zugriff liefert `0xFFFF_FFFF` — muellhafte
-            /// CAP-Werte faengt `Cap::plausibel()` benannt ab.
-            pub fn reg_lesen(&self, off: u64) -> u32 {
+            /// 32-Bit-Wort aus einem beliebigen Speicher-BAR. Achtung
+            ///ABI (M5-1b, am EDK2-Vorbild verifiziert): Das Protokoll
+            /// nimmt den dritten Argument-Slot als BAR-Nummer und den
+            /// Offset innerhalb dieses BARs — es rechnet die BAR-Basis
+            /// selbst hinzu und prueft die Grenze. Ross' fruehere
+            /// Zugriffe fuhren fest BAR 0; das Bildwerk liegt mit seinen
+            /// Feldern auf BAR 2. Ein abgelehnter Zugriff liefert
+            /// `0xFFFF_FFFF`.
+            pub fn bar_lesen(&self, bar: u8, off: u64) -> u32 {
                 let mut wert = 0xFFFF_FFFFu32;
                 let status = unsafe {
                     (self.mem.read)(
                         self.ptr(),
                         W32,
-                        0,
+                        bar,
                         off,
                         1,
                         core::ptr::addr_of_mut!(wert).cast(),
@@ -865,13 +914,13 @@ mod efi {
                 }
             }
 
-            pub fn reg_schreiben(&self, off: u64, wert: u32) {
+            pub fn bar_schreiben(&self, bar: u8, off: u64, wert: u32) {
                 unsafe {
                     let mut wert = wert;
                     let _ = (self.mem.write)(
                         self.ptr(),
                         W32,
-                        0,
+                        bar,
                         off,
                         1,
                         core::ptr::addr_of_mut!(wert).cast(),
@@ -879,16 +928,16 @@ mod efi {
                 }
             }
 
-            /// 16-Bit-Wort aus BAR0 — HDA-Zeigerregister (CORBWP/RIRBWP)
-            /// sind 16 Bit breit; ein 32-Bit-Griff wuerfe Muell ins
-            /// Nachbarregister. Abgelehnter Zugriff: 0xFFFF.
-            pub fn reg_lesen16(&self, off: u64) -> u16 {
+            /// 16-Bit-Wort aus einem beliebigen Speicher-BAR — die
+            /// Bochs-Felder sind 16 Bit breit; ein 32-Bit-Griff wuerfe
+            /// Muell ins Nachbarregister. Abgelehnter Zugriff: 0xFFFF.
+            pub fn bar_lesen16(&self, bar: u8, off: u64) -> u16 {
                 let mut wert = 0xFFFFu16;
                 let status = unsafe {
                     (self.mem.read)(
                         self.ptr(),
                         W16,
-                        0,
+                        bar,
                         off,
                         1,
                         core::ptr::addr_of_mut!(wert).cast(),
@@ -901,13 +950,13 @@ mod efi {
                 }
             }
 
-            pub fn reg_schreiben16(&self, off: u64, wert: u16) {
+            pub fn bar_schreiben16(&self, bar: u8, off: u64, wert: u16) {
                 unsafe {
                     let mut wert = wert;
                     let _ = (self.mem.write)(
                         self.ptr(),
                         W16,
-                        0,
+                        bar,
                         off,
                         1,
                         core::ptr::addr_of_mut!(wert).cast(),
@@ -915,15 +964,15 @@ mod efi {
                 }
             }
 
-            /// 8-Bit-Byte aus BAR0 (Schalt- und Statusbytes wie CORBCTL,
-            /// RIRBSTS). Abgelehnter Zugriff: 0xFF.
-            pub fn reg_lesen8(&self, off: u64) -> u8 {
+            /// 8-Bit-Byte aus einem beliebigen Speicher-BAR (EDID-Fenster
+            /// wie Schaltbytes). Abgelehnter Zugriff: 0xFF.
+            pub fn bar_lesen8(&self, bar: u8, off: u64) -> u8 {
                 let mut wert = 0xFFu8;
                 let status = unsafe {
                     (self.mem.read)(
                         self.ptr(),
                         W8,
-                        0,
+                        bar,
                         off,
                         1,
                         core::ptr::addr_of_mut!(wert).cast(),
@@ -936,18 +985,47 @@ mod efi {
                 }
             }
 
-            pub fn reg_schreiben8(&self, off: u64, wert: u8) {
+            /// 8-Bit-Byte in einen beliebigen Speicher-BAR.
+            pub fn bar_schreiben8(&self, bar: u8, off: u64, wert: u8) {
                 unsafe {
                     let mut wert = wert;
                     let _ = (self.mem.write)(
                         self.ptr(),
                         W8,
-                        0,
+                        bar,
                         off,
                         1,
                         core::ptr::addr_of_mut!(wert).cast(),
                     );
                 }
+            }
+
+            /// 32-Bit-Register aus BAR0 (MMIO-Fenster des Controllers).
+            pub fn reg_lesen(&self, off: u64) -> u32 {
+                self.bar_lesen(0, off)
+            }
+
+            pub fn reg_schreiben(&self, off: u64, wert: u32) {
+                self.bar_schreiben(0, off, wert);
+            }
+
+            /// 16-Bit-Wort aus BAR0 — HDA-Zeigerregister (CORBWP/RIRBWP).
+            pub fn reg_lesen16(&self, off: u64) -> u16 {
+                self.bar_lesen16(0, off)
+            }
+
+            pub fn reg_schreiben16(&self, off: u64, wert: u16) {
+                self.bar_schreiben16(0, off, wert);
+            }
+
+            /// 8-Bit-Byte aus BAR0 (Schalt- und Statusbytes wie CORBCTL,
+            /// RIRBSTS).
+            pub fn reg_lesen8(&self, off: u64) -> u8 {
+                self.bar_lesen8(0, off)
+            }
+
+            pub fn reg_schreiben8(&self, off: u64, wert: u8) {
+                self.bar_schreiben8(0, off, wert);
             }
         }
 
@@ -2965,6 +3043,265 @@ mod efi {
                 steuer.befund.empfangen
             );
             uefi::println!("KI-Dienst ({vid}): Werke gestellt.");
+        }
+    }
+
+    // — Ross zweiter Ausgang (M5-1b) —
+
+    /// Andockung des Bochs-VBE-Bildwerks. Die Geraetekunde liegt in
+    /// `rossgpu` (host-geprueft gegen einen QEMU-treuen Spiegel); dieses
+    /// Modul ist die Andockstelle: PciIo-Handle der Klasse „Bildwerk ohne
+    /// VGA-Bios" (QEMU `secondary-vga`, 1234:1111) suchen, BAR2 (Register-
+    /// felder und EDID im MMIO) und BAR0 (Linearspeicher) erschliessen,
+    /// den Modus durch `rossgpu` verhandeln und zuruecklesen lassen, dann
+    /// Farbstreifen ins Linearspeicher-Fenster legen: Puffer 0 die
+    /// Streifenfolge, Puffer 1 dieselbe Folge um vier Plaetze gedreht —
+    /// und angefahren. Der Screendump des zweiten Kopfes ist damit am
+    /// Pixel von Puffer 0 unterscheidbar: der Wechsel ist bewiesen, nicht
+    /// nur geschrieben. Der erste Ausgang bleibt unberuehrt — GOP und
+    /// Desktop zeichnen weiter, wohin sie immer gezeichnet haben, und
+    /// dieses Bild erreicht den Primarkopf nicht. Fund wie Fehlschlag
+    /// werden benannt; der Boot kippt nicht.
+    mod bild {
+        use super::nvme::PciIo;
+        use alloc::vec::Vec;
+        use rossgpu::{
+            edid, kennung, puffer_anfahren, rahmen_setzen, Naht, Rahmen, ID_MARKE, NAHT_BOCHS,
+            NAHT_EDID, NAHT_QEXT, PCI_ANBIETER, PCI_BILDWERK, QEXT_KLEIN,
+        };
+        use uefi::table::boot::{
+            BootServices, OpenProtocolAttributes, OpenProtocolParams, SearchType,
+        };
+
+        /// QEXT-Feld fuer die Byteordnung: dword bei BAR2 + 0x604
+        /// (QEMU `vga-pci.c`: QEXT-Fenster bei 0x600, Groesse bei +0,
+        /// Byteordnung bei +4).
+        const QEXT_BYTEORDNUNG: u64 = NAHT_QEXT as u64 + 4;
+
+        /// Acht Farbstreifen in Linearspeicher-Schreibung (dword
+        /// 0x00RRGGBB — little-endian abgelegt, das ergibt die Bytes
+        /// B/G/R/0, dieselbe Folge, die Ross' GOP-Flaechen traegt).
+        const STREIFEN: [u32; 8] = [
+            0x00FF_FFFF, // weiss
+            0x00FF_FF00, // gelb
+            0x0000_FFFF, // cyan
+            0x0000_FF00, // gruen
+            0x00FF_00FF, // magenta
+            0x00FF_0000, // rot
+            0x0000_00FF, // blau
+            0x0000_0000, // schwarz
+        ];
+
+        /// Speicher-BAR des Bildwerks mit den Feldern (QEMU `vga-pci.c`:
+        /// EDID bei +0x000, Bochs bei +0x500, QEXT bei +0x600).
+        const BAR_FELDER: u8 = 2;
+
+        /// Die Dispi-Naht auf UEFI: 16-Bit-Felder bei BAR2 + 0x500 +
+        /// 2*Feld. Das PciIo-Protokoll rechnet die BAR-Basis selbst —
+        /// Ross fuehrt nur den Offset innerhalb des BARs.
+        struct Dispi<'a> {
+            pci: &'a PciIo,
+        }
+
+        impl Naht for Dispi<'_> {
+            fn schreib(&mut self, feld: u16, wert: u16) {
+                self.pci
+                    .bar_schreiben16(BAR_FELDER, NAHT_BOCHS as u64 + 2 * feld as u64, wert);
+            }
+            fn lies(&mut self, feld: u16) -> u16 {
+                self.pci
+                    .bar_lesen16(BAR_FELDER, NAHT_BOCHS as u64 + 2 * feld as u64)
+            }
+        }
+
+        /// Streifenfarbe an Punkt `x`: Puffer 0 die Grundfolge, Puffer 1
+        /// um vier Plaetze gedreht — beide Beweisbilder sind an jedem
+        /// Streifen unterscheidbar.
+        fn streifen_farbe(puffer: u32, x: u32, breite: u32) -> u32 {
+            let i = (x * 8 / breite.max(1)) % 8;
+            STREIFEN[if puffer == 1 { (i + 4) % 8 } else { i } as usize]
+        }
+
+        /// Einen Rahmen ins Linearspeicher-Fenster legen. Jede Adresse
+        /// laeuft durch `Rahmen::zelle_adr` — grenzgeprueft, ohne Umlauf;
+        /// ein Rahmen jenseits der verhandelten Zahl wird nicht gemalt.
+        /// Volatile, weil der Bildspeicher dem Geraet gehoert.
+        unsafe fn rahmen_malen(lfb: *mut u8, rahmen: &Rahmen, puffer: u32) {
+            for y in 0..rahmen.hoehe as u32 {
+                for x in 0..rahmen.breite as u32 {
+                    let Some(ort) = rahmen.zelle_adr(puffer, x, y) else {
+                        continue;
+                    };
+                    let farbe = streifen_farbe(puffer, x, rahmen.breite as u32);
+                    core::ptr::write_volatile(lfb.add(ort).cast::<u32>(), farbe);
+                }
+            }
+        }
+
+        /// EDID-Grundblock lesen: Byte-Fenster bei BAR2 + 0x000 — die
+        /// QEMU-Naht (`edid-region.c`) liest direkt, ohne Index-Schema.
+        fn edid_lesen(pci: &PciIo) -> Option<edid::Edid> {
+            let mut block = Vec::with_capacity(edid::BLOCK_LEN);
+            for i in 0..edid::BLOCK_LEN as u64 {
+                block.push(pci.bar_lesen8(BAR_FELDER, NAHT_EDID as u64 + i));
+            }
+            edid::lesen(&block).ok()
+        }
+
+        /// Maß verhandeln, Streifen malen, Status melden. Jede Absage
+        /// bleibt ein benannter Wort — der naechste Kandidat kann noch
+        /// gelingen.
+        fn ausgang_schalten(pci: &PciIo) {
+            // BAR-Erschliessung: BAR2 traegt die Felder (EDID, Bochs,
+            // QEXT) — die `bar_*`-Zugriffe des Protokolls laufen dort
+            // BAR-weise, das PciIo rechnet Basis und Grenze selbst.
+            // BAR0 traegt den Linearspeicher; seine Basis holt Ross aus
+            // dem Konfigurationswort (bis ExitBootServices 1:1 gueltig).
+            let Some(lfb_basis) = pci.bar_basis(0) else {
+                uefi::println!(
+                    "Bild: BAR0 nicht zugewiesen (Wort {:#010x}) — Ausgang zu.",
+                    pci.bar_wort(0).unwrap_or(0xFFFF_FFFF)
+                );
+                return;
+            };
+            let mut gerat = Dispi { pci };
+            // Erst die Identitaet: das Geraet muss die Version marke
+            // zurueckmelden — Ross malt nicht auf einem Fremdkoerper.
+            let marke = gerat.lies(kennung::ID);
+            if marke != ID_MARKE {
+                uefi::println!("Bild: fremdes Id-Feld {marke:#06x} — Ausgang zu.");
+                return;
+            }
+            // Byteordnung: Ross schreibt B/G/R/0 — der Linearspeicher
+            // muss little endian lesen. Steht sie anders, einmal setzen;
+            // hilft das nicht, bleibt der Ausgang zu (Fehler::FremdeSchrift).
+            if pci.bar_lesen(BAR_FELDER, QEXT_BYTEORDNUNG) != QEXT_KLEIN {
+                pci.bar_schreiben(BAR_FELDER, QEXT_BYTEORDNUNG, QEXT_KLEIN);
+                if pci.bar_lesen(BAR_FELDER, QEXT_BYTEORDNUNG) != QEXT_KLEIN {
+                    uefi::println!("Bild: fremde Schreibung im Linearspeicher — Ausgang zu.");
+                    return;
+                }
+            }
+            // Bildwerfer: die Geraetemeldung (Feld 0xa, 64-KiB-Einheiten)
+            // — gemalt wird nie weiter, als das Geraet selbst verbuergt.
+            let gemeldet = usize::from(gerat.lies(kennung::GROESSE_64K)) * 64 * 1024;
+            if gemeldet == 0 {
+                uefi::println!("Bild: Geraet meldet keinen Bildspeicher — Ausgang zu.");
+                return;
+            }
+            let werfer = gemeldet;
+            // EDID: das native Maß des Geraets, wenn es lesbar ist.
+            let vorzug = edid_lesen(pci);
+            let (vb, vh) = match &vorzug {
+                Some(e) => (e.breite, e.hoehe),
+                None => (0, 0),
+            };
+            match &vorzug {
+                Some(e) => uefi::println!(
+                    "Bild: EDID gelesen — {} {}x{}.",
+                    core::str::from_utf8(&e.hersteller).unwrap_or("???"),
+                    e.breite,
+                    e.hoehe
+                ),
+                None => uefi::println!("Bild: EDID unlesbar — Rueckfall auf 1024x768."),
+            }
+            // Verhandlung: natives Maß doppelt, einfach, dann der
+            // Rueckfall — die erste Setzung, die das Geraet wirklich
+            // zurueckgibt, gewinnt (`rossgpu` liest jede Zahl nach).
+            let kandidaten = [
+                (vb, vh, 2u32),
+                (vb, vh, 1),
+                (1024u16, 768u16, 2),
+                (1024, 768, 1),
+            ];
+            let letzter = kandidaten.iter().find_map(|&(b, h, p)| {
+                if b == 0 {
+                    return None;
+                }
+                rahmen_setzen(b, h, p, werfer, &mut gerat).ok()
+            });
+            let Some(rahmen) = letzter else {
+                uefi::println!("Bild: keine Setzung bestaetigt — Ausgang zu.");
+                return;
+            };
+            unsafe {
+                let lfb = lfb_basis as *mut u8;
+                rahmen_malen(lfb, &rahmen, 0);
+                if rahmen.anzahl == 2 {
+                    rahmen_malen(lfb, &rahmen, 1);
+                    if puffer_anfahren(&rahmen, 1, werfer, &mut gerat).is_ok() {
+                        uefi::println!(
+                            "Bild: zweiter Ausgang {}x{} — Doppel-Puffer, Puffer 1 gezeigt.",
+                            rahmen.breite,
+                            rahmen.hoehe
+                        );
+                    } else {
+                        uefi::println!(
+                            "Bild: zweiter Ausgang {}x{} — Wechsel abgelehnt, Puffer 0 bleibt.",
+                            rahmen.breite,
+                            rahmen.hoehe
+                        );
+                    }
+                } else {
+                    uefi::println!(
+                        "Bild: zweiter Ausgang {}x{} — einfacher Puffer.",
+                        rahmen.breite,
+                        rahmen.hoehe
+                    );
+                }
+            }
+        }
+
+        /// PCI-Suche nach Ross' Bildwerk und Schaltung des zweiten
+        /// Kopfes. Die Sperrliste (§9) gilt auch hier.
+        pub fn bild_suche(bs: &BootServices, sperren: &rossrecovery::Sperren) {
+            if sperren.ist_gesperrt("bild.bochs") {
+                uefi::println!(
+                    "Bild: bild.bochs steht auf der Sperrliste — Treiber bleibt zu (§9)."
+                );
+                return;
+            }
+            let handles = match bs.locate_handle_buffer(SearchType::from_proto::<PciIo>()) {
+                Ok(h) => h,
+                Err(_) => {
+                    uefi::println!("Bild-Suche: PciIo-Protokoll nicht auffindbar.");
+                    return;
+                }
+            };
+            let mut funde = 0usize;
+            for &handle in handles.iter() {
+                // M2-14-Lektion: nur GetProtocol.
+                let Ok(protokoll) = (unsafe {
+                    bs.open_protocol::<PciIo>(
+                        OpenProtocolParams {
+                            handle,
+                            agent: bs.image_handle(),
+                            controller: None,
+                        },
+                        OpenProtocolAttributes::GetProtocol,
+                    )
+                }) else {
+                    continue;
+                };
+                if !protokoll.ist_bildwerk()
+                    || protokoll.hersteller() != Some((PCI_ANBIETER, PCI_BILDWERK))
+                {
+                    continue;
+                }
+                funde += 1;
+                if !protokoll.einschalten() {
+                    uefi::println!("Bild: Decode des Bildwerks nicht einschalbar — Ausgang zu.");
+                    continue;
+                }
+                ausgang_schalten(&protokoll);
+            }
+            if funde == 0 {
+                uefi::println!(
+                    "Bild: kein Bildwerk {:04x}:{:04x} (Klasse 0380) — Ross faehrt einkopfig.",
+                    PCI_ANBIETER,
+                    PCI_BILDWERK
+                );
+            }
         }
     }
 

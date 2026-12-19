@@ -77,6 +77,7 @@ rm -f "$BOOT/serial.log" "$BOOT/serial-1.log" "$BOOT/serial-2.log" "$BOOT/serial
       "$BOOT/serial-rescue.log" "$BOOT/serial-sperrfilter.log" "$BOOT/serial-m4.log" \
       "$BOOT/qmp.sock" "$BOOT/screen.ppm" "$BOOT/screen.png" \
       "$BOOT/ki-antwort.txt" "$BOOT/modell-screen.ppm" "$BOOT/modell-screen.png" \
+      "$BOOT/zweitkopf.ppm" "$BOOT/zweitkopf.png" \
       "$BOOT/login-screen.ppm" "$BOOT/login-screen.png"
 
 # Ein QEMU-Durchlauf auf den unveraendert liegenbleibenden Medien — der
@@ -101,6 +102,7 @@ boot_durchlauf() {
     -audiodev none,id=n0 \
     -device intel-hda -device hda-duplex,audiodev=n0 \
     -netdev user,id=lan0 -device e1000,netdev=lan0,romfile= \
+    -device secondary-vga,id=vgz0 \
     ${ROSS_QEMU_EXTRA:-} &
   local qpid=$!
   # Ross-Desktop (M3-3) wartet auf eine echte Taste — kausal statt
@@ -125,6 +127,12 @@ boot_durchlauf() {
     # Screenshot ist Beiwerk — ein Fehler hier darf den Boot-Nachweis nicht kippen.
     python3 "$ROSS/scripts/qmp-shot.py" "$BOOT/qmp.sock" "$BOOT/screen.ppm" "$BOOT/screen.png" \
       || echo "(Screenshot fehlgeschlagen — Boot-Prüfung läuft trotzdem)"
+    # Zweiter Kopf (M5-1b): QEMU dumpft den Zweitkopf gezielt, wenn man
+    # ihm die Geraete-id mitgibt (am eigenen Schema verifiziert). Auch
+    # dies ist Beiwerk — es darf den Boot-Nachweis nicht kippen.
+    python3 "$ROSS/scripts/qmp-shot.py" "$BOOT/qmp.sock" "$BOOT/zweitkopf.ppm" "$BOOT/zweitkopf.png" \
+      --device vgz0 --head 0 \
+      || echo "(Zweitkopf-Screenshot fehlgeschlagen — Boot-Prüfung läuft trotzdem)"
   fi
   # Kernel laeuft in Endlosschleife, also QEMU gezielt beenden: QMP quit, dann Signale.
   python3 "$ROSS/scripts/qmp-shot.py" "$BOOT/qmp.sock" --quit 2>/dev/null || true
@@ -542,6 +550,72 @@ then
 fi
 echo "Screenshot-Pixelprobe (Goldring/Rand/Spielerkarte/Filmkarte): $pixel_ok"
 
+# Pixel-Beweis des zweiten Kopfes (M5-1b): Ross meldet sein verhandeltes
+# Maß in der seriellen Zeile „Bild: zweiter Ausgang BxH — …”. Aus diesem
+# Wort holen sich die Sonden Maß und Pufferlage — geraten wird nichts. Der
+# Zweitkopf muss dieselbe Streifenfolge zeigen, die das Geraet traegt;
+# bei gezeigtem Puffer 1 ist sie um vier Plaetze gedreht, und genau
+# diese Drehung beweist den Doppel-Puffer-Wechsel am Pixel.
+zweit_ok=nein
+if [[ -f "$BOOT/zweitkopf.ppm" ]] && python3 - "$BOOT/zweitkopf.ppm" "$BOOT/serial-1.log" <<'PYEOF'
+import re
+import sys
+d = open(sys.argv[1], "rb").read()
+if d[:2] != b"P6":
+    sys.exit("keine P6-PPM aus QEMU")
+pos, feld = 2, []
+while len(feld) < 3:
+    while d[pos:pos + 1].isspace():
+        pos += 1
+    if d[pos:pos + 1] == b"#":
+        pos = d.index(b"\n", pos) + 1
+        continue
+    start = pos
+    while not d[pos:pos + 1].isspace():
+        pos += 1
+    feld.append(d[start:pos])
+w, h = int(feld[0]), int(feld[1])
+pix = d[pos + 1:]
+def rgb(x, y):
+    i = (y * w + x) * 3
+    return tuple(pix[i:i + 3])
+log = open(sys.argv[2], "rb").read().decode("utf-8", "replace")
+k = re.search(
+    r"Bild: zweiter Ausgang (\d+)x(\d+) — (Doppel-Puffer, Puffer 1 gezeigt|"
+    r"einfacher Puffer|Wechsel abgelehnt, Puffer 0 bleibt)",
+    log,
+)
+if not k:
+    print("Zweitkopf: keine Beweiszeile im Protokoll (Bildwerk nicht geschaltet?)")
+    sys.exit(1)
+bw, bh, lage = int(k.group(1)), int(k.group(2)), k.group(3)
+if (w, h) != (bw, bh):
+    print(f"Zweitkopf: Dump {w}x{h} != verhandeltes Maß {bw}x{bh}")
+    sys.exit(1)
+# Ross' Streifentafel (kernel/src/main.rs mod bild) — dieselbe Folge.
+STREIFEN = [
+    (255, 255, 255), (255, 255, 0), (0, 255, 255), (0, 255, 0),
+    (255, 0, 255), (255, 0, 0), (0, 0, 255), (0, 0, 0),
+]
+drehung = 4 if "Puffer 1" in lage else 0
+sonden = []
+for i in (0, 1, 7):  # erster, zweiter und letzter Streifen
+    x = ((i * bw) // 8 + bw // 16) % bw  # Mitte des Streifens i
+    y = bh // 2
+    erwartet = STREIFEN[(i + drehung) % 8]
+    sonden.append((x, y, rgb(x, y), erwartet))
+fehler = [s for s in sonden if s[2] != s[3]]
+if fehler:
+    for x, y, p, e in fehler:
+        print(f"Zweitkopf: ({x},{y})={p} erwartet {e} ({lage})")
+    sys.exit(1)
+sys.exit(0)
+PYEOF
+then
+  zweit_ok=ja
+fi
+echo "Zweitkopf-Pixelprobe (Bochs-VBE, Streifen/Doppel-Puffer): $zweit_ok"
+
 # Pixel-Beweis der Login-Karte (M3-7d): Rand, Koerper und Grund an den
 # Stellen, die die serielle Zeile "Schlusskarte gemalt — BxH bei (x,y)"
 # selbst nennt — die Karte wird nicht geraten, sie wird nachgeprueft.
@@ -665,8 +739,9 @@ if grep -q "Long Mode erreicht" "$S1" \
   && printf '%s\n' "$sr_rueckgabe" | grep -q "aktiv=A gut=A versuche=0 boden=7 anhaenge=9 gen=6" \
   && printf '%s\n' "$sr_sperren" | grep -q "netz.e1000" \
   && [ "$pixel_ok" = ja ] \
+  && [ "$zweit_ok" = ja ] \
   && [ "$login_pixel" = ja ]; then
-  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet, A/B-Update-Bahn beweisen: Depot signiert, Slot B vorgemerkt, Versuch bestaetigt, Rueckfall auf Rettungsstand, Audio-Geraet per eigenem Treiber: Codec 1af4:0022 gefunden und Wiedergabe-DMA rollt (LPIB + Positionspuffer), Desktop (M3-3): rossdisplay-Rahmen auf echtem GOP zurueckgelesen, Startmenue auf echten Tastendruck geoeffnet, Goldring im Screenshot-Pixel bewiesen (Bildschirm: $BOOT/screen.png), Netzwerk (M3-4): IPv4/UDP-Datagramm per eigenem Treiber durch den echten Ring gedrahtet (DD quittiert), Medien (M3-5): ton.wav von der Btrfs-Root durch Decoder, Mischer und HDA-DMA gespielt (LPIB verzeichnet vollen Verzehr), Film (M3-6): drei JPEG-Blenden per eigenem Intra-Decoder, Blendenwechsel am Audio-Verzehrszaehler synchron, Filmkarte als letzter Blt im Screenshot-Pixel bewiesen, Anmeldung (M3-7): Zielplatte durch den Installer (Fluss + Kontentop) gebaut, Anschlagtafel gegen das Kontentop der State-Partition — Karte UND Konsole angemeldet, login.wav durch den HDA-DMA gespielt, Schlusskarte im Screenshot-Pixel bewiesen, fuenf Fehlschlaege verriegelt, Rescue (M3-8): Mini-Build als zweites EFI auf echtem Medium — haengende Lage erkannt, Inventur read-only gemountet, Sperrliste am Bild gelesen und Rollback B→A mit Ruecklesung bewiesen, Paketverwaltung (M3-9): Modulpakete von der Scheibe durch die Pruefkette — §10-Ablehnung mit lesbarem Grund, Konsent an der Karte per echter Taste (Pixel rueckgelesen) UND als Konsolenbefehl, Erststart-Waechter vor und nach dem Ja, ohne Antwort bleibt es zu, KI-Dienst (M4-8): volles GGUF-Bild (Python-Zweitbau) von der Scheibe als Redner aufgerichtet, POST /v1/chat/completions durch den eigenen Stapel — TCP-Lausch, HTTP-Leser, JSON-Endpunkt, Dienstpforte mit Consent und Vorwaertspfad — Antwort mit generierten Silben beim Wirt angekommen <<<"
+  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet, A/B-Update-Bahn beweisen: Depot signiert, Slot B vorgemerkt, Versuch bestaetigt, Rueckfall auf Rettungsstand, Audio-Geraet per eigenem Treiber: Codec 1af4:0022 gefunden und Wiedergabe-DMA rollt (LPIB + Positionspuffer), Desktop (M3-3): rossdisplay-Rahmen auf echtem GOP zurueckgelesen, Startmenue auf echten Tastendruck geoeffnet, Goldring im Screenshot-Pixel bewiesen (Bildschirm: $BOOT/screen.png), Netzwerk (M3-4): IPv4/UDP-Datagramm per eigenem Treiber durch den echten Ring gedrahtet (DD quittiert), Medien (M3-5): ton.wav von der Btrfs-Root durch Decoder, Mischer und HDA-DMA gespielt (LPIB verzeichnet vollen Verzehr), Film (M3-6): drei JPEG-Blenden per eigenem Intra-Decoder, Blendenwechsel am Audio-Verzehrszaehler synchron, Filmkarte als letzter Blt im Screenshot-Pixel bewiesen, Anmeldung (M3-7): Zielplatte durch den Installer (Fluss + Kontentop) gebaut, Anschlagtafel gegen das Kontentop der State-Partition — Karte UND Konsole angemeldet, login.wav durch den HDA-DMA gespielt, Schlusskarte im Screenshot-Pixel bewiesen, fuenf Fehlschlaege verriegelt, Rescue (M3-8): Mini-Build als zweites EFI auf echtem Medium — haengende Lage erkannt, Inventur read-only gemountet, Sperrliste am Bild gelesen und Rollback B→A mit Ruecklesung bewiesen, Paketverwaltung (M3-9): Modulpakete von der Scheibe durch die Pruefkette — §10-Ablehnung mit lesbarem Grund, Konsent an der Karte per echter Taste (Pixel rueckgelesen) UND als Konsolenbefehl, Erststart-Waechter vor und nach dem Ja, ohne Antwort bleibt es zu, KI-Dienst (M4-8): volles GGUF-Bild (Python-Zweitbau) von der Scheibe als Redner aufgerichtet, POST /v1/chat/completions durch den eigenen Stapel — TCP-Lausch, HTTP-Leser, JSON-Endpunkt, Dienstpforte mit Consent und Vorwaertspfad — Antwort mit generierten Silben beim Wirt angekommen, Bildwerk (M5-1b): zweiter Kopf am eigenen Bochs-VBE-Treiber — echtes EDID gelesen, Maß verhandelt und nachgelesen, Doppel-Puffer-Wechsel am Zweitkopf-Pixel bewiesen <<<"
 else
   echo ">>> Banner oder Selbsttest nicht gefunden — Kernel nicht korrekt gestartet <<<"
   exit 1
