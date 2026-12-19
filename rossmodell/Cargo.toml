@@ -1,0 +1,13 @@
+[package]
+name = "rossmodell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ross Modell-Store (M4-6): die Ablage /Modelle, gelesene GGUF-Koepfe (Groesse, Bauart, Wortschatz), Auswahl und ihr CLI-Gegenstueck (§18-Paritaet) — reine no_std-Logik, host-geprueft."
+
+[lib]
+name = "rossmodell"
+path = "src/lib.rs"
+
+[dependencies]
+rossai = { path = "../rossai" }
