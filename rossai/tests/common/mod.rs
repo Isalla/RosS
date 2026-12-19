@@ -390,3 +390,39 @@ pub fn sprachbild(cfg: &Cfg, eos: Option<Met>) -> (Vec<u8>, Kopf, Modell, Vokabe
     let vokabel = Vokabel::aus_kopf(&kopf).expect("Vokabel baut sich");
     (bild, kopf, modell, vokabel)
 }
+
+/// Ein Mini-Bild mit **sprechbarer** Vokabel (M4-8): wie
+/// `bild_mit_sprache`, doch die Wortliste tauscht die `w{i}`-Namen
+/// gegen Buchstaben-Silben in llama-Sitte — je ein nacktes Wort fuer
+/// den Textanfang und eine Rasterschienen-Form fuer jedes Wort im
+/// Strom (`kode` schreibt vor jedes innere Wort die Schiene). Freie
+/// Stellen fuellt ein Unsinn-Wort. Der Wortschatz bleibt gleich lang,
+/// also unchangedern sich Tensor-Groessen und Gewichtssatz — dieselbe
+/// Realitaet, nur ueber den Textweg begehbar.
+pub fn bild_mit_sprechvokabel(cfg: &Cfg, eos: Option<Met>) -> Vec<u8> {
+    let (mut meta, tensoren, _) = mini(cfg);
+    let silben = ["ab", "cd", "ef", "gh", "ij", "kl", "mn", "op"];
+    let mut woerter: Vec<String> = Vec::new();
+    for s in &silben {
+        if woerter.len() + 2 <= cfg.umfang {
+            woerter.push((*s).to_string());
+            woerter.push(format!("\u{2581}{s}"));
+        }
+    }
+    while woerter.len() < cfg.umfang {
+        woerter.push("<unk>".to_string());
+    }
+    for (k, v) in meta.iter_mut() {
+        if k == "tokenizer.ggml.tokens" {
+            *v = Met::Tokenliste(woerter.clone());
+        }
+    }
+    meta.push((
+        "tokenizer.ggml.scores".into(),
+        Met::F32liste((0..cfg.umfang).map(|i| -(i as f32) * 0.1).collect()),
+    ));
+    if let Some(w) = eos {
+        meta.push(("tokenizer.ggml.eos_token_id".into(), w));
+    }
+    bauen(&meta, &tensoren)
+}

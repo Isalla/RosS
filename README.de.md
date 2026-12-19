@@ -171,7 +171,7 @@ Controller).
 | **M1** ✅ | Modul-Mechanismus (`.rpp`, Signaturen, Lifecycle, IPC, Rollback) + Identitäten |
 | **M2** ✅ | Btrfs + Read-only-Root + zRAM + Audio/Netzwerk + signierte A/B-Updates — bewiesen an NVMe, intel-hda und e1000 unter QEMU |
 | **M3** ✅ | Desktop-Shell, Explorer, Einstellungen, Installer, Rescue-System + Paketverwaltung mit §17-Konsent und §9-Sperrliste — bewiesen an GOP-Karte, Konsole und echten Medien unter QEMU; Arbeitspakete: [`docs/10`](docs/10-m3-arbeitspakete.md) |
-| **M4** | KI-Modul (`ai.inference`) + Sprachsteuerung / Screenreader |
+| **M4** ⏳ | KI-Modul (`ai.inference`) + Sprachsteuerung / Screenreader — Arbeitspakete: [`docs/20`](docs/20-m4-ki-modul.md) |
 | **M5–M7** | GPU-Compute (Vulkan, Multihead) → Gäste per Passthrough → Gaming-Modul |
 
 Details und alle Architektur-Entscheidungen: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md).

@@ -26,6 +26,7 @@ pub mod json;
 pub mod math;
 pub mod quanten;
 pub mod sammler;
+pub mod sprecher;
 pub mod vorwaerts;
 
 pub use bpe::{KodeFehler, Vokabel, Vokabelfehler};
