@@ -1,9 +1,12 @@
-//! Pin-Test des Plattenwegs (M4-6): das von `scripts/mkbtrfs.py --modelle`
-//! eingebettete Mini-GGUF laeuft durch dieselbe Kette, die der Kernel
-//! unter `mod modelle` beschreitet — Btrfs-Leser, rossmodell-Lager,
-//! Auswahl, CLI-Wort. Das Bild ist Zweit-Implementierung (Python), der
-//! Leser Erst-Implementierung (Rust): treffen sie an denselben Bytes
-//! zusammen, sitzt der Plattenweg, bevor er Boot-Zeit kostet.
+//! Pin-Test des Plattenwegs (M4-6/M4-8): das von `scripts/mkbtrfs.py
+//! --modelle` eingebettete Mini-GGUF (Kopf **und** Tensor-Tafel) laeuft
+//! durch dieselbe Kette, die der Kernel unter `mod modelle` beschreitet
+//! — Btrfs-Leser, rossmodell-Lager, Auswahl, CLI-Wort. Und seit M4-8
+//! darueber hinaus bis zum echten Redner: das Python-Bild spricht mit
+//! Ross' eigenem Vorwaertspfad. Das Bild ist Zweit-Implementierung
+//! (Python), der Leser Erst-Implementierung (Rust): treffen sie an
+//! denselben Bytes zusammen, sitzt der Plattenweg, bevor er Boot-Zeit
+//! kostet.
 
 use rossblk::BlockDevice;
 use rossbtrfs::{Art, Btrfs};
@@ -88,7 +91,7 @@ fn platte_lager_auswahl_runderlauf() {
     let sicht = &lager.inventar()[0];
     assert_eq!(sicht.name, "mini", "Stamm ohne Pfad und Endung");
     assert_eq!(sicht.baumuster, BAUART);
-    assert_eq!(sicht.umfang, Some(9));
+    assert_eq!(sicht.umfang, Some(11));
     assert_eq!(sicht.groesse, n as u64);
 
     // Auswahl und Paritaet: das CLI-Wort ist das Kartenwort.
@@ -115,4 +118,34 @@ fn wort_gleich_karte(antwort: &str, lager: &Lager, wahl: &Auswahl) -> Option<()>
     } else {
         None
     }
+}
+
+/// Der Boot-Beweis in Kleinformat auf dem Wirt (M4-8): das Python-Bild
+/// von der Scheibe durch Ross' eigenen Stapel — Vorwaertspfad, Vokabel
+/// und Schlauch richten den Sprecher auf, und eine echte Bitte spricht.
+/// Trifft die Zweit-Implementierung (Python-Gewichte) nicht exakt auf
+/// die Erst-Implementierung (Rust-Lader) auf, scheitert diese Probe —
+/// lange bevor QEMU anlaeuft.
+#[test]
+fn python_bild_spricht_mit_echtem_redner() {
+    use rossai::dienst::Redner;
+    use rossai::sprecher::Sprecher;
+    let scheibe = Ram { daten: BILD };
+    let fs = Btrfs::oeffnen(&scheibe as &dyn BlockDevice, 0).expect("mount");
+    let mut puffer = vec![0u8; 1 << 20];
+    let n = fs
+        .lies_datei("/Modelle/mini.gguf", &mut puffer)
+        .expect("mini.gguf lesen");
+    puffer.truncate(n);
+    let mut rot = Sprecher::neu(&puffer, 21).expect("Python-Bild spricht");
+    let (text, token) = rot.rede(1, "ab cd ef", 4).expect("Rede gelingt");
+    assert_eq!(token, 4, "das Schrittbudget zahlt aus");
+    assert!(!text.is_empty(), "die Rede hat Worte");
+    // Festgelegtheit: dasselbe Bild, derselbe Redner-Pfad — dieselbe Rede.
+    let mut zweiter = Sprecher::neu(&puffer, 21).expect("Bild spricht erneut");
+    assert_eq!(
+        zweiter.rede(1, "ab cd ef", 4).expect("Rede gelingt"),
+        (text, token),
+        "zwei Sprecher, eine Rede"
+    );
 }

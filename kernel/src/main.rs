@@ -132,8 +132,13 @@ mod efi {
         // einer Auswahl; Store-Zeile im Protokoll, Auswahlwort wortgleich
         // auf Konsole und Karte (§18-Paritaet). Vor der Anmeldung, deren
         // Schlusskarte bleibt der letzte Blt des Bootes.
-        modelle::modell_nachweis(&mut st);
-
+        // M4-8: der KI-Dienst dockt an — zweiter Netz-Besuch mit dem
+        // gewaehlten Bild als Redner; Lauscher, HTTP, Endpunkt, Dienst
+        // und Sprecher pumpen den ersten echten Request durch den
+        // Stapel, sobald der Wirt ihn durch die hostfwd-Tuer reicht.
+        if let Some((name, bild)) = modelle::modell_nachweis(&mut st) {
+            netz::ki_nachweis(st.boot_services(), &sperren, &name, &bild);
+        }
         // M3-7c: die Anschlagtafel — Anmeldung gegen das Kontentop der
         // State-Partition (Konsole oder Karte, je nach GOP). Nach gelungener
         // Anmeldung spielt der Player login.wav von der Btrfs-Root und die
@@ -2387,6 +2392,13 @@ mod efi {
     mod netz {
         use super::nvme::PciIo;
         use alloc::format;
+        use alloc::vec::Vec;
+        use rossai::dienst::Dienst;
+        use rossai::endpunkt::Endpunkt;
+        use rossai::sprecher::Sprecher;
+        use rossnet::http::{self, Schritt};
+        use rossnet::lausch::{Lausch, Zustand};
+        use rossnet::paket::Segment;
         use rossnet::{Fehler, Geraet, Rahmen, Steuerwerk};
         use uefi::table::boot::{
             AllocateType, BootServices, MemoryType, OpenProtocolAttributes, OpenProtocolParams,
@@ -2635,6 +2647,220 @@ mod efi {
                 }
                 core::hint::spin_loop();
             }
+        }
+
+        // — KI-Dienst (M4-8): Lauscher, HTTP, Endpunkt, Dienst, Sprecher —
+
+        /// Ross' eigene IPv4 im QEMU-User-Netz (SLIRP vergibt sie fest).
+        const ROSS_IPV4: [u8; 4] = [10, 0, 2, 15];
+        /// Dienst-Port — der OpenAI-Endpunkt lauscht auf 8080.
+        const KI_PORT: u16 = 8080;
+        /// Ross' feste Aufmach-Kennung: kein Zufall, der nachspielen koennte.
+        const KI_ISN: u32 = 20_261_219;
+        /// Lesekappe des Stromlesers: 512 Byte haelt der Stapel je Blick
+        /// fest im Haus — der Strom selbst waechst bis zur HTTP-Kappe.
+        const KI_LESE_B: usize = 512;
+        /// Schlauch-Stellungen ueber alle Bitten derselben Dienstzeit.
+        const KI_SCHLAUCH: usize = 24;
+        /// Quota des Nachweisbetriebes: Token je Minute und Geraet.
+        const KI_KAPPE: u64 = 120;
+        /// Budget des Lauschpumpens: 120 s Wanduhr — kommt kein Request,
+        /// sagt der Boot das ehrlich und der Bootzug zieht weiter.
+        const KI_BUDGET_MS: u64 = 120_000;
+
+        /// Der Boot-Anschluss des KI-Dienstes: zweiter Besuch beim
+        /// Ethernet-Controller (derselbe Weg wie `netz_suche`, Sperrliste
+        /// zuerst!), dann pumpt Ross seinen ersten eigenen Dienst —
+        /// Lauscher, HTTP-Leser, Endpunkt, Dienst und Sprecher aus den
+        /// host-geprueften Crates. Die Consent-Zeile fuer das Nachweis-
+        /// geraet wird offen gesprochen: Consent ist eine Tat, kein
+        /// Zufall — sie steht mit Urheber im Protokoll.
+        pub fn ki_nachweis(
+            bs: &BootServices,
+            sperren: &rossrecovery::Sperren,
+            name: &str,
+            stoff: &[u8],
+        ) {
+            if sperren.ist_gesperrt("netz.e1000") {
+                uefi::println!(
+                    "KI-Dienst: netz.e1000 steht auf der Sperrliste — Dienst bleibt zu (§9)."
+                );
+                return;
+            }
+            let handles = match bs.locate_handle_buffer(SearchType::from_proto::<PciIo>()) {
+                Ok(h) => h,
+                Err(_) => {
+                    uefi::println!(
+                        "KI-Dienst: PciIo-Protokoll nicht auffindbar — Dienst bleibt zu."
+                    );
+                    return;
+                }
+            };
+            let ticker = kalibriere_ticker(bs);
+            for &handle in handles.iter() {
+                let Ok(protokoll) = (unsafe {
+                    bs.open_protocol::<PciIo>(
+                        OpenProtocolParams {
+                            handle,
+                            agent: bs.image_handle(),
+                            controller: None,
+                        },
+                        OpenProtocolAttributes::GetProtocol,
+                    )
+                }) else {
+                    continue;
+                };
+                if !protokoll.ist_netz() || !protokoll.einschalten() {
+                    continue;
+                }
+                let vid = protokoll
+                    .hersteller()
+                    .map(|(v, d)| format!("{v:04x}:{d:04x}"))
+                    .unwrap_or_else(|| "unbekannt".into());
+                ki_besuch(bs, &protokoll, ticker, &vid, name, stoff);
+                return;
+            }
+            uefi::println!("KI-Dienst: kein Ethernet-Controller — Dienst bleibt zu.");
+        }
+
+        /// Ein KI-Besuch: Treiber hoch, Bild als Redner aufrichten,
+        /// Consent sprechen, dann die Pumpe. Jede Absage benennt sich;
+        /// der Boot kippt nie.
+        #[allow(clippy::too_many_arguments)]
+        fn ki_besuch(
+            bs: &BootServices,
+            pci: &PciIo,
+            ticker: u64,
+            vid: &str,
+            name: &str,
+            stoff: &[u8],
+        ) {
+            let mut geraet = UefiGeraet { pci, bs, ticker };
+            let mut steuer = match Steuerwerk::anschalten(&mut geraet) {
+                Ok(s) => s,
+                Err(f) => {
+                    uefi::println!("KI-Dienst ({vid}): Treiber gescheitert — {f:?}.");
+                    return;
+                }
+            };
+            let mut rot = match Sprecher::neu(stoff, KI_SCHLAUCH) {
+                Ok(r) => r,
+                Err(f) => {
+                    uefi::println!("KI-Dienst ({vid}): Bild spricht nicht — {f}");
+                    steuer.abschalten();
+                    return;
+                }
+            };
+            uefi::println!(
+                "KI-Dienst ({vid}): Redner steht — {name} mit {} Woertern am Schlauch {KI_SCHLAUCH}.",
+                rot.vokabel().umfang()
+            );
+            let mut dienst = Dienst::neu(KI_KAPPE);
+            dienst.modell_setzen(name);
+            // Consent des Nachweisgeraets (wer=1) — durch die Dienstpforte,
+            // offen protokolliert, nicht still gesetzt.
+            let frage = format!("consent 1 ja {name}");
+            let antwort = dienst.sprich(&mut rot, 1_000, frage.as_bytes());
+            uefi::println!("KI-Dienst ({vid}): {antwort}");
+            let mut porte = Endpunkt::neu();
+            let mut lausch = Lausch::neu(ROSS_IPV4, KI_PORT, KI_ISN);
+            let mut strom: Vec<u8> = Vec::new();
+            let mut puffer = [0u8; KI_LESE_B];
+            let an = steuer.wanduhr();
+            let mut beantwortet = false;
+            loop {
+                match steuer.tcp_abholen() {
+                    Ok(Some(fang)) => {
+                        let seg = Segment {
+                            quell_mac: fang.quell_mac,
+                            marke: fang.marke,
+                            sequenz: fang.sequenz,
+                            bestaetigung: fang.bestaetigung,
+                            fahnen: fang.fahnen,
+                            fenster: fang.fenster,
+                            daten: &fang.daten[..fang.laenge],
+                        };
+                        for r in lausch.verarbeite(&seg) {
+                            let _ = steuer.tcp_abschicken(
+                                &r.ziel_mac,
+                                &r.marke,
+                                r.sequenz,
+                                r.bestaetigung,
+                                r.fahnen,
+                                r.fenster,
+                                &r.daten,
+                            );
+                        }
+                        loop {
+                            let n = lausch.nimm(&mut puffer);
+                            if n == 0 {
+                                break;
+                            }
+                            strom.extend_from_slice(&puffer[..n]);
+                        }
+                        if !beantwortet {
+                            if let Schritt::Fertig(anfrage) = http::lese(&strom) {
+                                beantwortet = true;
+                                let zeit = 2_000 + steuer.wanduhr().wrapping_sub(an);
+                                let (status, grund, leib) =
+                                    porte.behandele(&mut dienst, &mut rot, zeit, 1, &anfrage);
+                                uefi::println!(
+                                    "KI-Dienst ({vid}): KI-Beweis: {status} {grund} — {} Bytes Bitte, {} Bytes Antwort durch den echten Stapel.",
+                                    anfrage.koerper.len(),
+                                    leib.len()
+                                );
+                                uefi::println!("KI-Dienst ({vid}): Antwort: {grund}");
+                                let feld = http::antwort(status, grund, "application/json", &leib);
+                                for r in lausch.senden(&feld) {
+                                    let _ = steuer.tcp_abschicken(
+                                        &r.ziel_mac,
+                                        &r.marke,
+                                        r.sequenz,
+                                        r.bestaetigung,
+                                        r.fahnen,
+                                        r.fenster,
+                                        &r.daten,
+                                    );
+                                }
+                                if let Some(r) = lausch.schliessen() {
+                                    let _ = steuer.tcp_abschicken(
+                                        &r.ziel_mac,
+                                        &r.marke,
+                                        r.sequenz,
+                                        r.bestaetigung,
+                                        r.fahnen,
+                                        r.fenster,
+                                        &r.daten,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Ok(None) => {
+                        steuer.wanduhr();
+                    }
+                    Err(e) => {
+                        uefi::println!("KI-Dienst ({vid}): Segment verworfen — {e:?}.");
+                        break;
+                    }
+                }
+                if beantwortet && lausch.zustand() == Zustand::Lauschend {
+                    uefi::println!("KI-Dienst ({vid}): Verbindung geschlossen — Dienst pumpte bis zum Gast-FIN.");
+                    break;
+                }
+                if steuer.wanduhr().wrapping_sub(an) > KI_BUDGET_MS {
+                    if beantwortet {
+                        break;
+                    }
+                    uefi::println!(
+                        "KI-Dienst ({vid}): kein Request im Budget — Boot-Beweis bleibt schuldig."
+                    );
+                    break;
+                }
+                core::hint::spin_loop();
+            }
+            steuer.abschalten();
+            uefi::println!("KI-Dienst ({vid}): Werke gestellt.");
         }
     }
 
@@ -3839,7 +4065,10 @@ mod efi {
 
         /// Der Nachweis: Vorrat von der Scheibe, Auswahl durch dasselbe
         /// CLI-Gegenstueck wie die Karte, Store-Zeile im Protokoll.
-        pub fn modell_nachweis(st: &mut SystemTable<Boot>) {
+        /// Rueckgabe: das gewaehlte Bild mit Namen und vollen Bytes —
+        /// der KI-Dienst (M4-8) richtet seinen Redner daraus auf, ohne
+        /// die Scheibe ein zweites Mal zu lesen.
+        pub fn modell_nachweis(st: &mut SystemTable<Boot>) -> Option<(String, Vec<u8>)> {
             let (funde, warnungen) = platten_koepfe(st.boot_services());
             for w in warnungen {
                 uefi::println!("Modell: {w}");
@@ -3851,7 +4080,9 @@ mod efi {
             // Uebung durch das CLI-Gegenstueck (§18): wenn das Lager ein
             // Bild traegt, setzt Ross es — per Befehlszeile, nicht per Gunst.
             let mut wahl = Auswahl::neu();
+            let mut gewaehlt: Option<String> = None;
             if let Some(erstes) = lager.inventar().iter().find(|s| s.baumuster == BAUART) {
+                gewaehlt = Some(erstes.name.clone());
                 let zeile = format!("modell setzen {}", erstes.name);
                 konsole_zeile(&lager, &mut wahl, &zeile);
             }
@@ -3864,6 +4095,22 @@ mod efi {
             );
             // Und dasselbe Wort auf die Karte: ein String, zwei Medien.
             zeige_karte(st, &lager, &wort);
+            // Das gewaehlte Bild als Handreichung an den KI-Dienst (M4-8):
+            // die vollen Bytes liegen langst im Speicher — der Dienst
+            // braucht die Scheibe nicht ein zweites Mal.
+            gewaehlt.and_then(|name| {
+                let ende = format!("/{name}.gguf");
+                funde
+                    .iter()
+                    .find(|(pfad, _)| pfad.ends_with(&ende))
+                    .map(|(pfad, bytes)| {
+                        uefi::println!(
+                            "Modell: Bildbytes fuer den KI-Dienst — {pfad} ({} Bytes).",
+                            bytes.len()
+                        );
+                        (name.clone(), bytes.clone())
+                    })
+            })
         }
     }
 

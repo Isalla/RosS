@@ -426,37 +426,165 @@ if PAKETE:
     )
 
 if MODELLE:
-    # M4-6: die Ablage /Modelle — ein handgebautes Mini-GGUF (Fassung 3,
-    # reiner Kopf: Bauart und Wortschatz, keine Tensor-Tafel). Das
-    # Kernel-Andock (mod modelle) liest es ueber rossbtrfs und gibt die
-    # Bytes an rossmodell weiter; der Host-Test
-    # rossmodell/tests/bild_pfad.haelt diese Bytes an die Kette.
-    # Inodes 270/271, Wurzel-Index 12 — frei neben allen anderen Flaggen.
+    # M4-6/M4-8: die Ablage /Modelle — ein volles Mini-GGUF (Fassung 3)
+    # mit Tensor-Tafel: derselbe Bauplan wie der Rust-Baukasten
+    # rossai/tests/common/mod.rs (Zweit-Implementierung in Python),
+    # LCG-seediert, jede Zahl exakt in f32. Der Kopf traegt Bauart,
+    # Massen und eine SPRECHBARE Vokabel (Silben nackt + mit
+    # Rasterschiene, U+2581), damit der KI-Dienst (M4-8) Bitten am
+    # echten Textweg zahlen kann. Das Kernel-Andock liest die Bytes
+    # ueber rossbtrfs; der Host-Test rossmodell/tests/bild_pfad.haelt
+    # sie an die Kette. Inodes 270/271; die Datei wohnt als regulaeres
+    # Extent bei W4 — vier KiB hinter daten.bin im DATA-Chunk W2.
+    W4 = W2 + SEKTOREN
+
     def zeichen(s):
         b = s.encode("utf-8")
         return len(b).to_bytes(8, "little") + b
 
-    def gguf_kopf():
-        # Wertkennungen nach rossai::gguf: 8 = Text, 9 = Liste.
-        meta = [
-            zeichen("general.architecture")
-            + (8).to_bytes(8, "little")
-            + zeichen("llama"),
-            zeichen("tokenizer.ggml.tokens")
-            + (9).to_bytes(8, "little")
-            + (8).to_bytes(8, "little")
-            + (9).to_bytes(8, "little")
-            + b"".join(zeichen(f"w{i}") for i in range(9)),
-        ]
+    def u32b(n):
+        return struct.pack("<I", n)
+
+    def u64b(n):
+        return struct.pack("<Q", n)
+
+    def met_u32(k, v):
+        return zeichen(k) + u64b(4) + u32b(v)
+
+    def met_f32(k, v):
+        return zeichen(k) + u64b(6) + struct.pack("<f", v)
+
+    def met_text(k, t):
+        return zeichen(k) + u64b(8) + zeichen(t)
+
+    def met_tokliste(k, lst):
         return (
-            b"GGUF"
-            + (3).to_bytes(4, "little")
-            + (0).to_bytes(8, "little")  # keine Tensoren
-            + len(meta).to_bytes(8, "little")
-            + b"".join(meta)
+            zeichen(k)
+            + u64b(9)
+            + u64b(8)
+            + u64b(len(lst))
+            + b"".join(zeichen(x) for x in lst)
         )
 
-    MINIGGUF = gguf_kopf()
+    def met_f32liste(k, lst):
+        return (
+            zeichen(k)
+            + u64b(9)
+            + u64b(6)
+            + u64b(len(lst))
+            + b"".join(struct.pack("<f", x) for x in lst)
+        )
+
+    class Zerleger:
+        """Deterministischer Streuer — Port aus common/mod.rs: jede
+        Zahl exakt in f32 darstellbar, Bau und Leser treffen sich."""
+
+        def __init__(self, saat):
+            self.z = saat
+
+        def zahl(self):
+            self.z = (self.z * 1_664_525 + 1_013_904_223) & 0xFFFF_FFFF
+            return (self.z >> 8) / 16_777_216.0 - 1.0
+
+    def fuellen(z, n):
+        return [z.zahl() for _ in range(n)]
+
+    def f32_daten(ws):
+        return b"".join(struct.pack("<f", x) for x in ws)
+
+    def gguf_bauen(meta, tensoren):
+        p = b"GGUF" + u32b(3) + u64b(len(tensoren)) + u64b(len(meta))
+        p += b"".join(meta)
+        abstaende = []
+        schwanz = 0
+        for _name, _dims, _typ, daten in tensoren:
+            schwanz = (schwanz + 31) & ~31
+            abstaende.append(schwanz)
+            schwanz += len(daten)
+        for (name, dims, typ, _daten), ab in zip(tensoren, abstaende):
+            p += zeichen(name) + u32b(len(dims))
+            for achse in dims:
+                p += u64b(achse)
+            p += u32b(typ) + u64b(ab)
+        while len(p) % 32:
+            p += b"\x00"
+        grund = len(p)
+        p += bytes(schwanz)
+        for (name, dims, typ, daten), ab in zip(tensoren, abstaende):
+            p = p[: grund + ab] + daten + p[grund + ab + len(daten) :]
+        return p
+
+    def mini_bild():
+        # Massen wie Cfg::haupt(): e=8, 2 Schichten, 2 Koepfe, 1 KV-Kopf,
+        # vorgelagert 16, Wortschatz 11 — dieselbe Realitaet wie die
+        # Goldproben, nur aus Python.
+        e, schichten, f, umfang, kvw = 8, 2, 16, 11, 4
+        saet = 20_261_219
+        z = Zerleger(saet)
+        tok = fuellen(z, e * umfang)
+        ausgabe = fuellen(z, e * umfang)
+        end_norm = fuellen(z, e)
+        schichten_ws = []
+        for _ in range(schichten):
+            for n in (e, e, e * e, kvw * e, kvw * e, e * e, f * e, f * e, e * f):
+                schichten_ws.append(fuellen(z, n))
+        # Sprechbare Vokabel (llama-Sitte): nackte Silbe am Anfang,
+        # Schienenform im Strom; letzte Stelle ein Unsinn-Wort.
+        schiene = "\u2581"
+        silben = ["ab", "cd", "ef", "gh", "ij"]
+        woerter = []
+        for s in silben:
+            woerter.append(s)
+            woerter.append(schiene + s)
+        while len(woerter) < umfang:
+            woerter.append("<unk>")
+        meta = [
+            met_text("general.architecture", "llama"),
+            met_u32("llama.embedding_length", e),
+            met_u32("llama.block_count", schichten),
+            met_u32("llama.attention.head_count", 2),
+            met_u32("llama.attention.head_count_kv", 1),
+            met_u32("llama.feed_forward_length", f),
+            met_tokliste("tokenizer.ggml.tokens", woerter),
+            met_f32("llama.rope.freq_base", 10_000.0),
+            met_f32("llama.attention.layer_norm_rms_epsilon", 1e-4),
+            met_f32liste(
+                "tokenizer.ggml.scores", [-(i * 0.1) for i in range(umfang)]
+            ),
+        ]
+        tensoren = [
+            ("token_embd.weight", [e, umfang], 0, f32_daten(tok)),
+            ("output.weight", [e, umfang], 0, f32_daten(ausgabe)),
+            ("output_norm.weight", [e], 0, f32_daten(end_norm)),
+        ]
+        for s in range(schichten):
+            n = schichten_ws[s * 9 : (s + 1) * 9]
+            tensoren.extend(
+                [
+                    (f"blk.{s}.attn_norm.weight", [e], 0, f32_daten(n[0])),
+                    (f"blk.{s}.ffn_norm.weight", [e], 0, f32_daten(n[1])),
+                    (f"blk.{s}.attn_q.weight", [e, e], 0, f32_daten(n[2])),
+                    (f"blk.{s}.attn_k.weight", [e, kvw], 0, f32_daten(n[3])),
+                    (f"blk.{s}.attn_v.weight", [e, kvw], 0, f32_daten(n[4])),
+                    (f"blk.{s}.attn_output.weight", [e, e], 0, f32_daten(n[5])),
+                    (f"blk.{s}.ffn_gate.weight", [e, f], 0, f32_daten(n[6])),
+                    (f"blk.{s}.ffn_up.weight", [e, f], 0, f32_daten(n[7])),
+                    (f"blk.{s}.ffn_down.weight", [f, e], 0, f32_daten(n[8])),
+                ]
+            )
+        return gguf_bauen(meta, tensoren)
+
+    MINIGGUF = mini_bild()
+    MODELLE_LEN = (len(MINIGGUF) + SEKTOREN - 1) // SEKTOREN * SEKTOREN
+    MODELLE_DATEN = MINIGGUF + bytes(MODELLE_LEN - len(MINIGGUF))
+    if W4 + MODELLE_LEN > (W3 if LOGIN is not None else DISK_GROESSE):
+        sys.exit("--modelle: Modell-Extent reicht ueber die Bildgrenze")
+    # Ein Csum-Stein wie bei login.wav: eine Pruefsumme je Sektor.
+    MODELLE_CSUMS = b"".join(
+        struct.pack("<I", crc32c(MODELLE_DATEN[s : s + SEKTOREN]))
+        for s in range(0, MODELLE_LEN, SEKTOREN)
+    )
+    csum_eintraege.append(((7, T_EXTENT_CSUM, W4), MODELLE_CSUMS))
     fs_eintraege.extend(
         [
             ((256, T_DIR_ITEM, name_hash(b"Modelle")), dir_item(270, b"Modelle")),
@@ -473,7 +601,7 @@ if MODELLE:
             ((270, T_DIR_INDEX, 3), dir_item(271, b"mini.gguf")),
             ((271, T_INODE, 0), inode(S_IFREG | 0o644, len(MINIGGUF), 1)),
             ((271, T_INODE_REF, 270), inode_ref(3, b"mini.gguf")),
-            ((271, T_EXTENT_DATA, 0), file_extent_inline(MINIGGUF)),
+            ((271, T_EXTENT_DATA, 0), file_extent_reg(W4, MODELLE_LEN)),
         ]
     )
 
@@ -489,6 +617,8 @@ bild = bytearray(DISK_GROESSE)
 bild[W2 : W2 + SEKTOREN] = DATEN_MUSTER
 if LOGIN is not None:
     bild[W3 : W3 + LOGIN_LEN] = LOGIN_GEPOLSTERT
+if MODELLE:
+    bild[W4 : W4 + MODELLE_LEN] = MODELLE_DATEN
 
 for stelle, eintraege, eigentuemer in (
     (W1 + 0 * KNOTEN, chunk_eintraege, 3),
@@ -516,7 +646,7 @@ struct.pack_into("<Q", sb, 72, 1)  # generation
 struct.pack_into("<Q", sb, 80, W1 + 1 * KNOTEN)  # root (Root-Baum)
 struct.pack_into("<Q", sb, 88, W1 + 0 * KNOTEN)  # chunk_root
 struct.pack_into("<Q", sb, 112, DISK_GROESSE)  # total_bytes
-struct.pack_into("<Q", sb, 120, SB_SIZE + 4 * KNOTEN + SEKTOREN + LOGIN_LEN)  # bytes_used
+struct.pack_into("<Q", sb, 120, SB_SIZE + 4 * KNOTEN + SEKTOREN + LOGIN_LEN + (MODELLE_LEN if MODELLE else 0))  # bytes_used
 struct.pack_into("<Q", sb, 128, 6)  # root_dir_objectid
 struct.pack_into("<Q", sb, 136, 1)  # num_devices
 struct.pack_into("<I", sb, 144, SEKTOREN)  # sectorsize

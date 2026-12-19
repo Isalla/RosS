@@ -54,6 +54,10 @@ echo "== Fremd-Testplatte bauen (ESP + Windows/NTFS + WinRE + Linux/ext) =="
 echo "== NVMe-Testplatte bauen (Ross-Layout + Depot auf NVMe-Medium) =="
 "$CARGO_HOME/bin/cargo" run --release -q -p rossblk --example mkgpt -- "$BOOT/nvme-disk.img" --btrfs "$BOOT/btrfs.img" --depot "$BOOT/depot.bin"
 
+echo "== M4-Pruefplatte bauen (Ross-Layout + Modell-Ablage /Modelle) =="
+python3 "$ROSS/scripts/mkbtrfs.py" --modelle "$BOOT/btrfs_m4.img" >/dev/null
+"$CARGO_HOME/bin/cargo" run --release -q -p rossblk --example mkgpt -- "$BOOT/m4-disk.img" --btrfs "$BOOT/btrfs_m4.img"
+
 echo "== ESP-Image bauen =="
 EFI="$ROSS/target/x86_64-unknown-uefi/release/ross-kernel.efi"
 python3 "$ROSS/scripts/mkfat.py" "$BOOT/esp.img" "$EFI" EFI/BOOT/BOOTX64.EFI
@@ -66,8 +70,9 @@ cp -f "$PREFIX/usr/share/OVMF/OVMF_CODE_4M.fd" "$BOOT/"
 cp -f "$PREFIX/usr/share/OVMF/OVMF_VARS_4M.fd" "$BOOT/OVMF_VARS_rw.fd"
 rm -f "$BOOT/serial.log" "$BOOT/serial-1.log" "$BOOT/serial-2.log" "$BOOT/serial-3.log" \
       "$BOOT/serial-login.log" "$BOOT/serial-sperre.log" "$BOOT/serial-konsole.log" \
-      "$BOOT/serial-rescue.log" "$BOOT/serial-sperrfilter.log" \
+      "$BOOT/serial-rescue.log" "$BOOT/serial-sperrfilter.log" "$BOOT/serial-m4.log" \
       "$BOOT/qmp.sock" "$BOOT/screen.ppm" "$BOOT/screen.png" \
+      "$BOOT/ki-antwort.txt" "$BOOT/modell-screen.ppm" "$BOOT/modell-screen.png" \
       "$BOOT/login-screen.ppm" "$BOOT/login-screen.png"
 
 # Ein QEMU-Durchlauf auf den unveraendert liegenbleibenden Medien — der
@@ -149,6 +154,72 @@ python3 "$ROSS/scripts/mkstate.py" "$BOOT/nvme-disk.img" --lba 24582 \
 
 echo "== Boot 3: Rueckfall auf den Rettungsstand =="
 boot_durchlauf 3 keine
+
+# — KI-Dienst (M4-8) —
+#
+# Auf der Pruefplatte mit /Modelle bootet der volle Stapel: mod.modelle
+# richtet das GGUF-Bild auf, die Ki-Pumpe in mod.netz lauscht auf
+# 10.0.2.15:8080, und der Wirt reicht ihr per hostfwd einen echten
+# POST /v1/chat/completions — die Antwort ist generiertes Modellwort
+# durch TCP-Lausch, HTTP-Leser, Endpunkt, Dienst und Vorwaertspfad.
+# Gewartet wird kausal: erst die KI-Beweis-Zeile, dann Ende.
+echo "== KI-Dienst (M4-8): ein Request durch den echten Stapel =="
+rm -f "$BOOT/ki-antwort.txt"
+(
+  for _ in $(seq 1 100); do
+    if python3 - >"$BOOT/ki-antwort.txt" 2>/dev/null <<'PYEOF'
+import json
+import urllib.request
+leib = {"model": "mini", "messages": [{"role": "user", "content": "ab cd ef"}]}
+req = urllib.request.Request(
+    "http://127.0.0.1:18080/v1/chat/completions",
+    data=json.dumps(leib).encode(),
+    headers={"Content-Type": "application/json"},
+)
+print(urllib.request.urlopen(req, timeout=5).read().decode())
+PYEOF
+    then
+      grep -q '"choices"' "$BOOT/ki-antwort.txt" 2>/dev/null && break
+    fi
+    sleep 3
+  done
+) &
+ki_sonde=$!
+m4_qmp="unix:$BOOT/qmp.sock,server=on,wait=off"
+rm -f "$BOOT/qmp.sock"
+"$PREFIX/usr/bin/qemu-system-x86_64" \
+  -L "$PREFIX/usr/share/qemu" \
+  -machine q35 -m 256 -display none -vga std -no-reboot \
+  -qmp "$m4_qmp" \
+  -serial file:"$BOOT/serial-m4.log" \
+  -drive if=pflash,format=raw,readonly=on,file="$BOOT/OVMF_CODE_4M.fd" \
+  -drive if=pflash,format=raw,file="$BOOT/OVMF_VARS_rw.fd" \
+  -drive format=raw,file="$BOOT/esp.img" \
+  -drive format=raw,file="$BOOT/m4-disk.img",if=virtio \
+  -audiodev none,id=n0 \
+  -device intel-hda -device hda-duplex,audiodev=n0 \
+  -netdev user,id=lan0,hostfwd=tcp::18080-10.0.2.15:8080 \
+  -device e1000,netdev=lan0,romfile= \
+  ${ROSS_QEMU_EXTRA:-} &
+m4_qpid=$!
+m4_waited=0
+until grep -q "KI-Beweis" "$BOOT/serial-m4.log" 2>/dev/null \
+   || [ "$m4_waited" -ge 300 ]; do
+  sleep 1; m4_waited=$(( m4_waited + 1 ))
+done
+# Die Auswahl-Karte steht noch auf dem Schirm (der letzte Blt vor der
+# Pumpe) — Screenshot ist Beiwerk, ein Fehler darf den Nachweis nicht kippen.
+sleep 2
+python3 "$ROSS/scripts/qmp-shot.py" "$BOOT/qmp.sock" "$BOOT/modell-screen.ppm" "$BOOT/modell-screen.png" \
+  || echo "(Modell-Screenshot fehlgeschlagen — KI-Nachweis laeuft trotzdem)"
+kill "$ki_sonde" 2>/dev/null || true
+wait "$ki_sonde" 2>/dev/null || true
+python3 "$ROSS/scripts/qmp-shot.py" "$BOOT/qmp.sock" --quit 2>/dev/null || true
+kill "$m4_qpid" 2>/dev/null || true
+for _ in 1 2 3 4 5; do kill -0 "$m4_qpid" 2>/dev/null || break; sleep 1; done
+kill -9 "$m4_qpid" 2>/dev/null || true
+wait "$m4_qpid" 2>/dev/null || true
+rm -f "$BOOT/qmp.sock"
 
 # — Anschlagtafel (M3-7d) —
 #
@@ -382,7 +453,7 @@ rm -f "$BOOT/qmp.sock"
 
 S1="$BOOT/serial-1.log"; S2="$BOOT/serial-2.log"; S3="$BOOT/serial-3.log"
 SL="$BOOT/serial-login.log"; SS="$BOOT/serial-sperre.log"; SK="$BOOT/serial-konsole.log"
-SR="$BOOT/serial-rescue.log"; SF="$BOOT/serial-sperrfilter.log"
+SR="$BOOT/serial-rescue.log"; SF="$BOOT/serial-sperrfilter.log"; SM="$BOOT/serial-m4.log"
 echo "== Boot 1 — serielle Ausgabe =="; cat "$S1" 2>/dev/null || echo "(leer!)"
 echo "== Boot 2 — serielle Ausgabe =="; cat "$S2" 2>/dev/null || echo "(leer!)"
 echo "== Boot 3 — serielle Ausgabe =="; cat "$S3" 2>/dev/null || echo "(leer!)"
@@ -390,6 +461,8 @@ echo "== Anschlagtafel A (Karte) — serielle Ausgabe =="; cat "$SL" 2>/dev/null
 echo "== Anschlagtafel B (Sperre) — serielle Ausgabe =="; cat "$SS" 2>/dev/null || echo "(leer!)"
 echo "== Anschlagtafel C (Konsole) — serielle Ausgabe =="; cat "$SK" 2>/dev/null || echo "(leer!)"
 echo "== Rescue (Mini-Build) — serielle Ausgabe =="; cat "$SR" 2>/dev/null || echo "(leer!)"
+echo "== KI-Dienst (M4-8) — serielle Ausgabe =="; cat "$SM" 2>/dev/null || echo "(leer!)"
+echo "== KI-Dienst (M4-8) — Wirtantwort =="; cat "$BOOT/ki-antwort.txt" 2>/dev/null || echo "(keine)"
 cp -f "$S1" "$BOOT/serial.log"  # Haertling der fruheren Skript-Auslage
 
 # Pixel-Beweis im Screenshot (M3-3): das Schlussbild muss den Goldring des
@@ -573,11 +646,15 @@ if grep -q "Long Mode erreicht" "$S1" \
   && grep -q "Rescue: Sperrliste — 1 Modul(e): netz.e1000" "$SR" \
   && grep -q "Rescue: Rollback auf A — gut A (Gen 6)" "$SR" \
   && grep -q "Rescue: Mini-Build endet" "$SR" \
+  && grep -q "Modell-Lager: 1 Modell(e)" "$SM" \
+  && grep -q "Redner steht — mini mit 11 Woertern" "$SM" \
+  && grep -q "KI-Beweis: 200" "$SM" \
+  && grep -q '"choices"' "$BOOT/ki-antwort.txt" \
   && printf '%s\n' "$sr_rueckgabe" | grep -q "aktiv=A gut=A versuche=0 boden=7 anhaenge=9 gen=6" \
   && printf '%s\n' "$sr_sperren" | grep -q "netz.e1000" \
   && [ "$pixel_ok" = ja ] \
   && [ "$login_pixel" = ja ]; then
-  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet, A/B-Update-Bahn beweisen: Depot signiert, Slot B vorgemerkt, Versuch bestaetigt, Rueckfall auf Rettungsstand, Audio-Geraet per eigenem Treiber: Codec 1af4:0022 gefunden und Wiedergabe-DMA rollt (LPIB + Positionspuffer), Desktop (M3-3): rossdisplay-Rahmen auf echtem GOP zurueckgelesen, Startmenue auf echten Tastendruck geoeffnet, Goldring im Screenshot-Pixel bewiesen (Bildschirm: $BOOT/screen.png), Netzwerk (M3-4): IPv4/UDP-Datagramm per eigenem Treiber durch den echten Ring gedrahtet (DD quittiert), Medien (M3-5): ton.wav von der Btrfs-Root durch Decoder, Mischer und HDA-DMA gespielt (LPIB verzeichnet vollen Verzehr), Film (M3-6): drei JPEG-Blenden per eigenem Intra-Decoder, Blendenwechsel am Audio-Verzehrszaehler synchron, Filmkarte als letzter Blt im Screenshot-Pixel bewiesen, Anmeldung (M3-7): Zielplatte durch den Installer (Fluss + Kontentop) gebaut, Anschlagtafel gegen das Kontentop der State-Partition — Karte UND Konsole angemeldet, login.wav durch den HDA-DMA gespielt, Schlusskarte im Screenshot-Pixel bewiesen, fuenf Fehlschlaege verriegelt, Rescue (M3-8): Mini-Build als zweites EFI auf echtem Medium — haengende Lage erkannt, Inventur read-only gemountet, Sperrliste am Bild gelesen und Rollback B→A mit Ruecklesung bewiesen, Paketverwaltung (M3-9): Modulpakete von der Scheibe durch die Pruefkette — §10-Ablehnung mit lesbarem Grund, Konsent an der Karte per echter Taste (Pixel rueckgelesen) UND als Konsolenbefehl, Erststart-Waechter vor und nach dem Ja, ohne Antwort bleibt es zu <<<"
+  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet, A/B-Update-Bahn beweisen: Depot signiert, Slot B vorgemerkt, Versuch bestaetigt, Rueckfall auf Rettungsstand, Audio-Geraet per eigenem Treiber: Codec 1af4:0022 gefunden und Wiedergabe-DMA rollt (LPIB + Positionspuffer), Desktop (M3-3): rossdisplay-Rahmen auf echtem GOP zurueckgelesen, Startmenue auf echten Tastendruck geoeffnet, Goldring im Screenshot-Pixel bewiesen (Bildschirm: $BOOT/screen.png), Netzwerk (M3-4): IPv4/UDP-Datagramm per eigenem Treiber durch den echten Ring gedrahtet (DD quittiert), Medien (M3-5): ton.wav von der Btrfs-Root durch Decoder, Mischer und HDA-DMA gespielt (LPIB verzeichnet vollen Verzehr), Film (M3-6): drei JPEG-Blenden per eigenem Intra-Decoder, Blendenwechsel am Audio-Verzehrszaehler synchron, Filmkarte als letzter Blt im Screenshot-Pixel bewiesen, Anmeldung (M3-7): Zielplatte durch den Installer (Fluss + Kontentop) gebaut, Anschlagtafel gegen das Kontentop der State-Partition — Karte UND Konsole angemeldet, login.wav durch den HDA-DMA gespielt, Schlusskarte im Screenshot-Pixel bewiesen, fuenf Fehlschlaege verriegelt, Rescue (M3-8): Mini-Build als zweites EFI auf echtem Medium — haengende Lage erkannt, Inventur read-only gemountet, Sperrliste am Bild gelesen und Rollback B→A mit Ruecklesung bewiesen, Paketverwaltung (M3-9): Modulpakete von der Scheibe durch die Pruefkette — §10-Ablehnung mit lesbarem Grund, Konsent an der Karte per echter Taste (Pixel rueckgelesen) UND als Konsolenbefehl, Erststart-Waechter vor und nach dem Ja, ohne Antwort bleibt es zu, KI-Dienst (M4-8): volles GGUF-Bild (Python-Zweitbau) von der Scheibe als Redner aufgerichtet, POST /v1/chat/completions durch den eigenen Stapel — TCP-Lausch, HTTP-Leser, JSON-Endpunkt, Dienstpforte mit Consent und Vorwaertspfad — Antwort mit generierten Silben beim Wirt angekommen <<<"
 else
   echo ">>> Banner oder Selbsttest nicht gefunden — Kernel nicht korrekt gestartet <<<"
   exit 1
