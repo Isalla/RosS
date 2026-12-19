@@ -22,6 +22,7 @@ pub mod bpe;
 pub mod gguf;
 pub mod math;
 pub mod quanten;
+pub mod sammler;
 pub mod vorwaerts;
 
 pub use bpe::{KodeFehler, Vokabel, Vokabelfehler};

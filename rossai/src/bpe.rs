@@ -32,6 +32,7 @@ const SCHLUESSEL_TOKENS: &str = "tokenizer.ggml.tokens";
 const SCHLUESSEL_PUNKTE: &str = "tokenizer.ggml.scores";
 const SCHLUESSEL_TYPEN: &str = "tokenizer.ggml.token_type";
 const SCHLUESSEL_EINGEFUEGT: &str = "tokenizer.ggml.added_tokens";
+const SCHLUESSEL_EOS: &str = "tokenizer.ggml.eos_token_id";
 
 // GGUF-typische Ziffern fuer die Token-Art. Die 5 (ungenutzt) faellt
 // mit der normalen Behandlung mit — ungenutzte Tokens koennen gelesen,
@@ -64,6 +65,9 @@ pub enum Vokabelfehler {
     EingefuegtFehlt,
     /// Ein Schluessel ist da, aber nicht als Liste.
     FalscheArt { schlussel: &'static str },
+    /// Die Abschiedskennung (`eos_token_id`) ist keine tragfaehige Zahl
+    /// (negativ oder jenseits des u32-Kennungsraums).
+    EosWert(i64),
     /// Zwei Listen, die gleich lang sein mussten, sind es nicht.
     Breite {
         schlussel: &'static str,
@@ -182,6 +186,9 @@ pub struct Vokabel {
     /// gleicher Laenge nach Kennung — damit die Wahl festgelegt ist.
     vorzug: Vec<(Vec<u8>, u32)>,
     byte_fallback: [Option<u32>; 256],
+    /// Die Abschiedskennung (`tokenizer.ggml.eos_token_id`), wenn das
+    /// Bild sie nennt — die Schleife (M4-5) endet an diesem Token.
+    eos: Option<u32>,
 }
 
 /// Klasse eines Zeichens fuer den Stueckel-Automaten.
@@ -373,6 +380,17 @@ impl Vokabel {
         // Lange zuerst, dann Kennung — eine festgelegte Reihenfolge.
         vorzug.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then(a.1.cmp(&b.1)));
 
+        // 6. Die Abschiedskennung — optional; falsche Art ist ein Fehler,
+        //    denn ein Bild, das eos nennt und Unsinn meint, taugt nicht.
+        let eos = if kopf.finden(SCHLUESSEL_EOS).is_none() {
+            None
+        } else {
+            let zahl = kopf.zahl(SCHLUESSEL_EOS).ok_or(Vokabelfehler::FalscheArt {
+                schlussel: SCHLUESSEL_EOS,
+            })?;
+            Some(u32::try_from(zahl).map_err(|_| Vokabelfehler::EosWert(zahl))?)
+        };
+
         Ok(Vokabel {
             worter,
             punkte: punkte_v,
@@ -381,6 +399,7 @@ impl Vokabel {
             trie,
             vorzug,
             byte_fallback,
+            eos,
         })
     }
 
@@ -400,6 +419,12 @@ impl Vokabel {
     /// gehoert dem Bild und wird nur mitgefuehrt).
     pub fn punkt(&self, kennung: u32) -> Option<f32> {
         self.punkte.get(usize::try_from(kennung).ok()?).copied()
+    }
+
+    /// Der Abschieds-Token (`tokenizer.ggml.eos_token_id`), wenn das
+    /// Bild ihn nennt; die Schleife endet, wo sie ihm begegnet.
+    pub fn eos(&self) -> Option<u32> {
+        self.eos
     }
 
     /// Text in Token zaehlen. Immer deterministisch; Fehlschlag nur,
