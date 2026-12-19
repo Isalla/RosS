@@ -243,31 +243,59 @@ impl<'a> Zeiger<'a> {
     }
 
     fn u16(&mut self) -> Result<u16, GGUFehler> {
-        Ok(u16::from_le_bytes(self.nimmt(2)?.try_into().unwrap()))
+        let fest: [u8; 2] = self
+            .nimmt(2)?
+            .try_into()
+            .map_err(|_| GGUFehler::Abgeschnitten)?;
+        Ok(u16::from_le_bytes(fest))
     }
 
     fn u32(&mut self) -> Result<u32, GGUFehler> {
-        Ok(u32::from_le_bytes(self.nimmt(4)?.try_into().unwrap()))
+        let fest: [u8; 4] = self
+            .nimmt(4)?
+            .try_into()
+            .map_err(|_| GGUFehler::Abgeschnitten)?;
+        Ok(u32::from_le_bytes(fest))
     }
 
     fn i32(&mut self) -> Result<i32, GGUFehler> {
-        Ok(i32::from_le_bytes(self.nimmt(4)?.try_into().unwrap()))
+        let fest: [u8; 4] = self
+            .nimmt(4)?
+            .try_into()
+            .map_err(|_| GGUFehler::Abgeschnitten)?;
+        Ok(i32::from_le_bytes(fest))
     }
 
     fn f32(&mut self) -> Result<f32, GGUFehler> {
-        Ok(f32::from_le_bytes(self.nimmt(4)?.try_into().unwrap()))
+        let fest: [u8; 4] = self
+            .nimmt(4)?
+            .try_into()
+            .map_err(|_| GGUFehler::Abgeschnitten)?;
+        Ok(f32::from_le_bytes(fest))
     }
 
     fn u64(&mut self) -> Result<u64, GGUFehler> {
-        Ok(u64::from_le_bytes(self.nimmt(8)?.try_into().unwrap()))
+        let fest: [u8; 8] = self
+            .nimmt(8)?
+            .try_into()
+            .map_err(|_| GGUFehler::Abgeschnitten)?;
+        Ok(u64::from_le_bytes(fest))
     }
 
     fn i64(&mut self) -> Result<i64, GGUFehler> {
-        Ok(i64::from_le_bytes(self.nimmt(8)?.try_into().unwrap()))
+        let fest: [u8; 8] = self
+            .nimmt(8)?
+            .try_into()
+            .map_err(|_| GGUFehler::Abgeschnitten)?;
+        Ok(i64::from_le_bytes(fest))
     }
 
     fn f64(&mut self) -> Result<f64, GGUFehler> {
-        Ok(f64::from_le_bytes(self.nimmt(8)?.try_into().unwrap()))
+        let fest: [u8; 8] = self
+            .nimmt(8)?
+            .try_into()
+            .map_err(|_| GGUFehler::Abgeschnitten)?;
+        Ok(f64::from_le_bytes(fest))
     }
 
     /// Typkennung: Fassung 2 zaehlt sie 32 Bit breit, Fassung 3 64 Bit.

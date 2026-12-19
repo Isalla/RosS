@@ -23,8 +23,8 @@ Abnahme hängt nicht daran.
 
 | # | Paket | Beweis |
 |---|---|---|
-| M4-1 | **GGUF-Container-Leser** (`rossai::gguf`): Kopf, KV (alle 13 Werte, verschachtelte Listen), Tensor-Tafel; streng, panikfrei, grenzübprüft | Host-Goldproben: Roundtrip, Stutzen auf jeder Bytegrenze, Bit-Fehlwurf, übertriebene Zahlen, Fremdfassung |
-| M4-2 | **Quanttypen**: Blockgrößen und Dequantisierung F32/F16/Q4_0/Q8_0 (+ K2-K nicht nötig für M4-Fixmodelle), Punktwinkel gegen eine per Hand gerechnete Referenz | Host-Goldproben: bekannte Blöcke, Konsistenz quant→dequant gegen F32-Grenzfehler |
+| M4-1 ✅ | **GGUF-Container-Leser** (`rossai::gguf`): Kopf, KV (alle 13 Werte, verschachtelte Listen), Tensor-Tafel; streng, panikfrei, grenzübprüft | Host-Goldproben (10): Roundtrip, Stutzen auf jeder Bytegrenze, Bit-Fehlwurf, übertriebene Zahlen, Fremdfassung |
+| M4-2 ✅ | **Quanttypen** (`rossai::quanten`): Blockgrößen und Entpacken F32/F16/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0, IEEE-Halb inkl. Subnormalen; K-Quanten und IQ-Typen mit benanntem Grund gesperrt — ein erratener Blockabstand wäre schlimmer als eine Absage | Host-Goldproben (14): jeder Block von Hand gesetzt, jeder Wert von Hand gerechnet; Stutzen, Umlaufschutz, Sperrliste. Nebenbefund im Test: Q5_1 las die Nibbles anfangs zwei Stellen zu früh (min überlappend) |
 | M4-3 | **BPE-Tokenizer** aus GGUF-Metadaten (Vokabel, Scores, Token-Typen; Stückelung nach llama-Art ohne Regex-Engine — endlicher Automat aus `tokenizer.ggml.pre`-Fallen) | Host: Roundtrip „in → Stücken → Token → zurück in Text" an einer gebauten Mini-Vokabel |
 | M4-4 | **Vorwärts-Pfad**: Embedding, RMSNorm, RoPE, GQA-Attention, SwiGLU-FFN, Output-Kopf; Schichten aus der Tensor-Tafel | Host: selbstgebautes Mini-GGUF (seedierte Gewichte) — Logits byte-genau gepinnt (Selbstkonsistenz, kein Zufall) |
 | M4-5 | **Sammler + Schleife**: greedy und temperatur-getopft (Pinntests), Generierung mit Budget (Token, Wandzeit, Abbruch) | Host: Generierung terminates immer; Pinntest-Ausgabe fest |
