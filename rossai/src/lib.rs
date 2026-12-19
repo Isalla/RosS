@@ -21,6 +21,7 @@ extern crate alloc;
 pub mod bpe;
 pub mod dienst;
 pub mod endpunkt;
+pub mod geraet;
 pub mod gguf;
 pub mod json;
 pub mod math;

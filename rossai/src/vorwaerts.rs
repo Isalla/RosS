@@ -25,6 +25,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::geraet::{Befehl, Rechner, RechnerFehler, SchienenPlan, Schlauchwerk};
 use crate::gguf::{Kopf, TensorInfo, Typ, Wert};
 use crate::math::{hoch_e, potenz, sin_cos, wurzel};
 use crate::quanten::{elemente_pro_block, reihe_entpacken, reihen_byte};
@@ -552,6 +553,329 @@ impl Modell {
         let e = self.mass.einbettung;
         &self.norm_ffn[s * e..(s + 1) * e]
     }
+
+    // ---- Compute-Schiene (M5-2) ------------------------------------------
+
+    /// Die Schiene auf der Maschine aufrichten: alle Puffer anlegen und
+    /// die Gewichte, Einbettung, Ausgabe und Stufen uebergeben. Der
+    /// Schlauch lebt dabei in den Maschine-Puffern, unabhaengig vom
+    /// Rust-`Schlauch` — so ist die Schiene eine zweite Maschine, nicht
+    /// der direkte Pfad im Kostuem.
+    pub fn schiene(
+        &self,
+        rechner: &mut dyn Rechner,
+        kapazitaet: usize,
+    ) -> Result<Schlauchwerk, RechnerFehler> {
+        let m = &self.mass;
+        let e = m.einbettung;
+        let s = m.schichten;
+        let kvw = m.kv_weite();
+        let f = m.vorgelagert;
+        let halbe = m.kopf_weite / 2;
+        if kapazitaet == 0 {
+            return Err(RechnerFehler::Masse("Schlauch ohne Stellung"));
+        }
+        let masse =
+            |a: usize, b: usize| a.checked_mul(b).ok_or(RechnerFehler::Masse("Puffer-Mass"));
+        let masse3 = |a: usize, b: usize, c: usize| {
+            a.checked_mul(b)
+                .and_then(|g| g.checked_mul(c))
+                .ok_or(RechnerFehler::Masse("Puffer-Mass"))
+        };
+        let fenster = masse3(kapazitaet, kvw, s)?;
+        let plan = SchienenPlan {
+            einbettung: rechner.puffer_anlegen(masse(m.umfang, e)?)?,
+            end_norm: rechner.puffer_anlegen(e)?,
+            ausgabe: rechner.puffer_anlegen(masse(m.umfang, e)?)?,
+            stufen: rechner.puffer_anlegen(halbe)?,
+            norm_att: rechner.puffer_anlegen(masse(s, e)?)?,
+            norm_ffn: rechner.puffer_anlegen(masse(s, e)?)?,
+            frage: rechner.puffer_anlegen(masse3(s, e, e)?)?,
+            schluessel: rechner.puffer_anlegen(masse3(s, kvw, e)?)?,
+            wert: rechner.puffer_anlegen(masse3(s, kvw, e)?)?,
+            antwort: rechner.puffer_anlegen(masse3(s, e, e)?)?,
+            tor: rechner.puffer_anlegen(masse3(s, f, e)?)?,
+            heben: rechner.puffer_anlegen(masse3(s, f, e)?)?,
+            senken: rechner.puffer_anlegen(masse3(s, e, f)?)?,
+            schlauch_k: rechner.puffer_anlegen(fenster)?,
+            schlauch_v: rechner.puffer_anlegen(fenster)?,
+            x: rechner.puffer_anlegen(e)?,
+            h: rechner.puffer_anlegen(e)?,
+            q: rechner.puffer_anlegen(e)?,
+            k: rechner.puffer_anlegen(kvw)?,
+            v: rechner.puffer_anlegen(kvw)?,
+            satz: rechner.puffer_anlegen(e)?,
+            u: rechner.puffer_anlegen(f)?,
+            g: rechner.puffer_anlegen(f)?,
+            scores: rechner.puffer_anlegen(kapazitaet)?,
+            drehung: rechner.puffer_anlegen(masse(halbe, 2)?)?,
+            ausgang: rechner.puffer_anlegen(e)?,
+            logits: rechner.puffer_anlegen(m.umfang)?,
+        };
+        rechner.uebergeben(plan.einbettung, 0, &self.einbettung)?;
+        rechner.uebergeben(plan.end_norm, 0, &self.end_norm)?;
+        rechner.uebergeben(plan.ausgabe, 0, &self.ausgabe)?;
+        rechner.uebergeben(plan.stufen, 0, &self.stufen)?;
+        rechner.uebergeben(plan.norm_att, 0, &self.norm_att)?;
+        rechner.uebergeben(plan.norm_ffn, 0, &self.norm_ffn)?;
+        rechner.uebergeben(plan.frage, 0, &self.frage)?;
+        rechner.uebergeben(plan.schluessel, 0, &self.schluessel)?;
+        rechner.uebergeben(plan.wert, 0, &self.wert)?;
+        rechner.uebergeben(plan.antwort, 0, &self.antwort)?;
+        rechner.uebergeben(plan.tor, 0, &self.tor)?;
+        rechner.uebergeben(plan.heben, 0, &self.heben)?;
+        rechner.uebergeben(plan.senken, 0, &self.senken)?;
+        Ok(Schlauchwerk {
+            plan,
+            fuellen: 0,
+            kapazitaet,
+        })
+    }
+
+    /// Ein Token ueber die Schiene: einen Zug aus Befehlen bauen, von der
+    /// Maschine ausfuehren und die Logits zuruecklesen. Jeder Befehl
+    /// trifft genau denselben Rechen- und Ordnungsschritt wie der direkte
+    /// Pfad, darum muss die Gleichheit am Bit halten. Der Fuellstand
+    /// rueckt nur bei Erfolg vor.
+    pub fn schiene_vorwaerts(
+        &self,
+        werk: &mut Schlauchwerk,
+        rechner: &mut dyn Rechner,
+        token: u32,
+    ) -> Result<Vec<f32>, RechnerFehler> {
+        let m = &self.mass;
+        let e = m.einbettung;
+        let kvw = m.kv_weite();
+        let f = m.vorgelagert;
+        let kw = m.kopf_weite;
+        let halbe = kw / 2;
+        let kap = werk.kapazitaet;
+        if token as usize >= m.umfang {
+            return Err(RechnerFehler::Masse("Token ueber dem Wortschatz"));
+        }
+        let stellung = werk.fuellen;
+        if stellung >= kap {
+            return Err(RechnerFehler::Masse("Schlauch voll"));
+        }
+        let p = &werk.plan;
+        let gruppen = m.koepfe / m.kv_koepfe;
+        // Obergrenze der Zug-Laenge: 2 Kopf-Befehle, je Schicht 17
+        // feste plus koepfe * (stellung + 3), am Ende 3 — vorab
+        // geprueft und reserviert, damit kein push die Maschine
+        // ueberrumpelt.
+        let zug_laenge = (stellung + 3)
+            .checked_mul(m.koepfe)
+            .and_then(|g| g.checked_add(17))
+            .and_then(|g| g.checked_mul(m.schichten))
+            .and_then(|g| g.checked_add(5))
+            .ok_or(RechnerFehler::Masse("Zug-Laenge uebersteigt"))?;
+        let mut zug: Vec<Befehl> = Vec::new();
+        zug.try_reserve(zug_laenge)
+            .map_err(|_| RechnerFehler::Speicher)?;
+        zug.push(Befehl::Kopieren {
+            quelle: p.einbettung,
+            quelle_ab: token as usize * e,
+            laenge: e,
+            ziel: p.x,
+            ziel_ab: 0,
+        });
+        zug.push(Befehl::Drehung {
+            stellung: stellung as f32,
+            stufen: p.stufen,
+            anzahl: halbe,
+            ziel: p.drehung,
+        });
+        for s in 0..m.schichten {
+            zug.push(Befehl::MittelRms {
+                x: p.x,
+                gewicht: p.norm_att,
+                gewicht_ab: s * e,
+                laenge: e,
+                rand: self.mittel_rand,
+                ziel: p.h,
+            });
+            zug.push(Befehl::ZeilenProdukt {
+                matte: p.frage,
+                matte_ab: s * e * e,
+                zeilen: e,
+                spalten: e,
+                x: p.h,
+                x_ab: 0,
+                ziel: p.q,
+            });
+            zug.push(Befehl::ZeilenProdukt {
+                matte: p.schluessel,
+                matte_ab: s * kvw * e,
+                zeilen: kvw,
+                spalten: e,
+                x: p.h,
+                x_ab: 0,
+                ziel: p.k,
+            });
+            zug.push(Befehl::ZeilenProdukt {
+                matte: p.wert,
+                matte_ab: s * kvw * e,
+                zeilen: kvw,
+                spalten: e,
+                x: p.h,
+                x_ab: 0,
+                ziel: p.v,
+            });
+            zug.push(Befehl::Drehe {
+                werte: p.q,
+                ab: 0,
+                laenge: e,
+                halbe,
+                drehung: p.drehung,
+                ziel: p.q,
+            });
+            zug.push(Befehl::Drehe {
+                werte: p.k,
+                ab: 0,
+                laenge: kvw,
+                halbe,
+                drehung: p.drehung,
+                ziel: p.k,
+            });
+            let grund = s * kap * kvw + stellung * kvw;
+            zug.push(Befehl::Kopieren {
+                quelle: p.k,
+                quelle_ab: 0,
+                laenge: kvw,
+                ziel: p.schlauch_k,
+                ziel_ab: grund,
+            });
+            zug.push(Befehl::Kopieren {
+                quelle: p.v,
+                quelle_ab: 0,
+                laenge: kvw,
+                ziel: p.schlauch_v,
+                ziel_ab: grund,
+            });
+            for kopf in 0..m.koepfe {
+                let kv_kopf = kopf / gruppen;
+                let win_ab = s * kap * kvw + kv_kopf * kw;
+                zug.push(Befehl::ZeigerFenster {
+                    matte: p.schlauch_k,
+                    matte_ab: win_ab,
+                    schritt: kvw,
+                    zeilen: stellung + 1,
+                    spalten: kw,
+                    x: p.q,
+                    x_ab: kopf * kw,
+                    kehr: self.kopf_sqrt_kehr,
+                    ziel: p.scores,
+                });
+                zug.push(Befehl::Weichmax {
+                    werte: p.scores,
+                    ab: 0,
+                    laenge: stellung + 1,
+                });
+                for t in 0..=stellung {
+                    zug.push(Befehl::AnteilAdd {
+                        quelle: p.schlauch_v,
+                        quelle_ab: s * kap * kvw + t * kvw + kv_kopf * kw,
+                        kehr_aus: p.scores,
+                        kehr_ab: t,
+                        laenge: kw,
+                        ziel: p.satz,
+                        ziel_ab: kopf * kw,
+                    });
+                }
+            }
+            zug.push(Befehl::ZeilenProdukt {
+                matte: p.antwort,
+                matte_ab: s * e * e,
+                zeilen: e,
+                spalten: e,
+                x: p.satz,
+                x_ab: 0,
+                ziel: p.ausgang,
+            });
+            zug.push(Befehl::Addier {
+                quelle: p.ausgang,
+                ab: 0,
+                laenge: e,
+                ziel: p.x,
+                ziel_ab: 0,
+            });
+            zug.push(Befehl::MittelRms {
+                x: p.x,
+                gewicht: p.norm_ffn,
+                gewicht_ab: s * e,
+                laenge: e,
+                rand: self.mittel_rand,
+                ziel: p.h,
+            });
+            zug.push(Befehl::ZeilenProdukt {
+                matte: p.tor,
+                matte_ab: s * f * e,
+                zeilen: f,
+                spalten: e,
+                x: p.h,
+                x_ab: 0,
+                ziel: p.g,
+            });
+            zug.push(Befehl::ZeilenProdukt {
+                matte: p.heben,
+                matte_ab: s * f * e,
+                zeilen: f,
+                spalten: e,
+                x: p.h,
+                x_ab: 0,
+                ziel: p.u,
+            });
+            zug.push(Befehl::SwiGlu {
+                tor: p.g,
+                heben: p.u,
+                laenge: f,
+                ziel: p.g,
+            });
+            zug.push(Befehl::ZeilenProdukt {
+                matte: p.senken,
+                matte_ab: s * e * f,
+                zeilen: e,
+                spalten: f,
+                x: p.g,
+                x_ab: 0,
+                ziel: p.ausgang,
+            });
+            zug.push(Befehl::Addier {
+                quelle: p.ausgang,
+                ab: 0,
+                laenge: e,
+                ziel: p.x,
+                ziel_ab: 0,
+            });
+            zug.push(Befehl::Leeren {
+                puffer: p.satz,
+                ab: 0,
+                laenge: e,
+            });
+        }
+        zug.push(Befehl::MittelRms {
+            x: p.x,
+            gewicht: p.end_norm,
+            gewicht_ab: 0,
+            laenge: e,
+            rand: self.mittel_rand,
+            ziel: p.h,
+        });
+        zug.push(Befehl::ZeilenProdukt {
+            matte: p.ausgabe,
+            matte_ab: 0,
+            zeilen: m.umfang,
+            spalten: e,
+            x: p.h,
+            x_ab: 0,
+            ziel: p.logits,
+        });
+        zug.push(Befehl::Warten);
+        rechner.ausfuehren(&zug)?;
+        let logits = rechner.ruecklesen(p.logits, m.umfang)?;
+        werk.fuellen += 1;
+        Ok(logits)
+    }
 }
 
 /// Fließ-Metadatum mit Sitte als Ersatz; falsche Art ist ein Fehler.
@@ -661,7 +985,7 @@ fn ladet_daten(
 /// Mittelung nach llama-Sitte: y = x · rsqrt(mean(x²) + rand) · gewicht.
 /// Die Quadrate sumsieren links nach rechts — feste Ordnung, festes
 /// Ergebnis.
-fn mittel_rms(x: &[f32], gewicht: &[f32], rand: f32, ziel: &mut [f32]) {
+pub(crate) fn mittel_rms(x: &[f32], gewicht: &[f32], rand: f32, ziel: &mut [f32]) {
     let mut summe = 0.0f32;
     for w in x {
         summe += *w * *w;
@@ -677,14 +1001,14 @@ fn mittel_rms(x: &[f32], gewicht: &[f32], rand: f32, ziel: &mut [f32]) {
 }
 
 /// Matrix (zeilen Reihen zu spalten Spalten, zeilenweise) mal Vektor.
-fn zeilen_prod(mat: &[f32], zeilen: usize, spalten: usize, x: &[f32], ziel: &mut [f32]) {
+pub(crate) fn zeilen_prod(mat: &[f32], zeilen: usize, spalten: usize, x: &[f32], ziel: &mut [f32]) {
     for (z, reihe) in ziel.iter_mut().zip(mat.chunks_exact(spalten).take(zeilen)) {
         *z = malnahme(reihe, x);
     }
 }
 
 /// Skalarprodukt in fester Ordnung.
-fn malnahme(a: &[f32], b: &[f32]) -> f32 {
+pub(crate) fn malnahme(a: &[f32], b: &[f32]) -> f32 {
     let mut summe = 0.0f32;
     for (x, y) in a.iter().zip(b) {
         summe += *x * *y;
@@ -696,7 +1020,7 @@ fn malnahme(a: &[f32], b: &[f32]) -> f32 {
 /// Ordnung, kein Panic. Eine unendliche Spitze dreht die Unendlichen
 /// zu NaN (inf minus inf) und den Rest zu Null; ein NaN ueberlebt als
 /// NaN — die Sammelung bleibt in jedem Fall stehen.
-fn weichmax(scores: &mut [f32]) {
+pub(crate) fn weichmax(scores: &mut [f32]) {
     let mut spitze = scores[0];
     for s in &scores[1..] {
         if *s > spitze {
@@ -719,12 +1043,12 @@ fn weichmax(scores: &mut [f32]) {
 }
 
 /// Stille Tuer: x / (1 + e^-x).
-fn silu(x: f32) -> f32 {
+pub(crate) fn silu(x: f32) -> f32 {
     x / (1.0 + hoch_e(-x))
 }
 
 /// RoPE ueber `rotate_half`: je Kopfpaar (i, i + halbe) drehen.
-fn drehe(werte: &mut [f32], halbe: usize, drehung: &[(f32, f32)]) {
+pub(crate) fn drehe(werte: &mut [f32], halbe: usize, drehung: &[(f32, f32)]) {
     for kopf in werte.chunks_mut(halbe * 2) {
         for (j, (sinus, kosinus)) in drehung.iter().enumerate() {
             let vorne = kopf[j];
