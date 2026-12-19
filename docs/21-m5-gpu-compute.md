@@ -31,11 +31,28 @@ Welcher Weg die Abnahme traegt, faellt als benannte Entscheidung in die
 M5-1-Zeile, ehe Code entsteht. Kein Paket wird begonnen, waehrend die
 Entscheidung offen ist.
 
+**Entscheidung M5-1 (2026-12-19, verifiziert am Werkzeug):** Die
+projekt-lokale QEMU 10.0.13 (Debian-Bau) fuehrt **kein** `virtio-gpu`
+und kein `virtio-vga` — Weg 1 in seiner Reinform faellt mit dem
+Werkzeug, das wir haben (Paket-Installationen sind nicht erlaubt).
+Weg 2 hat kein Ziel: auf diesem Rechner liegt kein Vulkan-ICD.
+Verfuegbar und echt: `secondary-vga` — ein PCI-Bildwerk 1234:1111
+(Klasse 0380) mit BAR0 als Linearspeicher, BAR2-MMIO fuer Bochs-Dispi
+(+0x500), QEXT-Byteordnung (+0x600) und **EDID-Feld (+0x000)**; dazu
+`-vga std` als ersten Ausgang. Ross waehlt deshalb: **Weg 1' — eigener
+Bochs-VBE-Treiber-Kern (`rossgpu`), Zwei-Kopf-Beweis mit `std` und
+`secondary-vga`** (Multihead mit echten, unabhaengigen Ausgaengen und
+echtem EDID), und **Weg 3 als Schiene**: die Compute-Schiene des
+Vorwaertspfads (M5-2) erhaelt den Vertrag, ihre erfuellende Maschine
+folgt mit M6 (Passthrough-GPU) oder einem nutzerfreigegebenen ICD.
+Das Zielbild nennt Vulkan — die Abnahme haengt an Mechanismus und
+Beweis, nicht an einem Markennamen; die Verschiebung ist hier benannt.
+
 ## Arbeitspakete (Reihenfolge ist Pflicht; Details werden bei Arbeitsbeginn festgeschrieben)
 
 | # | Paket | Beweis |
 |---|---|---|
-| M5-1 ⏳ | **Entscheidung + Geraetetreiber**: Weg oben gewaehlt und benannt; VirtIO-GPU-Treiber (PCI-Kopf, modern capability, Command-Queue, Resourcen, Transfer) — panikfrei, grenzgeprueft | Host-Goldproben am Protokollkopf; Boot-Beweis: Gerat gefunden, Ring steht, Bildtransfer rueckgelesen |
+| M5-1 ⏳ | **Entscheidung + Geraetetreiber**: Entscheidung gefallen (oben, 2026-12-19). **M5-1a ✅** — Treiber-Kern `rossgpu` (no_std): Bochs-Dispi-Modusverhandlung mit Nachlesepflicht, Doppel-Puffer, Rahmenrechner ohne Umlauf, EDID-Lesung (Kopf, Quersumme, Vorzugsmaß, Name); host-geprueft gegen einen QEMU-treuen Spiegel (`vbe_fixup_regs` wörtlich nachgebaut). **M5-1b ⏳** — Kernel-Andock: PCI-Suche 1234:1111, BAR-MMIO, zweiter Kopf neben dem GOP | Host-Goldproben (12): Setzung, Löschsitte, Abweisung ohne Geräteberuehrung, Pufferkante, Lügner-Erkennung, Bit-Fehlwurf; Boot-Beweis folgt |
 | M5-2 ⏳ | **Compute-Schiene** (`rossai::geraet`): Backend-Vertrag fuer den Vorwaertspfad (Puffer, Kommando-Zug, Ruecklesepfad); CPU-Pfad bleibt Referenz — gleiches Ergebnis, zwei Maschinen | Bitgenaue Gleichheit CPU gegen Geraet am mini-Bild; Fehlerpfade benannt |
 | M5-3 ⏳ | **Multihead im Compositor** (`rossdisplay`): N Ausgaenge, je Modus/HiDPI, Hotplug; Fenster wandern; Konsolen-Pfad ohne GOP bleibt gueltig (§18) | Boot-Beweis mit zwei Ausgaengen (QEMU); Hotplug-Rueckgabe auf Konsole |
 | M5-4 ⏳ | **KI am Geraet**: der chat.completion-Pfad laeuft ueber M5-2; Antwort bitgleich zur CPU-Referenz | Volltrieb: KI-Beweis-Zeile mit Geraet als Rechner |

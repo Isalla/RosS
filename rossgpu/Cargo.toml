@@ -1,0 +1,6 @@
+[package]
+name = "rossgpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ross Geraetebild (M5-1): Bochs-VBE/std-VGA-Treiber-Kern — Modusverhandlung, Doppel-Puffer, EDID-Lesung; no_std, host-geprueft gegen einen QEMU-treuen Spiegel."
