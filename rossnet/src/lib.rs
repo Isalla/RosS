@@ -43,7 +43,7 @@ pub mod paket;
 mod regs;
 mod treiber;
 
-pub use treiber::{Geraet, Steuerwerk, UdpFang, UDP_DATEN_MAX};
+pub use treiber::{Geraet, Steuerwerk, TcpFang, UdpFang, TCP_DATEN_MAX, UDP_DATEN_MAX};
 
 /// Absender-/Empfaengerangabe eines Rahmens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

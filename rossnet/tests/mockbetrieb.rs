@@ -25,7 +25,7 @@
 //!   Reply von 52:55:0a:00:02:02 (Gateway-MAC) — genau wie QEMUs
 //!   User-Mode-Netz dem echten e1000 einen Rahmen zurueckspielt.
 
-use rossnet::paket::{self, Marke, PaketFehler};
+use rossnet::paket::{self, Marke, PaketFehler, FAHNE_ACK, FAHNE_FIN, FAHNE_PSH, FAHNE_SYN};
 use rossnet::{Fehler, Geraet, Rahmen, Steuerwerk, UdpFang};
 use std::collections::HashMap;
 
@@ -178,7 +178,7 @@ impl Mock {
         (self.reg(dlen) as usize / 16).max(1)
     }
 
-    /// e1000_receive_iov, vereinfacht auf einen Deskriptor (Rahmen < 256 B).
+    /// e1000_receive_iov, vereinfacht auf einen Deskriptor (Rahmen < 2048 B).
     fn liefere(&mut self, rahmen: &[u8]) {
         if !self.filtert_durch(rahmen) {
             return; // QEMU: Rahmen still verworfen, Net-Core nicht belastet
@@ -619,7 +619,7 @@ fn raster_schutz_bei_gefaelschter_ringlaenge() {
 fn rahmen_senden_lennt_den_puffer() {
     let mut m = Mock::neu();
     let mut s = Steuerwerk::anschalten(&mut m).unwrap();
-    let f = s.rahmen_senden(&[7u8; 300]).expect_err("Laengengrenze");
+    let f = s.rahmen_senden(&[7u8; 3000]).expect_err("Laengengrenze");
     assert_eq!(f, Fehler::RahmenZuLang);
 }
 
@@ -802,4 +802,188 @@ fn antwort_senden_traegt_den_rueckweg() {
     assert_eq!(d.marke.ziel_port, 5555);
     assert_eq!(d.daten, b"TSCHUES");
     assert!(d.geprueft, "Ross rechnet die Pruefsumme selbst aus");
+}
+
+// — TCP-Lausch durch den Ring (M4-8) —
+
+/// Der Rundlauf-Beweis, der dem Boot-Beweis (M4-Gate) Wirt-getreu
+/// entspricht: ein Gast-Drehbuch (SYN, ACK, POST ueber der alten
+/// 256er-Ringmauer, FIN) liegt als Vorboten-Verkehr auf dem Draht;
+/// Ross' Lauscher liest Segment fuer Segment durch den echten
+/// e1000-Ring, der HTTP-Leser setzt die Bitte zusammen, die Antwort
+/// laeuft als PSH-Stuecke retour und beide Fahnenpaare schliessen.
+#[test]
+fn tcp_lausch_rundlauf_durch_den_ring() {
+    use rossnet::http::{self, Methode};
+    use rossnet::lausch::{Lausch, Zustand};
+    use rossnet::paket::Segment;
+
+    let gast = Marke {
+        quell_ip: SLIRP_IP,
+        ziel_ip: ROSS_IP,
+        quell_port: 44_444,
+        ziel_port: 8080,
+    };
+    let inhalt = "w10 w0 w3 w7 w5 w1 ".repeat(8);
+    let leib_owned = format!(
+        "{{\"model\":\"ross-mini\",\"messages\":[{{\"role\":\"user\",\"content\":\"{inhalt}\"}}]}}"
+    );
+    let leib = leib_owned.as_bytes();
+    let mut bitte = format!(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: 10.0.2.15\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        leib.len()
+    )
+    .into_bytes();
+    bitte.extend_from_slice(leib);
+    assert!(
+        bitte.len() > 256,
+        "die Bitte muss ueber die alte Ringmauer ragen"
+    );
+
+    // Das Drehbuch des Gastes — offen vorgeschleift, Ross' ISN ist 7.
+    let seq0 = 1000u32;
+    let drehbuch: Vec<(u32, u8, &[u8])> = vec![
+        (seq0, FAHNE_SYN, b""),
+        (seq0 + 1, FAHNE_ACK, b""),
+        (seq0 + 1, FAHNE_PSH | FAHNE_ACK, &bitte),
+        (seq0 + 1 + bitte.len() as u32, FAHNE_FIN | FAHNE_ACK, b""),
+    ];
+    let mut m = Mock::neu();
+    for (seq, fahnen, daten) in &drehbuch {
+        let (feld, laenge) = paket::tcp_bauen(
+            &SLIRP_MAC, &GERAT_MAC, &gast, *seq, 8, *fahnen, 65535, daten,
+        )
+        .expect("Rahmen passt");
+        m.vorbote.push(feld[..laenge].to_vec());
+    }
+
+    let mut lausch = Lausch::neu(ROSS_IP, 8080, 7);
+    let mut s = Steuerwerk::anschalten(&mut m).unwrap();
+    let mut stoff: Vec<u8> = Vec::new();
+    let mut antwort_feld: Vec<u8> = Vec::new();
+    let mut beantwortet = false;
+    for _ in 0..5000 {
+        match s.tcp_abholen().expect("Leser spricht nie stumm") {
+            Some(fang) => {
+                let seg = Segment {
+                    quell_mac: fang.quell_mac,
+                    marke: fang.marke,
+                    sequenz: fang.sequenz,
+                    bestaetigung: fang.bestaetigung,
+                    fahnen: fang.fahnen,
+                    fenster: fang.fenster,
+                    daten: &fang.daten[..fang.laenge],
+                };
+                for r in lausch.verarbeite(&seg) {
+                    s.tcp_abschicken(
+                        &r.ziel_mac,
+                        &r.marke,
+                        r.sequenz,
+                        r.bestaetigung,
+                        r.fahnen,
+                        r.fenster,
+                        &r.daten,
+                    )
+                    .expect("Antwortrahmen durch den Ring");
+                }
+                // Leser pumpen wie spaeter der Kernel — und beim
+                // fertigen Request einmalig antworten und schliessen.
+                let mut puffer = [0u8; 512];
+                loop {
+                    let n = lausch.nimm(&mut puffer);
+                    if n == 0 {
+                        break;
+                    }
+                    stoff.extend_from_slice(&puffer[..n]);
+                }
+                if !beantwortet && matches!(http::lese(&stoff), http::Schritt::Fertig(_)) {
+                    beantwortet = true;
+                    if let http::Schritt::Fertig(a) = http::lese(&stoff) {
+                        assert_eq!(a.methode, Methode::Post);
+                        assert_eq!(a.pfad, "/v1/chat/completions");
+                        assert_eq!(&a.koerper[..], leib);
+                    }
+                    antwort_feld =
+                        http::antwort(200, "OK", "application/json", br#"{"modell":"mini"}"#);
+                    for r in lausch.senden(&antwort_feld) {
+                        s.tcp_abschicken(
+                            &r.ziel_mac,
+                            &r.marke,
+                            r.sequenz,
+                            r.bestaetigung,
+                            r.fahnen,
+                            r.fenster,
+                            &r.daten,
+                        )
+                        .expect("Antwort durch den Ring");
+                    }
+                    if let Some(r) = lausch.schliessen() {
+                        s.tcp_abschicken(
+                            &r.ziel_mac,
+                            &r.marke,
+                            r.sequenz,
+                            r.bestaetigung,
+                            r.fahnen,
+                            r.fenster,
+                            &r.daten,
+                        )
+                        .expect("Ross' FIN durch den Ring");
+                    }
+                }
+            }
+            None => {
+                s.wanduhr(); // Uhr weiterticken lassen (Timer fischt ab).
+            }
+        }
+        if lausch.zustand() == Zustand::Lauschend
+            && beantwortet
+            && s.tcp_abholen().unwrap().is_none()
+        {
+            break;
+        }
+    }
+    let befund = s.befund;
+    s.geraet_zurueck();
+
+    // Der Gast hat alles gesagt und Ross hat gehoert: der Strom ist
+    // bytegenau angekommen, die Antwort ist draht, beide Fahnen zu.
+    assert!(beantwortet, "die Bitte kam nie vollstaendig durch den Ring");
+    assert_eq!(stoff, bitte, "der Strom traf bytegenau auf");
+    assert_eq!(
+        lausch.zustand(),
+        Zustand::Lauschend,
+        "nach dem Gast-FIN gelauscht"
+    );
+    assert_eq!(
+        befund.gesendet, 5,
+        "SYN/ACK, Daten-ACK, Antwort, Ross-FIN, Gast-FIN-ACK"
+    );
+
+    // Und was draht ging, ist echtes TCP: die Antworten-Payload
+    // rueckwaerts aus den PSH-Rahmen zusammengesetzt == das Feld.
+    let mut stuecke: Vec<u8> = Vec::new();
+    let mut sah_synack = false;
+    let mut sah_fin = false;
+    for rahmen in &m.gesendet {
+        let f = paket::tcp_lesen(rahmen).expect("Ross' eigene Rahmen lesen sich");
+        if f.fahnen & FAHNE_SYN != 0 {
+            assert_eq!(f.sequenz, 7, "Ross' ISN sitzt auf dem draht");
+            assert_eq!(f.bestaetigung, seq0 + 1);
+            assert_eq!(f.marke.ziel_ip, SLIRP_IP);
+            assert_eq!(f.marke.ziel_port, 44_444);
+            sah_synack = true;
+        }
+        if f.fahnen & FAHNE_PSH != 0 {
+            stuecke.extend_from_slice(f.daten);
+        }
+        if f.fahnen & FAHNE_FIN != 0 {
+            sah_fin = true;
+        }
+    }
+    assert!(sah_synack, "die Anmeldung ging durch den Ring");
+    assert!(sah_fin, "Ross' FIN ging durch den Ring");
+    assert_eq!(
+        stuecke, antwort_feld,
+        "die Antwort traf bytegenau auf dem draht auf"
+    );
 }

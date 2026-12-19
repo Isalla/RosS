@@ -8,7 +8,7 @@
 //! 3. RAL0/RAH0 beschreiben (der echte-Hardware-Weg; QEMU filtert
 //!    zusaetzlich gegen seine werkseitige RA-Kopie).
 //! 4. RX-Ring: 8 Legacy-Descriptor (128 B — Raster!), je ein
-//!    Seitenpuffer, RCTL = EN|SECRC|SZ_256, RDT = 7.
+//!    Seitenpuffer, RCTL = EN|SECRC|SZ_2048, RDT = 7.
 //! 5. TX-Ring: 8 Descriptor, TCTL = EN|PSP|CT|COLD.
 //! 6. Ruecklese-Guards: RDLEN/TDLEN-Raster und RCTL.EN/TCTL.EN muessen
 //!    so dastehen, wie hingeschrieben wurde (M2-14-Lektion: glauben ist
@@ -34,10 +34,14 @@ pub trait Geraet {
 
 /// 8 Descriptor a 16 B = 128 B — kleinste rasterfeste Ringlaenge.
 const RING: usize = 8;
-/// RX-Puffergroesse: RCTL_SZ_256 (ARP-Rahmen passen; M3 macht groesser).
-const PUFFER_B: usize = 256;
-/// Nutzdaten durch den 256-Byte-Ring: 256 − 14 Eth − 20 IPv4 − 8 UDP.
+/// RX-Puffergroesse: RCTL_SZ_2048 (M4-8). Der 256er-Puffer (M3) liess
+/// keine ganzen HTTP-Rahmen — 1514 Byte passen jetzt durch den Ring.
+const PUFFER_B: usize = 2048;
+/// Nutzdaten durch den Ring: 2048 − 14 Eth − 20 IPv4 − 8 UDP.
 pub const UDP_DATEN_MAX: usize = PUFFER_B - 42;
+/// TCP-Nutzdaten durch den Ring: 2048 − 14 Eth − 20 IPv4 − 20 TCP.
+/// (Der Draht selbst bleibt bei 1460 MSS — `tcp_bauen` kappt harter.)
+pub const TCP_DATEN_MAX: usize = PUFFER_B - 54;
 const RX_BASIS_IN_SEITE: u64 = (BESCH_LENGTH * RING) as u64; // 128
 const LINK_BUDGET_MS: u64 = 2000;
 const DD_BUDGET_MS: u64 = 100;
@@ -57,6 +61,29 @@ pub struct UdpFang {
     pub laenge: usize,
     /// UDP-Pruefsumme war berechnet und wurde bestaetigt.
     pub geprueft: bool,
+}
+
+/// Ein durch den Ring geholtes TCP-Segment (M4-8): wie der [`UdpFang`]
+/// mit **eigenem Feld** — keine Leihgabe an den Ring, der Lauscher darf
+/// in Ruhe lesen, nachdem der Descriptor schon re-armed ist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TcpFang {
+    /// MAC des Absenders.
+    pub quell_mac: [u8; 6],
+    /// Die vier Marken des Segments.
+    pub marke: Marke,
+    /// Sequenznummer dieses Segments.
+    pub sequenz: u32,
+    /// Bestaetigung (nur mit ACK-Fahne bedeutsam).
+    pub bestaetigung: u32,
+    /// Fahnen-Bundel aus `paket::FAHNE_*`.
+    pub fahnen: u8,
+    /// Fenstergroesse des Senders.
+    pub fenster: u16,
+    /// Nutzdaten (nur die ersten `laenge` Byte bedeuten etwas).
+    pub daten: [u8; TCP_DATEN_MAX],
+    /// Nutzdatenlaenge.
+    pub laenge: usize,
 }
 
 /// Getriebener e1000: ein Geraet, zwei Ringe, Wanduhr-Budgets.
@@ -137,7 +164,7 @@ impl<'g, G: Geraet> Steuerwerk<'g, G> {
             return Err(Fehler::RingAusDerFassung);
         }
         s.geraet
-            .reg_schreiben(RCTL, RCTL_EN | RCTL_SECRC | RCTL_SZ_256);
+            .reg_schreiben(RCTL, RCTL_EN | RCTL_SECRC | RCTL_SZ_2048);
         if s.geraet.reg_lesen(RCTL) & RCTL_EN == 0 {
             return Err(Fehler::RingAusDerFassung);
         }
@@ -232,6 +259,58 @@ impl<'g, G: Geraet> Steuerwerk<'g, G> {
         self.udp_abschicken(&fang.quell_mac, &fang.marke.umdrehen(), daten)
     }
 
+    /// TCP-Segment abschicken (M4-8): Kopf und Pruefsummen rechnet
+    /// [`paket`](crate::paket), der Rahmen laeuft durch denselben
+    /// Treibenpfad wie ARP und UDP (inklusive-DD-Quittung). Die Zahlen
+    /// bringt der [`Lausch`](crate::lausch::Lausch) als [`Rauschung`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn tcp_abschicken(
+        &mut self,
+        ziel_mac: &[u8; 6],
+        marke: &Marke,
+        sequenz: u32,
+        bestaetigung: u32,
+        fahnen: u8,
+        fenster: u16,
+        daten: &[u8],
+    ) -> Result<(), Fehler> {
+        let Some((feld, laenge)) = paket::tcp_bauen(
+            &self.mac,
+            ziel_mac,
+            marke,
+            sequenz,
+            bestaetigung,
+            fahnen,
+            fenster,
+            daten,
+        ) else {
+            return Err(Fehler::RahmenZuLang);
+        };
+        self.rahmen_senden(&feld[..laenge])
+    }
+
+    /// Antwort auf einen [`TcpFang`]: derselbe Weg, Marke umgedreht —
+    /// der Lauscher reicht Gegen-Marke und Gegen-MAC weiter.
+    pub fn tcp_antwort_senden(
+        &mut self,
+        fang: &TcpFang,
+        sequenz: u32,
+        bestaetigung: u32,
+        fahnen: u8,
+        fenster: u16,
+        daten: &[u8],
+    ) -> Result<(), Fehler> {
+        self.tcp_abschicken(
+            &fang.quell_mac,
+            &fang.marke.umdrehen(),
+            sequenz,
+            bestaetigung,
+            fahnen,
+            fenster,
+            daten,
+        )
+    }
+
     /// ARP-Anfrage "wer hat ziel_ip?" senden; von_ip legt Ross fest
     /// (QEMU-SLIRP beantwortet jede Anfrage an sein Gateway-Netz).
     pub fn wer_frage(&mut self, von_ip: [u8; 4], ziel_ip: [u8; 4]) -> Result<(), Fehler> {
@@ -296,6 +375,42 @@ impl<'g, G: Geraet> Steuerwerk<'g, G> {
             // zu kurze Stuemper und **andere IPv4-Protokolle** (die Live-
             // Abnahme brachte ICMP port-unreachable zurueck — Protocol 1).
             Err(PaketFehler::KeinIpv4(_) | PaketFehler::KeinUdp(_) | PaketFehler::KopfZuKurz) => {
+                Ok(None)
+            }
+            Err(f) => Err(f),
+        }
+    }
+
+    /// TCP-Segmente durch den Ring (M4-8): dasselbe Muster wie der
+    /// UDP-Leser — Fremdverkehr (ARP, andere Ether-Typen, andere
+    /// IPv4-Protokolle, zu kurze Stuemper) ist Ballast und wird
+    /// still uebersprungen; echtes TCP-Elend (Pruefsumme, Laengen-
+    /// Widerspruch) kommt als benannter [`PaketFehler`].
+    pub fn tcp_abholen(&mut self) -> Result<Option<TcpFang>, PaketFehler> {
+        let mut feld = [0u8; PUFFER_B];
+        let gerahmt = match self.rahmen_kopieren(&mut feld) {
+            Ok(Some(g)) => g,
+            Ok(None) | Err(_) => return Ok(None),
+        };
+        match paket::tcp_lesen(&feld[..gerahmt]) {
+            Ok(s) => {
+                if s.daten.len() > TCP_DATEN_MAX {
+                    return Err(PaketFehler::DatenZuLang);
+                }
+                let mut daten = [0u8; TCP_DATEN_MAX];
+                daten[..s.daten.len()].copy_from_slice(s.daten);
+                Ok(Some(TcpFang {
+                    quell_mac: s.quell_mac,
+                    marke: s.marke,
+                    sequenz: s.sequenz,
+                    bestaetigung: s.bestaetigung,
+                    fahnen: s.fahnen,
+                    fenster: s.fenster,
+                    daten,
+                    laenge: s.daten.len(),
+                }))
+            }
+            Err(PaketFehler::KeinIpv4(_) | PaketFehler::KeinTcp(_) | PaketFehler::KopfZuKurz) => {
                 Ok(None)
             }
             Err(f) => Err(f),

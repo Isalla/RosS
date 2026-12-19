@@ -28,7 +28,9 @@ pub const EERD_DATEN_SHIFT: u32 = 16;
 pub const EEPROM_MAX_INDEX: u32 = 0x3f; // EEPROM_CHECKSUM_REG
 
 pub const RCTL_EN: u32 = 0x0000_0002;
-pub const RCTL_SZ_256: u32 = 0x0003_0000;
+/// 2048 Byte RX-Puffer (M4-8): ganze HTTP-Rahmen durch den Ring —
+/// der 256er-Puffer (M3) liess keine 1514er-Rahmen (BSIZE-Feld 10b).
+pub const RCTL_SZ_2048: u32 = 0x0002_0000;
 pub const RCTL_SECRC: u32 = 0x0400_0000; // CRC abziehen — Laenge ohne FCS
 
 pub const TCTL_EN: u32 = 0x0000_0002;
