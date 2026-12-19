@@ -154,6 +154,10 @@ name = "rosshda"
 version = "0.0.0"
 
 [[package]]
+name = "rosshyp"
+version = "0.0.0"
+
+[[package]]
 name = "rossinstall"
 version = "0.0.0"
 dependencies = [

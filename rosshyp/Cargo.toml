@@ -1,0 +1,6 @@
+[package]
+name = "rosshyp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ross Hypervisor-Kern (M6-1): VMX-Logik ohne ein einziges unsafe — Capability-MSR-Deutung, VMCS-Feldordnung, EPT-Bau, Postkasten, Exit-Gründe; host-geprueft gegen einen Linux-Quellenspiegel."
