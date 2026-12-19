@@ -72,6 +72,9 @@ pub struct Dienst {
     sitzungen: BTreeMap<u64, u64>,
     /// Quota-Bücher: Kennung -> (Minute, verbrauchte Token).
     verbrauch: BTreeMap<u64, (u64, u64)>,
+    /// Was die letzte Rede kostete: Some(n) nach jeder gelungenen Rede,
+    /// None nach einer Fehlbitte des Redners oder vor der ersten Rede.
+    letzte: Option<usize>,
 }
 
 impl Dienst {
@@ -85,7 +88,19 @@ impl Dienst {
             freigabe: BTreeMap::new(),
             sitzungen: BTreeMap::new(),
             verbrauch: BTreeMap::new(),
+            letzte: None,
         }
+    }
+
+    /// Der Blick aufs gewählte Modell (die Karte, §17, fragt hier).
+    pub fn modell(&self) -> Option<&str> {
+        self.modell.as_deref()
+    }
+
+    /// Was die letzte Rede an Token meldete; None vor dem ersten Erfolg
+    /// und nach jeder fehlgeschlagenen (eine Fehlanzeige kostet nichts).
+    pub fn letzte_token(&self) -> Option<usize> {
+        self.letzte
     }
 
     /// Das gewählte Modell benennen (die Auswahl des Lagers); ein leerer
@@ -216,12 +231,16 @@ impl Dienst {
         }
         let randen = usize::try_from(self.kappe - buch.1).unwrap_or(usize::MAX);
         match rot.rede(wer, &bitte, randen) {
-            Err(f) => format!("nein: der Redner meldete — {}.\n", f.0),
+            Err(f) => {
+                self.letzte = None;
+                format!("nein: der Redner meldete — {}.\n", f.0)
+            }
             Ok((text, token)) => {
                 // Eine einzelne Rede darf ueber die Kappe hinauswachsen —
                 // sie war genehmigt; dahinter stoppt die Quota.
                 let buch = self.buecher_mut(wer, minute);
                 buch.1 = buch.1.saturating_add(token as u64);
+                self.letzte = Some(token);
                 format!("antwort: {text}\n")
             }
         }

@@ -10,6 +10,7 @@ name = "rossai"
 path = "src/lib.rs"
 
 [dependencies]
+rossnet = { path = "../rossnet" }
 
 [dev-dependencies]
 rossmod = { path = "../rossmod" }
