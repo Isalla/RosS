@@ -38,6 +38,7 @@
 extern crate alloc;
 
 pub mod http;
+pub mod lausch;
 pub mod paket;
 mod regs;
 mod treiber;
