@@ -54,6 +54,7 @@ Allokationslöcher, Fehlerpfade, Skripte. Befunde und Behebungen:
 | F6 — `Content-Length : 5` (Leerlauf um den Doppelpunkt) wurde per `trim()` geglaubt — Schleichpfad hinter einem strengen Frontend | Protokoll | Headername mit Leerlauf um den Doppelpunkt wird hart abgelehnt; die LF-Milde bleibt bewusste Entscheidung (dokumentiert); Goldprobe über drei Leerlauf-Varianten |
 | F7 — nach Gast-FIN behielt der Lauscher ungelesene Bytes; der nächste SYN hätte dem neuen Gast das alte Stuben vor den Kopf gesetzt | Protokoll | Neuer SYN räumt `eingang`/`gelesen` (Goldprobe: neue Verbindung sieht altes Stuben nicht) |
 | F8 — `1e999` wurde still zu `inf` (Rust parst überreiche Exponenten durch) | Grenzwert | `is_finite`-Prüfung: ausser Reich ist benannt; Goldprobe |
+| F9 — der Volltrieb fand es: die Auswahl-Karte wird auch bei leerem Lager geblitt — ihr Vollflächen-Blt übermalte im Boot 1 die Filmkarte, die als letzter Blt den M3-5/M3-6-Bildbeweis trägt | Abnahme/Bild | Karte zeigt das Bild nur, wo eines im Lager liegt; die Absage bleibt bei leerem Lager auf Konsole und Protokoll (wortgleich §18) |
 
 Dazu der Baukasten selbst: **`[profile.release] overflow-checks = true`**
 in der Workspace-Wurzel — der Release-Kern (UEFI) wickelte bisher still

@@ -4211,8 +4211,15 @@ mod efi {
                 n = lager.inventar().len(),
                 a = lager.abgelehnt().len(),
             );
-            // Und dasselbe Wort auf die Karte: ein String, zwei Medien.
-            zeige_karte(st, &lager, &wort);
+            // Und dasselbe Wort auf die Karte: ein String, zwei Medien —
+            // aber nur, wo etwas zu waehlen steht. Eine Karte, die nichts
+            // als die Absage traegt, uebermalte per Vollflaechen-Blt die
+            // Bildbeweise dieses Bootes (Filmkarte, M3-5/M3-6); wo kein
+            // Bild im Lager liegt, bleibt die Absage auf Konsole und
+            // Protokoll — die Auswahl-Karte zeigt das Bild, wo eines da ist.
+            if !lager.inventar().is_empty() {
+                zeige_karte(st, &lager, &wort);
+            }
             // Das gewaehlte Bild als Handreichung an den KI-Dienst (M4-8):
             // die vollen Bytes liegen langst im Speicher — der Dienst
             // braucht die Scheibe nicht ein zweites Mal.
