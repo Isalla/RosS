@@ -22,8 +22,10 @@ extern crate alloc;
 
 pub mod flaeche;
 pub mod font;
+pub mod koepfe;
 pub mod stapel;
 
 pub use flaeche::{Farbe, Flaeche, DUNKEL, FOKUS, KOERPER, RAND, TEXT, TITEL};
 pub use font::{glyph, ERSETZUNG, GLYPH_BREITE, GLYPH_HOEHE, ZELLE_BREITE, ZELLE_HOEHE};
+pub use koepfe::{Ausgang, KopfFehler, Köpfe, Modus, KEIN_KOPF, KOPF_OBERGRENZE};
 pub use stapel::{Fehler, Fenster, Stapel, TITEL_BAND};

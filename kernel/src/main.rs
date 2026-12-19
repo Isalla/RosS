@@ -97,7 +97,9 @@ mod efi {
         // an — Modus aus dem gelesenen EDID, Verhandlung und Nachlese
         // durch `rossgpu`, Farbstreifen auf Kopf zwei. Der erste Ausgang
         // (GOP) bleibt unberuehrt; Fund wie Fehlschlag werden benannt.
-        bild::bild_suche(st.boot_services(), &sperren);
+        // M5-3: der Zweitkopf wird an den Desktop uebergeben — der
+        // Compositor kennt jetzt beide Koepfe.
+        let zweit = bild::bild_suche(st.boot_services(), &sperren);
         uefi::println!("Als Nächstes: Interrupts, erster Task.");
 
         // Der Bildschirm-Banner kommt zum Schluss: jeder spaetere println!
@@ -111,7 +113,10 @@ mod efi {
         // entscheidet, GOP ist die Leinwand, ConIn die Taste. Er kommt
         // nach dem Banner: jeder spatere println malt Firmware-Text ueber
         // den Rahmen, das Schlussbild wird dafuer bewusst zuletzt geblitt.
-        desktop::desktop_beweis(&mut st);
+        // M5-3: der Desktop traegt den Fensterstapel auf alle Koepfe —
+        // GOP und, wenn geweckt, das Bildwerk — und endet mit der
+        // Hotplug-Rueckgabe an die Konsole.
+        desktop::desktop_beweis(&mut st, zweit);
 
         // Ross' Medien-Spieler (M3-5) und Film (M3-6): ton.wav aus der
         // Btrfs-Root durch rossmedia-Decoder, rossaudio-Mischer und
@@ -3116,8 +3121,9 @@ mod efi {
 
         /// Streifenfarbe an Punkt `x`: Puffer 0 die Grundfolge, Puffer 1
         /// um vier Plaetze gedreht — beide Beweisbilder sind an jedem
-        /// Streifen unterscheidbar.
-        fn streifen_farbe(puffer: u32, x: u32, breite: u32) -> u32 {
+        /// Streifen unterscheidbar. Dem Desktop (M5-3) dient dieselbe
+        /// Tafel als Tapete seines Zweitkopf-Fensters.
+        pub(super) fn streifen_farbe(puffer: u32, x: u32, breite: u32) -> u32 {
             let i = (x * 8 / breite.max(1)) % 8;
             STREIFEN[if puffer == 1 { (i + 4) % 8 } else { i } as usize]
         }
@@ -3148,10 +3154,21 @@ mod efi {
             edid::lesen(&block).ok()
         }
 
+        /// Der geschaltete Zweitkopf als Uebergabe an den Compositor
+        /// (M5-3): der verhandelte Rahmen, die Linearspeicher-Basis
+        /// und welcher Puffer gerade gezeigt wird.
+        #[derive(Debug, Clone, Copy)]
+        pub struct Zweitkopf {
+            pub rahmen: Rahmen,
+            /// Linearspeicher-Basis — dieselbe Waehrung wie `bar_basis`.
+            pub lfb_basis: u64,
+            pub puffer_gezeigt: u32,
+        }
+
         /// Maß verhandeln, Streifen malen, Status melden. Jede Absage
         /// bleibt ein benannter Wort — der naechste Kandidat kann noch
         /// gelingen.
-        fn ausgang_schalten(pci: &PciIo) {
+        fn ausgang_schalten(pci: &PciIo) -> Option<Zweitkopf> {
             // BAR-Erschliessung: BAR2 traegt die Felder (EDID, Bochs,
             // QEXT) — die `bar_*`-Zugriffe des Protokolls laufen dort
             // BAR-weise, das PciIo rechnet Basis und Grenze selbst.
@@ -3162,7 +3179,7 @@ mod efi {
                     "Bild: BAR0 nicht zugewiesen (Wort {:#010x}) — Ausgang zu.",
                     pci.bar_wort(0).unwrap_or(0xFFFF_FFFF)
                 );
-                return;
+                return None;
             };
             let mut gerat = Dispi { pci };
             // Erst die Identitaet: das Geraet muss die Version marke
@@ -3170,7 +3187,7 @@ mod efi {
             let marke = gerat.lies(kennung::ID);
             if marke != ID_MARKE {
                 uefi::println!("Bild: fremdes Id-Feld {marke:#06x} — Ausgang zu.");
-                return;
+                return None;
             }
             // Byteordnung: Ross schreibt B/G/R/0 — der Linearspeicher
             // muss little endian lesen. Steht sie anders, einmal setzen;
@@ -3179,7 +3196,7 @@ mod efi {
                 pci.bar_schreiben(BAR_FELDER, QEXT_BYTEORDNUNG, QEXT_KLEIN);
                 if pci.bar_lesen(BAR_FELDER, QEXT_BYTEORDNUNG) != QEXT_KLEIN {
                     uefi::println!("Bild: fremde Schreibung im Linearspeicher — Ausgang zu.");
-                    return;
+                    return None;
                 }
             }
             // Bildwerfer: die Geraetemeldung (Feld 0xa, 64-KiB-Einheiten)
@@ -3187,7 +3204,7 @@ mod efi {
             let gemeldet = usize::from(gerat.lies(kennung::GROESSE_64K)) * 64 * 1024;
             if gemeldet == 0 {
                 uefi::println!("Bild: Geraet meldet keinen Bildspeicher — Ausgang zu.");
-                return;
+                return None;
             }
             let werfer = gemeldet;
             // EDID: das native Maß des Geraets, wenn es lesbar ist.
@@ -3222,9 +3239,9 @@ mod efi {
             });
             let Some(rahmen) = letzter else {
                 uefi::println!("Bild: keine Setzung bestaetigt — Ausgang zu.");
-                return;
+                return None;
             };
-            unsafe {
+            let angezeigt = unsafe {
                 let lfb = lfb_basis as *mut u8;
                 rahmen_malen(lfb, &rahmen, 0);
                 if rahmen.anzahl == 2 {
@@ -3235,12 +3252,14 @@ mod efi {
                             rahmen.breite,
                             rahmen.hoehe
                         );
+                        1u32
                     } else {
                         uefi::println!(
                             "Bild: zweiter Ausgang {}x{} — Wechsel abgelehnt, Puffer 0 bleibt.",
                             rahmen.breite,
                             rahmen.hoehe
                         );
+                        0u32
                     }
                 } else {
                     uefi::println!(
@@ -3248,27 +3267,36 @@ mod efi {
                         rahmen.breite,
                         rahmen.hoehe
                     );
+                    0u32
                 }
-            }
+            };
+            Some(Zweitkopf {
+                rahmen,
+                lfb_basis,
+                puffer_gezeigt: angezeigt,
+            })
         }
 
         /// PCI-Suche nach Ross' Bildwerk und Schaltung des zweiten
-        /// Kopfes. Die Sperrliste (§9) gilt auch hier.
-        pub fn bild_suche(bs: &BootServices, sperren: &rossrecovery::Sperren) {
+        /// Kopfes. Die Sperrliste (§9) gilt auch hier. Rueckgabe: der
+        /// erstgeweckte Zweitkopf fuer den Compositor (M5-3) — oder
+        /// `None`, wenn Ross einkopfig faehrt.
+        pub fn bild_suche(bs: &BootServices, sperren: &rossrecovery::Sperren) -> Option<Zweitkopf> {
             if sperren.ist_gesperrt("bild.bochs") {
                 uefi::println!(
                     "Bild: bild.bochs steht auf der Sperrliste — Treiber bleibt zu (§9)."
                 );
-                return;
+                return None;
             }
             let handles = match bs.locate_handle_buffer(SearchType::from_proto::<PciIo>()) {
                 Ok(h) => h,
                 Err(_) => {
                     uefi::println!("Bild-Suche: PciIo-Protokoll nicht auffindbar.");
-                    return;
+                    return None;
                 }
             };
             let mut funde = 0usize;
+            let mut geweckt = None;
             for &handle in handles.iter() {
                 // M2-14-Lektion: nur GetProtocol.
                 let Ok(protokoll) = (unsafe {
@@ -3293,7 +3321,9 @@ mod efi {
                     uefi::println!("Bild: Decode des Bildwerks nicht einschalbar — Ausgang zu.");
                     continue;
                 }
-                ausgang_schalten(&protokoll);
+                if let Some(z) = ausgang_schalten(&protokoll) {
+                    geweckt.get_or_insert(z);
+                }
             }
             if funde == 0 {
                 uefi::println!(
@@ -3302,6 +3332,7 @@ mod efi {
                     PCI_BILDWERK
                 );
             }
+            geweckt
         }
     }
 
@@ -4588,10 +4619,12 @@ mod efi {
     /// **echten** Framebuffer zurueck und verlangt Gold am richtigen Fleck
     /// — erst dann meldet der Desktop Stand.
     mod desktop {
-        use super::{vec, BltOp, BltPixel, BltRegion, GraphicsOutput};
+        use super::{bild, vec, BltOp, BltPixel, BltRegion, GraphicsOutput};
         use alloc::string::String;
         use alloc::vec::Vec;
-        use rossdisplay::{Farbe, Fenster, Flaeche, Stapel, DUNKEL, FOKUS, RAND, TEXT, TITEL_BAND};
+        use rossdisplay::{
+            Farbe, Fenster, Flaeche, Köpfe, Stapel, DUNKEL, FOKUS, KOERPER, RAND, TEXT, TITEL_BAND,
+        };
         use rosslib::{Class, Scope};
         use rossmod::{Role, User};
         use rossshell::{App, Entdecker, Huelle, Raster, Ziel};
@@ -4642,6 +4675,12 @@ mod efi {
                 .is_some_and(|p| p.red == farbe[0] && p.green == farbe[1] && p.blue == farbe[2])
         }
 
+        /// Farbe -> dword 0x00RRGGBB, wie der Linearspeicher des
+        /// Bildwerks liest (dieselbe Sitte wie `mod bild`).
+        fn dwort(farbe: Farbe) -> u32 {
+            u32::from(farbe[0]) << 16 | u32::from(farbe[1]) << 8 | u32::from(farbe[2])
+        }
+
         fn app(name: &str, klasse: Class) -> App {
             App {
                 name: name.into(),
@@ -4654,7 +4693,7 @@ mod efi {
             }
         }
 
-        pub fn desktop_beweis(st: &mut SystemTable<Boot>) {
+        pub fn desktop_beweis(st: &mut SystemTable<Boot>, zweit: Option<bild::Zweitkopf>) {
             // — Phase 1: erster Rahmen auf echtem Bildschirm —
             let bs = st.boot_services();
             let Ok(handle) = bs.get_handle_for_protocol::<GraphicsOutput>() else {
@@ -4672,6 +4711,33 @@ mod efi {
                 uefi::println!("Desktop: Bildschirm zu klein ({w}x{h}) — kein Stapel.");
                 return;
             }
+
+            // Koepfe (M5-3): das Register kennt jeden bildhaften Ausgang.
+            // GOP ist Kopf null; das geweckte Bildwerk (rossgpu) ist Kopf
+            // eins, wenn `mod bild` es schalt. Der Stapel malt auf jeden
+            // Kopf nur, was an ihm haengt.
+            let mut köpfe = Köpfe::neu();
+            if köpfe.anlegen(0, "GOP", w as u32, h as u32, 1).is_err() {
+                uefi::println!("Desktop: Kopfannahme fehlgeschlagen — serieller Leitstand bleibt.");
+                return;
+            }
+            if let Some(z) = &zweit {
+                if köpfe
+                    .anlegen(
+                        1,
+                        "rossgpu",
+                        u32::from(z.rahmen.breite),
+                        u32::from(z.rahmen.hoehe),
+                        1,
+                    )
+                    .is_err()
+                {
+                    uefi::println!(
+                        "Desktop: Zweitkopf-Anmeldung fehlgeschlagen — einkopfig weiter."
+                    );
+                }
+            }
+            let zwei_koepfe = köpfe.kopf(1).is_some();
 
             // Domäne: Sitzung + Apps + Startmenue-Regeln (rossshell).
             let Some(nutzer) = User::new("anna", Role::Admin).ok() else {
@@ -4691,16 +4757,25 @@ mod efi {
             }
 
             // Rahmen: Fensterstapel (rossdisplay), erst malen dann bliten.
+            // M5-3: jedes Fenster haengt an einem Kopf. Das Zweitkopf-
+            // Fenster kommt zuerst, die Konsole zuletzt — der Fokus ist
+            // das vorderste Fenster und bleibt auf Kopf null sichtbar (§21).
             let mut stapel = Stapel::neu();
+            if zwei_koepfe {
+                stapel
+                    .öffnen(Fenster::auf_kopf(3, "Zweitkopf", 480, 400, 320, 180, 1))
+                    .ok();
+            }
             if stapel
-                .öffnen(Fenster::neu(1, "Konsole", 40, 40, 240, 120))
+                .öffnen(Fenster::auf_kopf(1, "Konsole", 40, 40, 240, 120, 0))
                 .is_err()
             {
                 uefi::println!("Desktop: Fensterannahme fehlgeschlagen — Boot kippt nicht.");
                 return;
             }
             let mut flaeche = Flaeche::neu(w as u32, h as u32, DUNKEL);
-            stapel.zeichne(&mut flaeche);
+            stapel.zeichne_grund(&mut flaeche);
+            stapel.zeichne_fenster(&mut flaeche, Some(0), 1);
             let buf = puffer(&flaeche);
             if gop
                 .blt(BltOp::BufferToVideo {
@@ -4728,6 +4803,68 @@ mod efi {
             uefi::println!(
                 "Desktop (rossdisplay): {w}x{h} — Fensterstapel steht, Fokus '{fokus_titel}', Goldring bei (40,40) zurueckgelesen."
             );
+
+            // Zweiter Kopf (M5-3): der Compositor malt auf das Bildwerk —
+            // Tapete ist die Streifenfolge des gezeigten Puffers (die
+            // Doppel-Puffer-Drehung aus M5-1b bleibt an den Sonden
+            // sichtbar), darauf das Fenster "Zweitkopf". Guard: zwei
+            // Pixel aus dem Linearspeicher zuruecklesen, nicht aus dem
+            // Wunschpuffer — Koerperfarbe bei (640,550), grauer Ring bei
+            // (480,400) (der Fokus liegt sichtbar auf Kopf null).
+            if let Some(z) = zweit.filter(|_| zwei_koepfe) {
+                let (bw, bh) = (u32::from(z.rahmen.breite), u32::from(z.rahmen.hoehe));
+                let mut f2 = Flaeche::neu(bw, bh, DUNKEL);
+                for i in 0..8u32 {
+                    let x = (i * bw) / 8;
+                    let kante = ((i + 1) * bw).div_ceil(8).max(x + 1);
+                    let d = bild::streifen_farbe(z.puffer_gezeigt, x, bw);
+                    let farbe: Farbe = [
+                        ((d >> 16) & 0xff) as u8,
+                        ((d >> 8) & 0xff) as u8,
+                        (d & 0xff) as u8,
+                        255,
+                    ];
+                    f2.rechteck(x, 0, kante - x, bh, farbe);
+                }
+                stapel.zeichne_fenster(&mut f2, Some(1), 1);
+                unsafe {
+                    let lfb = z.lfb_basis as *mut u8;
+                    for y in 0..bh {
+                        for x in 0..bw {
+                            let Some(ort) = z.rahmen.zelle_adr(z.puffer_gezeigt, x, y) else {
+                                continue;
+                            };
+                            if let Some([r, g, b, _]) = f2.pixel(x, y) {
+                                core::ptr::write_volatile(
+                                    lfb.add(ort).cast::<u32>(),
+                                    u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b),
+                                );
+                            }
+                        }
+                    }
+                    let ankunft = match (
+                        z.rahmen.zelle_adr(z.puffer_gezeigt, 640, 550),
+                        z.rahmen.zelle_adr(z.puffer_gezeigt, 480, 400),
+                    ) {
+                        (Some(koerper), Some(ring)) => {
+                            core::ptr::read_volatile(lfb.add(koerper).cast::<u32>())
+                                == dwort(KOERPER)
+                                && core::ptr::read_volatile(lfb.add(ring).cast::<u32>())
+                                    == dwort(RAND)
+                        }
+                        _ => false,
+                    };
+                    if ankunft {
+                        uefi::println!(
+                            "Desktop zweiter Kopf (rossgpu): {bw}x{bh} — Stapel auf Streifen, Koerper und Ring zurueckgelesen."
+                        );
+                    } else {
+                        uefi::println!(
+                            "Desktop zweiter Kopf: Rueckleseguard schlug an — Kopf bleibt ungemalt."
+                        );
+                    }
+                }
+            }
 
             // — Phase 2: die echte Taste (ConIn), bis Budget —
             // GOP vorher schliessen: Phase 2 braucht nur ConIn.
@@ -4757,9 +4894,10 @@ mod efi {
             let (mx, my) = (8u32, 8u32);
             let (mb, mh) = (200u32, 72u32);
             stapel
-                .öffnen(Fenster::neu(2, "Startmenue", mx, my, mb, mh))
+                .öffnen(Fenster::auf_kopf(2, "Startmenue", mx, my, mb, mh, 0))
                 .ok();
-            stapel.zeichne(&mut flaeche);
+            stapel.zeichne_grund(&mut flaeche);
+            stapel.zeichne_fenster(&mut flaeche, Some(0), 1);
             // Menuepunkte in den Koerper malen (rossgui-Baeume folgen M3-4).
             for (i, zeile) in punkte.iter().enumerate() {
                 let y = my + TITEL_BAND + 2 + (i as u32) * 9;
@@ -4812,6 +4950,25 @@ mod efi {
             } else {
                 uefi::println!("Desktop: Menue-Beweis unvollstaendig — Rueckleseguard schlug an.");
             }
+            // — Phase 4: Hotplug (M5-3) —
+            // Das Register fuehrt die Ausgaenge fort: erst das Bildwerk,
+            // dann der GOP. Die Stapel-Bergung holt jedes Fenster des
+            // verlorenen Kopfes auf den groessten verbleibenden; ist der
+            // letzte Kopf fort, gibt Ross die Sitzung ehrlich an die
+            // Konsole zurueck (§18) — der Desktop endet, der Leitstand lebt.
+            // Vor dem Schlussbild: diese Zeilen malen Firmware-Text in die
+            // oberen Zeilen, der letzte Rahmen soll sauber bleiben.
+            if köpfe.abmelden(1).is_ok() {
+                let umzüge = stapel.bergen(&köpfe);
+                uefi::println!(
+                    "Desktop Hotplug: Kopf 'rossgpu' abgemeldet — {umzüge} Fenster geborgen."
+                );
+            }
+            if köpfe.abmelden(0).is_ok() {
+                stapel.bergen(&köpfe);
+            }
+            uefi::println!("Desktop: kein Kopf mehr — Rueckgabe an die Konsole (§18).");
+
             // Schlussbild: derselbe Puffer ein zweites Mal — die Status-
             // zeilen malte die Firmware ueber die oberen Zeilen; der letzte
             // Rahmen gehoert dem Desktop (darauf zielt der Screenshot).

@@ -6,11 +6,19 @@
 //! Zeichnen malt von hinten nach vorn; Überlappung entscheidet die Ordnung,
 //! nicht die Zeit. Klick (Trefferprobe) trifft das **vorderste** Fenster,
 //! das den Punkt enthält — was man sieht, trifft man.
+//!
+//! Multihead (M5-3): jedes Fenster **haengt an einem Kopf**
+//! ([`crate::koepfe`]) und spricht logische Koordinaten *seines* Kopfes;
+//! [`Stapel::zeichne_kopf`] malt nur die Fenster dieses Kopfes, in der
+//! HiDPI-Stufe des Kopfes. Faellt der Kopf fort, holt [`Stapel::bergen`]
+//! die Fenster auf den groessten verbleibenden — und der Fokus folgt
+//! dem Sichtbaren, nie dem Besitzeintrag.
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::flaeche::{Farbe, Flaeche, DUNKEL, FOKUS, KOERPER, RAND, TITEL};
+use crate::koepfe::{Köpfe, KEIN_KOPF};
 
 /// Höhe des Titelbands in Pixeln (eine Schriftzeile + Rand).
 pub const TITEL_BAND: u32 = crate::font::ZELLE_HOEHE as u32 + 2;
@@ -25,19 +33,23 @@ pub enum Fehler {
     KeinFenster,
 }
 
-/// Ein Fenster: Ort, Größe, Titel, Körperfarbe. Der Inhalt kommt aus
+/// Ein Fenster: Ort, Größe, Titel, Körperfarbe — und der Kopf, an dem
+/// es hängt (logische Koordinaten *seines* Kopfes; [`KEIN_KOPF`] =
+/// obdachlos, unsichtbar bis zur Bergung). Der Inhalt kommt aus
 /// `rossgui` (M3-3 malt ihn hier hinein); der Stapel trägt nur die Hülle.
 #[derive(PartialEq, Eq, Debug, Clone)]
 pub struct Fenster {
     pub id: u64,
     pub titel: String,
-    /// Oberkante links auf der Fläche.
+    /// Oberkante links auf dem Kopf (logisch).
     pub x: u32,
     pub y: u32,
     pub breite: u32,
     pub höhe: u32,
     /// Körperfarbe (der Inhalt liegt später darüber).
     pub körper: Farbe,
+    /// Kopf-Id, an dem dieses Fenster haengt; [`KEIN_KOPF`] = obdachlos.
+    pub kopf: u64,
 }
 
 impl Fenster {
@@ -50,6 +62,23 @@ impl Fenster {
             breite,
             höhe,
             körper: KOERPER,
+            kopf: KEIN_KOPF,
+        }
+    }
+
+    /// Fenster, das von vornherein an einem Kopf haengt (M5-3).
+    pub fn auf_kopf(
+        id: u64,
+        titel: &str,
+        x: u32,
+        y: u32,
+        breite: u32,
+        höhe: u32,
+        kopf: u64,
+    ) -> Self {
+        Self {
+            kopf,
+            ..Self::neu(id, titel, x, y, breite, höhe)
         }
     }
 
@@ -185,22 +214,128 @@ impl Stapel {
         self.fenster.len()
     }
 
-    /// Malen: von hinten nach vorn. Jedes Fenster = Körper, Titelband mit
-    /// Titel, Einfassung — Gold bei Fokus, Grau sonst.
-    pub fn zeichne(&self, fläche: &mut Flaeche) {
+    /// Grundfarbe über die ganze Fläche (Einkopf-Sitte; Multihead:
+    /// erst das Tapet des Kopfes, dann [`zeichne_fenster`](Self::zeichne_fenster)).
+    pub fn zeichne_grund(&self, fläche: &mut Flaeche) {
         fläche.rechteck(0, 0, fläche.breite(), fläche.höhe(), DUNKEL);
+    }
+
+    /// Fenster malen, von hinten nach vorn: `kopf = None` malt alle
+    /// Fenster (Einkopf-Sitte), sonst nur die an diesem Kopf
+    /// hängenden. `skala` ist die HiDPI-Stufe des Kopfes (0 zählt
+    /// als 1). Jedes Fenster = Körper, Titelband mit Titel,
+    /// Einfassung — Gold bei Fokus, Grau sonst.
+    pub fn zeichne_fenster(&self, fläche: &mut Flaeche, kopf: Option<u64>, skala: u32) {
+        let s = skala.max(1);
         for f in &self.fenster {
-            fläche.rechteck(f.x, f.y, f.breite, f.höhe, f.körper);
-            fläche.rechteck(f.x, f.y, f.breite, TITEL_BAND, TITEL);
-            let textx = f.x.saturating_add(2);
-            let texty = f.y.saturating_add(1);
-            fläche.text(textx, texty, &f.titel, crate::flaeche::TEXT);
+            if kopf.is_some_and(|k| f.kopf != k) {
+                continue;
+            }
+            let (x, y) = (f.x.saturating_mul(s), f.y.saturating_mul(s));
+            let (b, h) = (f.breite.saturating_mul(s), f.höhe.saturating_mul(s));
+            fläche.rechteck(x, y, b, h, f.körper);
+            fläche.rechteck(x, y, b, TITEL_BAND.saturating_mul(s), TITEL);
+            let textx = f.x.saturating_add(2).saturating_mul(s);
+            let texty = f.y.saturating_add(1).saturating_mul(s);
+            fläche.text_geskaliert(textx, texty, &f.titel, crate::flaeche::TEXT, s);
             let ring = if self.fokus == Some(f.id) {
                 FOKUS
             } else {
                 RAND
             };
-            fläche.rand(f.x, f.y, f.breite, f.höhe, ring);
+            // Linienstärke `s`: s konzentrische Ränder, je einer
+            // eingerückt — bei s = 1 genau die eine Einfassung von jeher.
+            for li in 0..s {
+                let kante = 2 * li;
+                if b <= kante || h <= kante {
+                    break;
+                }
+                fläche.rand(
+                    x.saturating_add(li),
+                    y.saturating_add(li),
+                    b - kante,
+                    h - kante,
+                    ring,
+                );
+            }
         }
+    }
+
+    /// Einkopf-Sitte: Grund + alle Fenster, Stufe 1.
+    pub fn zeichne(&self, fläche: &mut Flaeche) {
+        self.zeichne_grund(fläche);
+        self.zeichne_fenster(fläche, None, 1);
+    }
+
+    /// Multihead (M5-3): Grund + nur die Fenster dieses Kopfes, in
+    /// der HiDPI-Stufe des Kopfes. Die Fläche ist das physische
+    /// Pixelmaß des Kopfes.
+    pub fn zeichne_kopf(&self, fläche: &mut Flaeche, köpfe: &Köpfe, id: u64) {
+        let skala = köpfe.kopf(id).map(|k| k.modus.hidpi).unwrap_or(1);
+        self.zeichne_grund(fläche);
+        self.zeichne_fenster(fläche, Some(id), skala);
+    }
+
+    /// Fenster an einen anderen Kopf (oder auf `KEIN_KOPF`) legen;
+    /// die Koordinaten bleiben logisch — der neue Kopf gilt mit
+    /// eigener Größe und Stufe.
+    pub fn setze_kopf(&mut self, id: u64, kopf: u64) -> Result<(), Fehler> {
+        let f = self
+            .fenster
+            .iter_mut()
+            .find(|f| f.id == id)
+            .ok_or(Fehler::FensterFehlt)?;
+        f.kopf = kopf;
+        Ok(())
+    }
+
+    /// Zahl obdachloser Fenster (ohne Kopf → nirgends sichtbar).
+    pub fn obdachlose(&self) -> usize {
+        self.fenster.iter().filter(|f| f.kopf == KEIN_KOPF).count()
+    }
+
+    /// Hotplug-Bergung: alle Fenster, deren Kopf fort ist (oder die
+    /// nie einen hatten), wandern auf den groessten verbleibenden
+    /// Kopf — geklemmt, damit sie passen. Gibt es keinen Kopf,
+    /// bleiben sie obdachlos; der Wirt gibt die Sitzung an die
+    /// Konsole zurueck. Rueckgabe: Zahl der Umgezogenen.
+    /// §21: sitzt der Fokus auf einem obdachlosen Fenster, wandert
+    /// er zum vordersten sichtbaren — bedienbar ist nur, was man sieht.
+    pub fn bergen(&mut self, köpfe: &Köpfe) -> usize {
+        let ziel = köpfe.grösster();
+        let mut umzüge = 0usize;
+        for f in &mut self.fenster {
+            let obdachlos = f.kopf == KEIN_KOPF || köpfe.kopf(f.kopf).is_none();
+            if !obdachlos {
+                continue;
+            }
+            let (Some(z), Some(k)) = (ziel, ziel.and_then(|z| köpfe.kopf(z))) else {
+                f.kopf = KEIN_KOPF;
+                continue;
+            };
+            let lb = k.logik_breite().max(1);
+            let lh = k.logik_höhe().max(1);
+            f.breite = f.breite.min(lb);
+            f.höhe = f.höhe.min(lh);
+            f.x = f.x.min(lb - f.breite);
+            f.y = f.y.min(lh - f.höhe);
+            if f.kopf != z {
+                umzüge += 1;
+            }
+            f.kopf = z;
+        }
+        let fokus_obdachlos = self
+            .fokus
+            .and_then(|id| self.fenster.iter().find(|f| f.id == id))
+            .is_some_and(|f| f.kopf == KEIN_KOPF);
+        if fokus_obdachlos {
+            self.fokus = self
+                .fenster
+                .iter()
+                .rev()
+                .find(|f| f.kopf != KEIN_KOPF)
+                .map(|f| f.id);
+        }
+        umzüge
     }
 }

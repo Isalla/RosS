@@ -609,12 +609,24 @@ if fehler:
     for x, y, p, e in fehler:
         print(f"Zweitkopf: ({x},{y})={p} erwartet {e} ({lage})")
     sys.exit(1)
+# Fensterbeweis (M5-3): der Compositor malt sein Zweitkopf-Fenster
+# (480,400,320x180) UEBER die Streifen-Tapete — Koerper bei (640,550),
+# grauer Rand (ohne Fokus) bei (480,400). Die Streifen-Sonden (i in
+# {0,1,7}, y=bh//2) liegen ausserhalb des Fensters und bleiben unberuehrt.
+if bw >= 801 and bh >= 551:
+    koerper = rgb(640, 550)
+    ring = rgb(480, 400)
+    if koerper != (42, 42, 56) or ring != (96, 96, 112):
+        print(f"Zweitkopf: Fenster fehlt — koerper(640,550)={koerper} erwartet (42,42,56); "
+              f"ring(480,400)={ring} erwartet (96,96,112)")
+        sys.exit(1)
+    print("Zweitkopf: Fenster steht auf der Tapete (Koerper und Ring am Pixel)")
 sys.exit(0)
 PYEOF
 then
   zweit_ok=ja
 fi
-echo "Zweitkopf-Pixelprobe (Bochs-VBE, Streifen/Doppel-Puffer): $zweit_ok"
+echo "Zweitkopf-Pixelprobe (Bochs-VBE, Streifen/Doppel-Puffer/Fenster): $zweit_ok"
 
 # Pixel-Beweis der Login-Karte (M3-7d): Rand, Koerper und Grund an den
 # Stellen, die die serielle Zeile "Schlusskarte gemalt — BxH bei (x,y)"
@@ -695,6 +707,9 @@ if grep -q "Long Mode erreicht" "$S1" \
   && grep -q "Als Nächstes: Interrupts, erster Task." "$S3" \
   && grep -q "Desktop (rossdisplay):.*Goldring" "$S1" \
   && grep -q "Desktop: Startmenue offen" "$S1" \
+  && grep -q "Desktop zweiter Kopf (rossgpu):.*zurueckgelesen" "$S1" \
+  && grep -q "Desktop Hotplug: Kopf 'rossgpu' abgemeldet — 1 Fenster geborgen" "$S1" \
+  && grep -q "Rueckgabe an die Konsole" "$S1" \
   && grep -q "auf Tastendruck" "$S1" \
   && grep -q "Login: Kontentop gelesen" "$SL" \
   && grep -q "Login: anna (Admin) angemeldet" "$SL" \

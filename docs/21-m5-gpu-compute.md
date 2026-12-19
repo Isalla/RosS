@@ -48,13 +48,36 @@ folgt mit M6 (Passthrough-GPU) oder einem nutzerfreigegebenen ICD.
 Das Zielbild nennt Vulkan — die Abnahme haengt an Mechanismus und
 Beweis, nicht an einem Markennamen; die Verschiebung ist hier benannt.
 
-## Arbeitspakete (Reihenfolge ist Pflicht; Details werden bei Arbeitsbeginn festgeschrieben)
+**Entscheidung M5-3 (2026-12-19, bei Arbeitsbeginn festgeschrieben):**
+Der Compositor fuehrt ein Kopf-Register (`rossdisplay::koepfe`): jeder
+Ausgang hat Id, Name, physisches Maß und ganzzahlige HiDPI-Stufe; die
+Wand reiht die Koepfe Kante an Kante. Ein Fenster **haengt an genau
+einem Kopf** und spricht logische Koordinaten *seines* Kopfes
+(physik ÷ Stufe) — ein Uebergreifen gibt es nicht, damit die
+Pixel-Zuordnung eindeutig bleibt. Waechst ein Fenster ueber seinen
+Rand, verliert es Pixel, nie den Kopf. Die Einkopf-Sitte bleibt
+gueltig: `Stapel::zeichne` malt weiterhin alle Fenster stufe 1, der
+bestehende Konsolen- und Login-Pfad ist unangetastet (§18-Paritaet).
+Hotplug ist Registry-Weg: `abmelden` nimmt einen Kopf fort,
+`Stapel::bergen` holt seine Fenster auf den groessten verbleibenden
+(geklemmt, Fokus folgt dem Sichtbaren — §21); ist kein Kopf mehr da,
+meldet das Register leer und der Kernel gibt die Sitzung ehrlich an
+die Konsole zurueck. **Grenze, am Werkzeug verifiziert:** der
+koerperliche Tausch ist unter QEMU nicht beweisbar — `device_del`
+auf `vgz0` antwortet `GenericError: Bus 'pcie.0' does not support
+hotplugging` (q35-Standard-Slot ohne Hotplug-Faehigkeit). Bewiesen
+wird der Registry-Weg: Abmelden, Bergung, Rueckgabe. Der Volltrieb malt
+zusaetzlich ein Zweitkopf-Fenster auf die Streifen-Tapete (Gate
+M5-1b bleibt unveraendert) und liest Koerper und Ring aus dem
+Linearspeicher zurueck — der Beweis kommt aus dem Geraet, nicht aus
+dem Wunschpuffer.
 
+## Arbeitspakete (Reihenfolge ist Pflicht; Details werden bei Arbeitsbeginn festgeschrieben)
 | # | Paket | Beweis |
 |---|---|---|
 | M5-1 ✅ | **Entscheidung + Geraetetreiber** (2026-12-19 abgeschlossen). **M5-1a** — Treiber-Kern `rossgpu` (no_std): Bochs-Dispi-Modusverhandlung mit Nachlesepflicht, Doppel-Puffer, Rahmenrechner ohne Umlauf, EDID-Lesung (Kopf, Quersumme, Vorzugsmaß, Name); host-geprueft gegen einen QEMU-treuen Spiegel (`vbe_fixup_regs` wörtlich nachgebaut). **M5-1b** — Kernel-Andock: PCI-Suche 1234:1111 Klasse 0380; Felder, QEXT und EDID laufen ueber BAR2 (EDK2-Besonderheit, am Vorbild verifiziert: der Mem-Zugriff traeegt die BAR-Nummer, der Offset gilt innerhalb des BARs — ein starrer Griff auf BAR 0 liest still den Linearspeicher), der Linearspeicher ueber das BAR0-Konfigurationswort (bis ExitBootServices 1:1 gemappt). Boot-Beweis: echtes EDID gelesen (QEMU meldet 1280x800), Doppel-Rahmen verhandelt und nachgelesen, Puffer 1 angefahren; die Zweitkopf-Pixelprobe liest die um vier Plaetze gedrehte Streifenfolge an drei Sonden und ist Erfolgsgate des Volltriebs | 13 Host-Goldproben: Setzung, Löschsitte, Abweisung ohne Geräteberuehrung, Pufferkante, Lügner-Erkennung, Bit-Fehlwurf, Doppel-Puffer-Adressrechnung; Volltrieb: Zweitkopf-Pixelprobe ja |
 | M5-2 ✅ | **Compute-Schiene** (`rossai::geraet`, abgeschlossen 2026-12-19): Backend-Vertrag fuer den Vorwaertspfad — **Puffer** (nummerierte Speicher), **Kommando-Zug** (12 feste Befehle: ZeilenProdukt, ZeigerFenster, MittelRms, Drehung, Drehe, Weichmax, SwiGlu, AnteilAdd, Addier, Kopieren, Leeren, Warten) und **Ruecklesepfad**. Jede Teilung traegt ihre Laenge im Befehl, die Randwacht der Maschine meldet Ueberschreitungen mit Zahlen, jeder Fehlgriff ist benannt (PufferFehlt, PufferZuKlein, Masse, Speicher, Abgerissen). `Modell::schiene` richtet den Puffer-Plan auf und uebergibt Gewichte, `schiene_vorwaerts` baut den Zug einer Stellung und rueckt den Fuellstand nur bei Erfolg vor. Die `CpuRechner` erfuellt den Vertrag als **Referenz** — dieselben Hilfswerke wie der direkte Pfad, bitgenau per Bau; ihr Fehlerplan wirft sie an jeder Zugstelle. Eine echte Maschine (M6) muss genau diese Proben bestehen | 7 Host-Goldproben: bitgenaue Logit-Gleichheit direkter Pfad gegen Schiene in Haupt- und geteilter Ausgabeform ueber alle Stellungen, festgelegte Befehlszahl je Stellung (51, 55, 59), Handstufen jedes Befehls, Randwacht mit Zahlen, alle Fehlerpfade benannt; Fehlwurf laesst den Fuellstand unbewegt und der Neuversuch bitgleich |
-| M5-3 ⏳ | **Multihead im Compositor** (`rossdisplay`): N Ausgaenge, je Modus/HiDPI, Hotplug; Fenster wandern; Konsolen-Pfad ohne GOP bleibt gueltig (§18) | Boot-Beweis mit zwei Ausgaengen (QEMU); Hotplug-Rueckgabe auf Konsole |
+| M5-3 ✅ | **Multihead im Compositor** (`rossdisplay::koepfe`, abgeschlossen 2026-12-19): Kopf-Register mit N Ausgaengen (Id, Name, Maß, HiDPI-Stufe, Wand-Zeile), Fenster haengen an genau einem Kopf und sprechen logische Koordinaten *seines* Kopfes; `Stapel::zeichne_kopf`-Pfad malt je Kopf nur seine Fenster in dessen Stufe, `text_geskaliert` verstaerkt Glyphen als Blocke; Hotplug ist Registry-Weg — `abmelden` + `Stapel::bergen` (Bergung auf den groessten Restkopf, geklemmt, Fokus folgt dem Sichtbaren; ohne Kopf bleibt das Fenster obdachlos und der Fokus frei). Der Kernel meldet GOP und rossgpu an, malt das Zweitkopf-Fenster auf die Streifen-Tapete (M5-1b-Gate unveraendert) und liest Koerper und Ring aus dem Linearspeicher zurueck; die Abmelde-Folge endet mit der Rueckgabe an die Konsole (§18). Grenze benannt und am Werkzeug geprueft: koerperlicher Tausch ist unter QEMU nicht beweisbar (`device_del`: `Bus 'pcie.0' does not support hotplugging`) | 7 Host-Goldproben (Register, Bindung am Pixel, HiDPI-Blocke, Bergung, Null-Koepfe, alte Einkopf-Sitte); 10 alte Pixelproben bleiben pixelidentisch; Volltrieb: Zweitkopf-Pixelprobe mit Fenster (Koerper 640,550 und Ring 480,400 im Dump), drei Boote mit Ruecklese-Beweiszeile und Konsole-Rueckgabe |
 | M5-4 ⏳ | **KI am Geraet**: der chat.completion-Pfad laeuft ueber M5-2; Antwort bitgleich zur CPU-Referenz | Volltrieb: KI-Beweis-Zeile mit Geraet als Rechner |
 
 ## Grenzen, die M5 nicht verspricht

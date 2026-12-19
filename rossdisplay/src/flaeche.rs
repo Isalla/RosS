@@ -165,4 +165,35 @@ impl Flaeche {
         let max = zeilen.map(|z| z.chars().count()).max().unwrap_or(0);
         (max * crate::font::ZELLE_BREITE) as u32
     }
+
+    /// Text mit HiDPI-Verstaerkung (M5-3): jedes Glyph-Pixel wird ein
+    /// `skala`×`skala`-Block, Zellen ruecken um das `skala`-fache.
+    /// Stufe 0 zaehlt als 1 — nichts zu malen ist keine Stufe.
+    /// Ausserhalb wird wie immer abgeschnitten, nie umgeleitet.
+    pub fn text_geskaliert(&mut self, x: u32, y: u32, t: &str, farbe: Farbe, skala: u32) {
+        let s = skala.max(1);
+        let (mut cx, mut cy) = (x, y);
+        for c in t.chars() {
+            if c == '\n' {
+                cx = x;
+                cy = cy.saturating_add((crate::font::ZELLE_HOEHE * s as usize) as u32);
+                continue;
+            }
+            let zeilen = crate::font::glyph(c).unwrap_or(crate::font::ERSETZUNG);
+            for (ry, zeile) in zeilen.iter().enumerate() {
+                for rx in 0..crate::font::GLYPH_BREITE {
+                    if zeile & (1 << (4 - rx)) != 0 {
+                        self.rechteck(
+                            cx.saturating_add((rx * s as usize) as u32),
+                            cy.saturating_add((ry * s as usize) as u32),
+                            s,
+                            s,
+                            farbe,
+                        );
+                    }
+                }
+            }
+            cx = cx.saturating_add((crate::font::ZELLE_BREITE * s as usize) as u32);
+        }
+    }
 }
