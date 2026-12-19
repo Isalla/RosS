@@ -64,6 +64,9 @@ Alle 451 Tests laufen zusätzlich komplett im Release-Profil (kein
 Nullstellung, RDH-Null) sind im M4-8-Feld festgehalten. Die Draht-Kopie
 des Boot-Beweises (95 Rahmen) trägt 0 Prüfsummenfehler; der M3-4-Nebenbefund
 „keine UDP-Antwort" ist als SLIRP-Dienstlücke auf Port 7 aufgeklärt.
+Der Volltrieb nach der Härtung: **M0 ERFOLG** — alle Selbsttests, alle
+Bildbeweise (Goldring, Karten, Schlusskarte: Pixel ja) und die
+KI-Kette (`Schad 0`) in einem Durchlauf, 2026-12-19.
 
 ## Ehrliche Grenzen
 
