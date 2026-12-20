@@ -93,6 +93,11 @@ mod efi {
         // EEPROM-MAC, Ringe, ARP-Austausch mit dem Gateway. Fund wie
         // Fehlschlag werden benannt; der Boot kippt nicht.
         netz::netz_suche(st.boot_services(), &sperren);
+        // Ross' VMX-Sonde (M6-1a): die Capability-MSRs des echten Rechners,
+        // per rdmsr gelesen und von `rosshyp` gedeutet — Zahlen oder
+        // benannte Absage, nie ein Rat. Ohne VMX-Fahne in CPUID ruehrt sie
+        // kein VMX-MSR an; der Boot kippt nie.
+        vmx::vmx_sonde();
         // Ross' zweiter Ausgang (M5-1b): das Bochs-VBE-Bildwerk dockt
         // an — Modus aus dem gelesenen EDID, Verhandlung und Nachlese
         // durch `rossgpu`, Farbstreifen auf Kopf zwei. Der erste Ausgang
@@ -161,6 +166,141 @@ mod efi {
         // Firmware-aetige Kontrolle, ohne die CPU heiss zu drehen.
         loop {
             st.boot_services().stall(1_000_000);
+        }
+    }
+
+    /// Ross' VMX-Sonde (M6-1a): was dieser Rechner als Hypervisor darf,
+    /// aus erster Hand. Die Sonde fragt zuerst CPUID (Blatt 1, ECX Bit 5);
+    /// ohne die VMX-Fahne ruehrt sie kein einziges VMX-MSR an — auf einer
+    /// TCG-Basis waere dort nur eine #GP-Falle. Mit der Fahne liest sie
+    /// `IA32_FEATURE_CONTROL` und die Kette 0x480..0x490 (der UEFI-Kernel
+    /// lebt in Ring 0, `rdmsr` ist sein gutes Recht) und legt die Werte in
+    /// `rosshyp` aus: Zahlen oder benannte Absage, nie ein Rat. Der Boot
+    /// kippt bei keinem Befund.
+    mod vmx {
+        use rosshyp::{Faehigkeiten, MsrSatz, SteuerSaetze};
+
+        /// Ein MSR lesen — die einzige Assembler-Naht dieser Sonde (und
+        /// die erste des Kernels ueberhaupt).
+        fn lies_msr(index: u32) -> u64 {
+            let nied: u32;
+            let hoch: u32;
+            unsafe {
+                core::arch::asm!(
+                    "rdmsr",
+                    in("ecx") index,
+                    out("eax") nied,
+                    out("edx") hoch,
+                    options(nostack, nomem)
+                );
+            }
+            ((hoch as u64) << 32) | nied as u64
+        }
+
+        /// Traegt die CPU die VMX-Fahne (CPUID.1:ECX[5])?
+        fn cpu_vmx() -> bool {
+            let fahne: u32;
+            unsafe {
+                // `cpuid` schreibt EBX, das LLVM reserviert — die Klammer
+                // aus push/pop haelt es unversehrt, darum darf es nicht als
+                // Operand auftauchen. Weil der Block den Stack ruehrt, gibt
+                // es kein `nostack`; ohne weitere Optionen bleibt die
+                // Sequenz fuer den Compiler unverdaulich und wird nicht
+                // ueber Optimierungen hinweg zerlegt.
+                core::arch::asm!(
+                    "push rbx",
+                    "cpuid",
+                    "pop rbx",
+                    inlateout("eax") 1u32 => _,
+                    inlateout("ecx") 0u32 => fahne,
+                    out("edx") _,
+                );
+            }
+            fahne & (1 << 5) != 0
+        }
+
+        /// Die Sonde selbst: lesen, deuten, melden.
+        pub fn vmx_sonde() {
+            if !cpu_vmx() {
+                uefi::println!(
+                    "VMX-Sonde (M6-1): kein VMX am CPU (Blatt 1, ECX Bit 5 null) — \
+                     keine MSR-Ruehrung; Hypervisor-Raste bleibt zu."
+                );
+                return;
+            }
+            let m = MsrSatz {
+                merkmale: lies_msr(0x3A),
+                grund: lies_msr(0x480),
+                anker_nadel: lies_msr(0x481),
+                anker_trieb: lies_msr(0x482),
+                anker_ause: lies_msr(0x483),
+                anker_ein: lies_msr(0x484),
+                sonstiges: lies_msr(0x485),
+                kr0_fixed0: lies_msr(0x486),
+                kr0_fixed1: lies_msr(0x487),
+                kr4_fixed0: lies_msr(0x488),
+                kr4_fixed1: lies_msr(0x489),
+                aufzaehlung: lies_msr(0x48A),
+                trieb_zweitens: lies_msr(0x48B),
+                ept_vpid: lies_msr(0x48C),
+                echt_nadel: lies_msr(0x48D),
+                echt_trieb: lies_msr(0x48E),
+                echt_ause: lies_msr(0x48F),
+                echt_ein: lies_msr(0x490),
+            };
+            // Rohteile für den Leitstand: jede Steuerstufe in Nieder- und
+            // Oberhälfte — die Deutung unten ist gegen diese Zeile prüfbar.
+            uefi::println!(
+                "VMX-Sonde (M6-1) Roh: merkmale {:#018X} nadel {:#018X} trieb {:#018X} \
+                 aus {:#018X} ein {:#018X} zweit {:#018X}.",
+                m.merkmale,
+                m.echt_nadel,
+                m.echt_trieb,
+                m.echt_ause,
+                m.echt_ein,
+                m.trieb_zweitens
+            );
+            uefi::println!(
+                "VMX-Sonde (M6-1) Roh2: grund {:#018X} ept_vpid {:#018X} \
+                 kr0 {:#018X}/{:#018X} kr4 {:#018X}/{:#018X}.",
+                m.grund,
+                m.ept_vpid,
+                m.kr0_fixed0,
+                m.kr0_fixed1,
+                m.kr4_fixed0,
+                m.kr4_fixed1
+            );
+            match Faehigkeiten::deute(&m) {
+                Ok(f) => {
+                    uefi::println!(
+                        "VMX-Sonde (M6-1): Kennung {:#X} Groesse {} echte Steuerung {} \
+                         — EPT P4 {} 2MiB {} 1GiB {} WB {} Sperre {:#X}.",
+                        f.vmcs_kennung,
+                        f.vmcs_groesse,
+                        f.echte_steurungen,
+                        f.ept_geh4,
+                        f.ept_2mib,
+                        f.ept_1gib,
+                        f.ept_wb,
+                        m.merkmale & 0b111
+                    );
+                    match SteuerSaetze::demo(&m) {
+                        Ok(s) => uefi::println!(
+                            "VMX-Sonde (M6-1): Steuerpaare — nadel {:#X} trieb {:#X} \
+                             zweit {:#X} aus {:#X} ein {:#X} — EPT-Bahn steht.",
+                            s.nadel,
+                            s.trieb,
+                            s.trieb_zweitens,
+                            s.ause,
+                            s.ein
+                        ),
+                        Err(g) => {
+                            uefi::println!("VMX-Sonde (M6-1): Absage — {g:?}")
+                        }
+                    }
+                }
+                Err(g) => uefi::println!("VMX-Sonde (M6-1): Absage — {g:?}"),
+            }
         }
     }
 

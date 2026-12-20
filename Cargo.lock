@@ -79,6 +79,7 @@ dependencies = [
  "rossdisplay",
  "rossgpu",
  "rosshda",
+ "rosshyp",
  "rossinstall",
  "rosslib",
  "rossmedia",

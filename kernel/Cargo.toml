@@ -46,3 +46,4 @@ rossnvme = { path = "../rossnvme" }
 rosshda = { path = "../rosshda" }
 rossnet = { path = "../rossnet" }
 rossgpu = { path = "../rossgpu" }
+rosshyp = { path = "../rosshyp" }

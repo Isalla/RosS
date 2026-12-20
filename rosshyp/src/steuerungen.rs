@@ -1,11 +1,14 @@
 //! Steuerungslehre (M6-1): was die Capability-Hälften erlauben.
 //!
-//! Jedes Steuerungs-MSR trägt zwei Hälften: **nieder 32 Bit** sagen, welche
-//! Bits Null sein *dürfen* — eine Null in dieser Hälfte heißt: dieses
-//! Steuerbit MUSS eins sein. **Ober 32 Bit** sagen, welche Bits eins sein
-//! *dürfen*. Ein Wunsch, der ein verbotenes Eins will, wird abgewiesen;
-//! fehlende Pflichten werden ergänzt. So entsteht aus Wunsch + Erlaubnis
-//! die einzige gültige Setzung — geraten wird nichts.
+//! Jedes Steuerungs-MSR trägt zwei Hälften: **nieder 32 Bit** sind die
+//! Pflichtmenge — wo dort eine Eins steht, MUSS das Steuerbit eins sein.
+//! **Ober 32 Bit** sagen, welche Bits eins sein *dürfen*; wo die obere
+//! Hälfte Null zeigt, muss das Steuerbit null bleiben. Ein Wunsch, der ein
+//! verbotenes Eins will, wird abgewiesen; fehlende Pflichten werden
+//! ergänzt. So entsteht aus Wunsch + Erlaubnis die einzige gültige Setzung
+//! — geraten wird nichts. (Wortgetreu nach Linux `vmx.c`,
+//! `adjust_vmx_controls`: `bit == 1 in low word ==> must be one`,
+//! `bit == 0 in high word ==> must be zero`.)
 
 use crate::faehigkeiten::MsrSatz;
 
@@ -23,20 +26,31 @@ pub struct SteuerZiel {
 pub enum SteuerGrund {
     /// Gewünscht, aber nicht erlaubt — die genannten Bits.
     Verboten(u32),
+    /// Die Hardware widerspricht sich: diese Bits sollen Pflicht-Einsen
+    /// sein, stehen aber in der oberen Hälfte auf Null (dürfen nie eins
+    /// sein). Für diese Steuerung gibt es keine gültige Setzung.
+    Widerspruch(u32),
 }
 
 impl SteuerZiel {
-    /// Zerlegele ein Capability-MSR in Pflicht und Erlaubnis.
+    /// Zerlege ein Capability-MSR in Pflicht und Erlaubnis: die untere
+    /// Hälfte trägt die Pflicht-Einsen direkt, die obere die erlaubten.
     pub fn zerlege(msr: u64) -> SteuerZiel {
         SteuerZiel {
-            pflicht1: !(msr as u32),
+            pflicht1: msr as u32,
             darf1: (msr >> 32) as u32,
         }
     }
 
     /// Der gültige Wert aus einem Wunsch: Pflicht-Einsen werden gesetzt,
-    /// verbotene Einsen weisen den Wunsch ab.
+    /// verbotene Einsen weisen den Wunsch ab. Prüft zuerst die Erlaubnis
+    /// selbst — eine Pflicht, die die obere Hälfte verbietet, ist ein
+    /// Widerspruch der Hardware und wird benannt, nicht übertüncht.
     pub fn setze(&self, wunsch: u32) -> Result<u32, SteuerGrund> {
+        let widerspruch = self.pflicht1 & !self.darf1;
+        if widerspruch != 0 {
+            return Err(SteuerGrund::Widerspruch(widerspruch));
+        }
         let verbot = wunsch & !self.darf1;
         if verbot != 0 {
             return Err(SteuerGrund::Verboten(verbot));
@@ -57,22 +71,25 @@ pub struct SteuerSaetze {
 
 /// Bits aus dem Sourcespiegel (`vmx.h`).
 mod muster {
-    /// Secondary-Controls aktivieren (primary, Bit 26).
-    pub const TRIEB_ZWEIT_AKTIV: u32 = 1 << 26;
+    /// Secondary-Controls aktivieren (primary, Bit 31 — vmx.h:
+    /// `CPU_BASED_ACTIVATE_SECONDARY_CONTROLS`).
+    pub const TRIEB_ZWEIT_AKTIV: u32 = 1 << 31;
     /// HLT als Exit (primary, Bit 7) — der Gast darf den Wirt nie einfrieren.
     pub const TRIEB_HLT: u32 = 1 << 7;
-    /// EPT (secondary, Bit 0).
-    pub const ZWEIT_EPT: u32 = 1 << 0;
-    /// VM-exit: host address-space size (64-Bit-Wirt).
-    pub const AUSE_GAST_GROESSE: u32 = 1 << 9;
+    /// EPT (secondary, Bit 1 — vmx.h: `SECONDARY_EXEC_ENABLE_EPT`).
+    pub const ZWEIT_EPT: u32 = 1 << 1;
+    /// VM-exit: host address-space size (64-Bit-Wirt, Bit 9).
+    pub const AUSE_WIRT_GROESSE: u32 = 1 << 9;
     /// VM-exit: IA32_PAT und IA32_EFER laden (Bits 19/21).
     pub const AUSE_PAT_LADEN: u32 = 1 << 19;
     pub const AUSE_EFER_LADEN: u32 = 1 << 21;
     /// VM-entry: IA-32e (64-Bit-Gast).
     pub const EIN_IA32E: u32 = 1 << 9;
-    /// VMX-Preemption-Timer (pin-based, Bit 5) — holt einen drehenden
-    /// Gast zurueck, wenn er den Postkasten nicht mehr fuerchtet.
-    pub const NADEL_PREEMPT: u32 = 1 << 5;
+    /// VMX-Preemption-Timer (pin-based, Bit 6 — vmx.h:
+    /// `PIN_BASED_VMX_PREEMPTION_TIMER`, vmxfeatures.h `0*32+6`) — holt
+    /// einen drehenden Gast zurueck, wenn er den Postkasten nicht mehr
+    /// fuerchtet.
+    pub const NADEL_PREEMPT: u32 = 1 << 6;
 }
 
 impl SteuerSaetze {
@@ -107,7 +124,7 @@ impl SteuerSaetze {
         };
 
         let ause = SteuerZiel::zerlege(ause_msr)
-            .setze(muster::AUSE_GAST_GROESSE | muster::AUSE_PAT_LADEN | muster::AUSE_EFER_LADEN)?;
+            .setze(muster::AUSE_WIRT_GROESSE | muster::AUSE_PAT_LADEN | muster::AUSE_EFER_LADEN)?;
         let ein = SteuerZiel::zerlege(ein_msr).setze(muster::EIN_IA32E)?;
         Ok(SteuerSaetze {
             nadel,

@@ -78,11 +78,43 @@ Antrag (M7/V2). Der Volltrieb nennt die Maschine ehrlich beim Namen.
 
 | # | Paket | Beweis |
 |---|-------|--------|
-| M6-1 ⏳ | **Hypervisor-Kern** (`rosshyp`, no_std): Capability-MSR-Leser (Fixtures aus der ersten Beweisboot-Serienausgabe), VMXON/VMCS-Layout, EPT-Bau, Exit-Grund-Tabelle, Postkasten-Protokoll; Kernel-Andock M6-1a: MSR-Dump als Beweiszeile; M6-1b: VMXON + VM-Eintrag + Gast-Herzschlag | Host-Goldproben gegen MSR-Fixtures; Volltrieb (KVM-Lauf): Ross meldet VMXON geglückt und Gast schlägt |
+| M6-1 ⏳ | **Hypervisor-Kern** (`rosshyp`, no_std): Capability-MSR-Leser (Fixtures aus der ersten Beweisboot-Serienausgabe), VMXON/VMCS-Layout, EPT-Bau, Exit-Grund-Tabelle, Postkasten-Protokoll; Kernel-Andock M6-1a ✅ (Beweislauf unter KVM, 2026-12-20); M6-1b: VMXON + VM-Eintrag + Gast-Herzschlag | Host-Goldproben gegen MSR-Fixtures; Volltrieb (KVM-Lauf): Ross meldet VMXON geglückt und Gast schlägt |
 | M6-2 ⏳ | **Gast-Vollbild**: Ross-Demo-Gast (langmode, Zweitbau), Framebuffer-Fenster, Compositor-Vollbildkarte mit Hotkey zurück (§102) | Gast-Streifen am Screenshot-Pixel, Rückweg am Desktop-Pixel |
 | M6-3 ⏳ | **Gast-Audio**: virtio-sound-Nachbau für den Gast, Treiber im Demo-Gast, PCM → `audio`-Port → HDA | LPIB-Verzehr eines Gast-Tons |
 | M6-4 ⏳ | **Cloud-Modul**: HTTP-Ordnermount im Explorer über rossnet | Liste + Bildbytes vom Wirts-Server, Pixel bewiesen |
 | M6-5 ⏳ | **Tor M6** (§13) | Audit, README, Docs |
+
+## M6-1a — Beweis und Lehren des Sonde-Laufs (2026-12-20)
+
+Der Volltrieb unter `-machine q35,accel=kvm -cpu host,+vmx` (Protokolle
+`.tmp/ross/m6/boot-m6b.log`/`boot-m6c.log`) liest die Capability-MSRs per
+`rdmsr` und legt sie `rosshyp` vor; die Konsole trägt Rohzeile, Deutung
+und Steuerpaare. Fünf Lehren, jede im Code festgehalten:
+
+1. **Halbbedeutung berichtigt.** Die untere Hälfte eines Steuerungs-MSRs
+   trägt die **Pflicht-Einsen direkt** (Linux, `adjust_vmx_controls`:
+   „bit == 1 in low word ==> must be one"), nicht deren Umkehrung. Die
+   erste Deutung hatte die Hälften verwechselt und lieferte im echten
+   System `nadel 0xFFFFFFE9` statt `0x56`.
+2. **Drei Bit-Stellungen berichtigt** (nach `vmxfeatures.h`):
+   Preemption-Timer = Pin-Bit **6** (Bit 5 sind die virtuellen NMIs),
+   Secondary-Aktivierung = Primary-Bit **31**, EPT = Secondary-Bit **1**.
+3. **Widerspruch wacht.** `SteuerZiel::setze` prüft zuerst, ob die
+   Erlaubnis die Pflicht überhaupt deckt — ein sich widersprechendes
+   Capability-MSR wird mit `Widerspruch(bits)` benannt, statt still-
+   schweigend eine unzulässige Setzung zu liefern. Die KVM-Werte
+   erfüllen die Inklusion; die Prüfung macht die Aussage nachprüfbar.
+4. **Gemessene Setzung (KVM-Gast, i3-N305):** Pflicht/Erlaubnis am Nadelpaar
+   `0x16`/`0xFF`, Trieb `0x04006172`/`0xFFF9FFFE`, Ausgang
+   `0x00036DFB`/`0x007FFFFF`, Eingang `0x000011FB`/`0x0000F3FF`,
+   zweite Hand `0`/`0x06137BFF` — die Ross-Setzung heißt darauf
+   `nadel 0x56`, `trieb 0x840061F2`, `zweit 0x2`, `ause 0x2B6FFB`,
+   `ein 0x13FB`; Basic-Kennung `0x11E57ED0`, VMCS-Größe 4096,
+   EPT mit PWL4/2MiB/1GiB/WB, Sperre `0x5`.
+5. **Sonden-Disziplin.** Ohne VMX-Fahne in CPUID.1:ECX[5] rührt die Sonde
+   kein MSR an (TCG-Läufe melden die benannte Absage und booten weiter);
+   `cpuid` schreibt EBX über eine push/pop-Klammer, weil LLVM den
+   Register reserviert.
 
 ## Beweismittel-Form
 

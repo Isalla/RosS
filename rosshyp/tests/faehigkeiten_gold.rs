@@ -1,21 +1,21 @@
 //! Goldproben (M6-1): Fähigkeiten-Deutung und Steuerungslehre.
 //!
-//! Die Fixtures sind **synthetisch** — sie bauen die Lehre der Capability-
-//! Hälften aus den im Sourcespiegel `vmx.h` genannten Pflichtmengen nach
-//! (Pin `ALWAYSON_WITHOUT_TRUE_MSR 0x16`, Exit `0x00036dff`, Entry
-//! `0x000011ff`). Echte MSR-Werte aus dem Beweisboot (M6-1a) werden als
-//! zweite Fixture-Zeile ergänzt, sobald der Dump läuft.
+//! Die ersten Fixtures sind **synthetisch** — sie bauen die Lehre der
+//! Capability-Hälften aus den im Sourcespiegel `vmx.h` genannten
+//! Pflichtmengen nach (Pin `ALWAYSON_WITHOUT_TRUE_MSR 0x16`, Exit
+//! `0x00036dff`, Entry `0x000011ff`). Seit dem Beweisboot M6-1a steht
+//! dazu eine zweite Fixture mit **gemessenen** Werten (`kvm_sat`).
 //!
-//! Form aller Steuer-Fixtures: `erlaubt1 << 32 | !pflicht1` — die untere
-//! Hälfte trägt 1, wo ein Bit nullbar ist; die obere zählt die erlaubten
-//! Einsen.
+//! Form aller Steuer-Fixtures: `erlaubt1 << 32 | pflicht1` — die untere
+//! Hälfte trägt die Pflicht-Einsen direkt (Linux-Kommentar: „bit == 1 in
+//! low word ==> must be one“), die obere zählt die erlaubten Einsen.
 
 use rosshyp::steuerungen::{SteuerGrund, SteuerSaetze, SteuerZiel};
 use rosshyp::{Faehigkeiten, FaehigkeitsGrund as Grund, MsrSatz};
 
 /// Baue ein Capability-MSR aus Pflicht- und Erlaubnisseite.
 fn paar(pflicht: u32, erlaubt: u32) -> u64 {
-    ((erlaubt as u64) << 32) | (!(pflicht) as u64)
+    ((erlaubt as u64) << 32) | pflicht as u64
 }
 
 /// Ein QEMU-treuer, aber gelegter MSR-Satz: Sperre + VMX-Beistift,
@@ -25,15 +25,16 @@ fn satz() -> MsrSatz {
     MsrSatz {
         merkmale: 0b101,
         grund: 0x1A | (4096 << 32) | (6 << 50) | (1 << 55),
-        // Pin: Pflicht 0x16 (Bits 1,2,4), Erlaubnis ergänzt Bit 5 (Preempt).
-        echt_nadel: paar(0x0000_0016, 0x0000_0036),
-        // Trieb: Pflicht 0x0401_e172, Erlaubnis zusätzlich HLT (Bit 7).
-        echt_trieb: paar(0x0401_e172, 0x0401_e1f2),
+        // Pin: Pflicht 0x16 (Bits 1,2,4), Erlaubnis ergänzt Bit 6 (Preempt).
+        echt_nadel: paar(0x0000_0016, 0x0000_0056),
+        // Trieb: Pflicht 0x0401_e172, Erlaubnis zusätzlich HLT (Bit 7)
+        // und der Zugriff auf die zweite Hand (Bit 31).
+        echt_trieb: paar(0x0401_e172, 0x8401_e1f2),
         // Exit: Pflicht 0x0003_6dff, Erlaubnis zusätzlich Bits 9, 19, 21.
         echt_ause: paar(0x0003_6dff, 0x002b_6fff),
         // Entry: Pflicht 0x0000_11ff, Erlaubnis zusätzlich IA-32e (Bit 9).
         echt_ein: paar(0x0000_11ff, 0x0000_13ff),
-        // Trieb zweite Hand: EPT (Bit 0) erlaubt, nichts erzwungen.
+        // Trieb zweite Hand: EPT (Bit 1) erlaubt, nichts erzwungen.
         trieb_zweitens: paar(0x0000_0000, 0x0000_0003),
         // EPT-Kappe: PWL4 (6), UC (8), WB (14), 2 MiB (16), 1 GiB (17).
         ept_vpid: (1 << 6) | (1 << 8) | (1 << 14) | (1 << 16) | (1 << 17),
@@ -102,7 +103,7 @@ fn cr_masken_pruefen_den_gastwert() {
 
 #[test]
 fn steuerungspflicht_und_erlaubnis() {
-    // Niederste Hälfte Null heißt Pflicht: Zerlegung und Setzung.
+    // Die untere Hälfte trägt die Pflicht-Einsen: Zerlegung und Setzung.
     let ziel = SteuerZiel::zerlege(paar(0x0000_0016, 0x0000_0036));
     assert_eq!(ziel.pflicht1, 0x16);
     assert_eq!(ziel.darf1, 0x36);
@@ -115,11 +116,70 @@ fn steuerungspflicht_und_erlaubnis() {
 }
 
 #[test]
+fn hardware_widerspruch_wird_benannt() {
+    // Pflicht (Bit 8) und Verbot (obere Hälfte ohne Bit 8) zugleich:
+    // diese Steuerung hat keine gültige Setzung — der Fehler nennt die
+    // Bits, statt stillschweigend ein unzulässiges Wort zu liefern.
+    let ziel = SteuerZiel::zerlege(paar(0x0100, 0x00FF));
+    assert_eq!(ziel.setze(0), Err(SteuerGrund::Widerspruch(0x0100)));
+}
+
+/// Messwerte aus der Kernel-Sonde: verschachteltes VMX (KVM) auf einem
+/// Intel i3-N305, bytegleich zum Beweisboot `.tmp/ross/m6/boot-m6c.log`
+/// (Zeilen „VMX-Sonde (M6-1) Roh/Roh2“). Nicht gemessen — vom Kernel
+/// nicht ausgegeben und hier gleichgültig — sind `sonstiges`,
+/// `aufzaehlung` und die Ankerstufe (0x481..0x484).
+fn kvm_sat() -> MsrSatz {
+    MsrSatz {
+        merkmale: 0x0000_0000_0010_0005,
+        grund: 0x00D8_1000_11E5_7ED0,
+        echt_nadel: 0x0000_00FF_0000_0016,
+        echt_trieb: 0xFFF9_FFFE_0400_6172,
+        echt_ause: 0x007F_FFFF_0003_6DFB,
+        echt_ein: 0x0000_F3FF_0000_11FB,
+        trieb_zweitens: 0x0613_7BFF_0000_0000,
+        ept_vpid: 0x0000_0F01_0633_4041,
+        kr0_fixed0: 0x8000_0021,
+        kr0_fixed1: 0xFFFF_FFFF,
+        kr4_fixed0: 0x0000_2000,
+        kr4_fixed1: 0x0077_2FFF,
+        ..MsrSatz::default()
+    }
+}
+
+#[test]
+fn echte_kvm_werte_deuten_und_setzen() {
+    let m = kvm_sat();
+    let f = Faehigkeiten::deute(&m).expect("Messwerte belegen: der KVM-Gast kann VMX");
+    assert_eq!(f.vmcs_kennung, 0x11E5_7ED0);
+    assert_eq!(f.vmcs_groesse, 4096);
+    assert_eq!(f.speichertyp, 6);
+    assert!(f.echte_steurungen && f.ept_geh4 && f.ept_2mib && f.ept_1gib && f.ept_wb);
+    // CR0-Pflicht aus dem MSR; CR4 verlangt hier VMXE (Bit 13).
+    assert!(f.kr0_erlaubt(0x8000_0021));
+    assert!(f.kr4_erlaubt(1 << 13));
+    assert!(!f.kr4_erlaubt(0), "CR4.VMXE steht in der Pflicht");
+    // Die Setzung bytegleich zur Steuerpaare-Zeile des Beweisboots:
+    // nadel 0x56 trieb 0x840061F2 zweit 0x2 aus 0x2B6FFB ein 0x13FB.
+    let s = SteuerSaetze::demo(&m).expect("der KVM-Gast traegt den Ross-Demo-Gast");
+    assert_eq!(
+        s,
+        SteuerSaetze {
+            nadel: 0x0000_0056,
+            trieb: 0x8400_61F2,
+            trieb_zweitens: 0x0000_0002,
+            ause: 0x002B_6FFB,
+            ein: 0x0000_13FB,
+        }
+    );
+}
+
+#[test]
 fn demo_setzt_alle_funf_felder() {
     let s = SteuerSaetze::demo(&satz()).expect("Fixture erlaubt den Demo-Gast");
-    assert_eq!(s.nadel, 0x36, "Preemption-Bit 5 ergänzt");
-    assert_eq!(s.trieb, 0x0401_e1f2, "Sekundär an, HLT an");
-    assert_eq!(s.trieb_zweitens, 1, "EPT an");
+    assert_eq!(s.nadel, 0x56, "Preemption-Bit 6 ergänzt");
+    assert_eq!(s.trieb, 0x8401_e1f2, "Sekundär an, HLT an");
+    assert_eq!(s.trieb_zweitens, 2, "EPT an");
     assert_eq!(s.ause & 0x0028_0000, 0x0028_0000, "PAT/EFER laden");
     assert_eq!(s.ause & (1 << 9), 1 << 9, "64-Bit-Wirt");
     assert_eq!(s.ein & (1 << 9), 1 << 9, "IA-32e-Eingang");
@@ -133,10 +193,10 @@ fn demo_setzt_alle_funf_felder() {
 fn demo_fallt_ehrlich_ohne_hlt_exit() {
     let mut m = satz();
     // HLT (Bit 7) aus der Erlaubnis nehmen — Pflicht trägt es nie.
-    m.echt_trieb = paar(0x0401_e172, 0x0401_e172);
+    m.echt_trieb = paar(0x0401_e172, 0x8401_e172);
     let s = SteuerSaetze::demo(&m).expect("ohne HLT geht der Rest weiter");
     assert_eq!(s.trieb & (1 << 7), 0);
-    assert_eq!(s.trieb & (1 << 26), 1 << 26);
+    assert_eq!(s.trieb & (1 << 31), 1 << 31);
 }
 
 #[test]
@@ -145,7 +205,7 @@ fn demo_verweigert_sich_gegen_ept_verbot() {
     m.trieb_zweitens = paar(0, 0); // kein EPT erlaubt, nichts erzwungen
     assert!(matches!(
         SteuerSaetze::demo(&m),
-        Err(SteuerGrund::Verboten(b)) if b & 1 != 0
+        Err(SteuerGrund::Verboten(b)) if b & 2 != 0
     ));
 }
 
@@ -163,10 +223,10 @@ fn formwahl_zwischen_anker_und_echt() {
     m.echt_ause = 0;
     m.echt_ein = 0;
     let s = SteuerSaetze::demo(&m).expect("Ankerform trägt den Gast auch");
-    assert_eq!(s.nadel, 0x36);
+    assert_eq!(s.nadel, 0x56);
     assert_eq!(s.ein & (1 << 9), 1 << 9);
     // Umgekehrt: mit Bit 55 zählt die Ankerstufe nicht, auch leer nicht.
     let s = SteuerSaetze::demo(&satz()).expect("echte Form ist gefüllt");
-    assert_eq!(s.nadel, 0x36);
+    assert_eq!(s.nadel, 0x56);
     assert!(m.grund & (1 << 55) == 0, "Fixture hat Bit 55 aus");
 }
