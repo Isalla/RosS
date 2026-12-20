@@ -78,7 +78,7 @@ Antrag (M7/V2). Der Volltrieb nennt die Maschine ehrlich beim Namen.
 
 | # | Paket | Beweis |
 |---|-------|--------|
-| M6-1 ⏳ | **Hypervisor-Kern** (`rosshyp`, no_std): Capability-MSR-Leser (Fixtures aus der ersten Beweisboot-Serienausgabe), VMXON/VMCS-Layout, EPT-Bau, Exit-Grund-Tabelle, Postkasten-Protokoll; Kernel-Andock M6-1a ✅ (Beweislauf unter KVM, 2026-12-20); M6-1b: VMXON + VM-Eintrag + Gast-Herzschlag | Host-Goldproben gegen MSR-Fixtures; Volltrieb (KVM-Lauf): Ross meldet VMXON geglückt und Gast schlägt |
+| M6-1 ⏳ | **Hypervisor-Kern** (`rosshyp`, no_std): Capability-MSR-Leser (Fixtures aus der ersten Beweisboot-Serienausgabe), VMXON/VMCS-Layout, EPT-Bau, Exit-Grund-Tabelle, Postkasten-Protokoll; Kernel-Andock M6-1a ✅ (Beweislauf unter KVM, 2026-12-20); M6-1b: VMXON/VMXOFF ✅ (Beweislauf 2026-12-20), Rest: VM-Eintrag + Gast-Herzschlag | Host-Goldproben gegen MSR-Fixtures; Volltrieb (KVM-Lauf): Ross meldet VMXON geglückt und Gast schlägt |
 | M6-2 ⏳ | **Gast-Vollbild**: Ross-Demo-Gast (langmode, Zweitbau), Framebuffer-Fenster, Compositor-Vollbildkarte mit Hotkey zurück (§102) | Gast-Streifen am Screenshot-Pixel, Rückweg am Desktop-Pixel |
 | M6-3 ⏳ | **Gast-Audio**: virtio-sound-Nachbau für den Gast, Treiber im Demo-Gast, PCM → `audio`-Port → HDA | LPIB-Verzehr eines Gast-Tons |
 | M6-4 ⏳ | **Cloud-Modul**: HTTP-Ordnermount im Explorer über rossnet | Liste + Bildbytes vom Wirts-Server, Pixel bewiesen |
@@ -115,6 +115,28 @@ und Steuerpaare. Fünf Lehren, jede im Code festgehalten:
    kein MSR an (TCG-Läufe melden die benannte Absage und booten weiter);
    `cpuid` schreibt EBX über eine push/pop-Klammer, weil LLVM den
    Register reserviert.
+
+## M6-1b (erste Stufe) — VMXON am echten CPU (2026-12-20)
+
+Der Volltrieb `boot-m6d.log` (KVM, drei Triebe) beweist den Eintritt in
+die VMX-Root: zwei seitengereine `LOADER_DATA`-Blätter als VMXON- und
+VMCS-Bereich (`0xE9F7000`/`0xE9F8000`), die Revisionskennung `0x11E57ED0`
+aus der rosshyp-Deutung vorn in beide geschrieben, `CR4.VMXE` gesetzt,
+`VMXON`—`VMXOFF`, `CR4` zurück. Zwei Lehren:
+
+1. **Der VMXON-Operand ist ein Speicherfach, kein Registerwert.**
+   `VMXON r/m64` erwartet die Adresse des Bereichs *im Operanden* —
+   der Kernel legt die Bereichsadresse auf den Stack und ruft
+   `vmxon qword ptr [rsp + 8]` (derselbe Weg wie Linux' `vmx_ops.h`).
+   CF (unzulässiger Zustand) und ZF (überraschend schon in Root) werden
+   zu benannten Statuszahlen, nie zu einem Abort.
+2. **Ein- und Ausstieg gehören zusammen.** Die Stufe betritt die Root
+   und verlässt sie im selben Zug; Interrupts bleiben während des
+   Übergangs aus (`pushfq`/`cli`/`popfq`), der Rechner kehrt in den
+   Sonden-Zustand zurück — der nächste Trieb bootet unverdrossen.
+
+Rest von M6-1b: VMCS mit dem Füllplan füllen, VMLAUNCH, der Demo-Gast
+(`scripts/mkguest.py`, 38 Byte) schlägt im Postkasten.
 
 ## Beweismittel-Form
 

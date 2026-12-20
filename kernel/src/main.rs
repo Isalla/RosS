@@ -93,11 +93,13 @@ mod efi {
         // EEPROM-MAC, Ringe, ARP-Austausch mit dem Gateway. Fund wie
         // Fehlschlag werden benannt; der Boot kippt nicht.
         netz::netz_suche(st.boot_services(), &sperren);
-        // Ross' VMX-Sonde (M6-1a): die Capability-MSRs des echten Rechners,
-        // per rdmsr gelesen und von `rosshyp` gedeutet — Zahlen oder
-        // benannte Absage, nie ein Rat. Ohne VMX-Fahne in CPUID ruehrt sie
-        // kein VMX-MSR an; der Boot kippt nie.
-        vmx::vmx_sonde();
+        // Ross' VMX-Sonde (M6-1a) mit VMXON-Versuch (M6-1b): die
+        // Capability-MSRs des echten Rechners, per rdmsr gelesen und von
+        // `rosshyp` gedeutet — Zahlen oder benannte Absage, nie ein Rat.
+        // Steht die Deutung gut, tritt Ross in die VMX-Root ein und ver-
+        // laesst sie im selben Zug wieder. Ohne VMX-Fahne in CPUID ruehrt
+        // sie kein VMX-MSR an; der Boot kippt nie.
+        vmx::vmx_sonde(st.boot_services());
         // Ross' zweiter Ausgang (M5-1b): das Bochs-VBE-Bildwerk dockt
         // an — Modus aus dem gelesenen EDID, Verhandlung und Nachlese
         // durch `rossgpu`, Farbstreifen auf Kopf zwei. Der erste Ausgang
@@ -179,6 +181,7 @@ mod efi {
     /// kippt bei keinem Befund.
     mod vmx {
         use rosshyp::{Faehigkeiten, MsrSatz, SteuerSaetze};
+        use uefi::table::boot::{AllocateType, BootServices, MemoryType};
 
         /// Ein MSR lesen — die einzige Assembler-Naht dieser Sonde (und
         /// die erste des Kernels ueberhaupt).
@@ -219,8 +222,122 @@ mod efi {
             fahne & (1 << 5) != 0
         }
 
+        /// Kr4 lesen — die feste Null in Bit 13 (VMXE) verbietet VMXON.
+        fn kr4_lesen() -> u64 {
+            let wert: u64;
+            unsafe {
+                core::arch::asm!("mov {wert}, cr4", wert = lateout(reg) wert);
+            }
+            wert
+        }
+
+        /// Kr4 schreiben — Bewusst ohne Optionen: die Assembler-Blocke
+        /// sollen in keiner Weise umgeordnet werden, Lesen — Setzen —
+        /// VMXON — Zuruecksetzen ist eine feste Reihenfolge.
+        fn kr4_schreiben(wert: u64) {
+            unsafe {
+                core::arch::asm!("mov cr4, {wert}", wert = in(reg) wert);
+            }
+        }
+
+        /// VMXON auf die Bereichsadresse. Der Operand ist ein
+        /// Speicherfach, dessen Inhalt die physische Adresse traegt
+        /// (derselbe Trick wie Linux' `vmxon` in vmx_ops.h). Fuer die
+        /// Dauer der Folge gelten die Interrupts als aus — in der Root
+        /// koennen sie bleiben, nur der Uebergang soll ungestoert sein.
+        /// Rueckgabe: 0 = Root erreicht, 1 = ungueltiger Zustand (CF),
+        /// 2 = ueberraschend schon in Root (ZF; VMXOFF waere undefined).
+        fn vmxon_auf(adresse: u64) -> u64 {
+            let kenn: u64;
+            unsafe {
+                core::arch::asm!(
+                    "push {adr}",
+                    "pushfq",
+                    "cli",
+                    "vmxon qword ptr [rsp + 8]",
+                    "setc al",
+                    "setz ah",
+                    "popfq",
+                    "add rsp, 8",
+                    lateout("rax") kenn,
+                    adr = in(reg) adresse,
+                );
+            }
+            let cf = kenn & 0xFF;
+            let zf = (kenn >> 8) & 0xFF;
+            match (cf, zf) {
+                (0, 0) => 0,
+                (1, 0) => 1,
+                (_, 1) => 2,
+                _ => 3,
+            }
+        }
+
+        /// VMXOFF — die Root wieder verlassen. Ohne Rueckgabewert:
+        /// gelingen ist der einzige sinnvolle Ausgang (Fehler waeren
+        /// "nicht in Root" — und das wissen wir hier besser).
+        fn vmxoff() {
+            unsafe {
+                core::arch::asm!("pushfq", "cli", "vmxoff", "popfq");
+            }
+        }
+
+        /// M6-1b(2): der VMXON-Versuch. Zwei seitengereine Blaetter
+        /// (VMXON-Bereich, VMCS-Bereich) werden als LOADER_DATA geholt,
+        /// beide tragen die Revisionskennung im ersten Doppelwort — die
+        /// verlangt der Prozessor im VMXON-Bereich, und VMCLEAR (M6-1b(3))
+        /// verlangt sie vom VMCS. Dann Kr4.VMXE an, VMXON, Beweis auf die
+        /// Konsole, VMXOFF, Kr4 zurueck. Der Rechner kehrt in genau den
+        /// Zustand zurueck, den die Sonde vorfand.
+        fn vmxon_versuch(bs: &BootServices, f: &Faehigkeiten) {
+            let basis = match bs.allocate_pages(AllocateType::AnyPages, MemoryType::LOADER_DATA, 2)
+            {
+                Ok(b) => b,
+                Err(_) => {
+                    uefi::println!(
+                        "Ross meldet VMXON-Absage: zwei Blaetter fuer VMXON-/VMCS-Bereich nicht_allocierbar."
+                    );
+                    return;
+                }
+            };
+            let vmcs_basis = basis + 4096;
+            unsafe {
+                (basis as *mut u32).write_volatile(f.vmcs_kennung);
+                (vmcs_basis as *mut u32).write_volatile(f.vmcs_kennung);
+            }
+            let altes_kr4 = kr4_lesen();
+            if altes_kr4 & (1 << 13) == 0 {
+                kr4_schreiben(altes_kr4 | (1 << 13));
+            }
+            match vmxon_auf(basis as u64) {
+                0 => {
+                    uefi::println!(
+                        "Ross meldet VMXON geglueckt — VMX-Root erreicht (Kennung {:#X}, \
+                         VMXON-Bereich {:#X}, VMCS-Bereich {:#X}).",
+                        f.vmcs_kennung,
+                        basis as u64,
+                        vmcs_basis as u64
+                    );
+                    vmxoff();
+                    uefi::println!("Ross meldet VMXOFF — Root wieder verlassen.");
+                }
+                1 => uefi::println!(
+                    "Ross meldet VMXON-Fehler: ungueltiger Zustand (CF) — Root nicht erreicht."
+                ),
+                2 => uefi::println!(
+                    "Ross meldet VMXON-Fehler: ueberraschend schon in VMX-Root (ZF)."
+                ),
+                _ => uefi::println!(
+                    "Ross meldet VMXON-Fehler: CF und ZF zusammen — undurchsichtiger Ausgang."
+                ),
+            }
+            if altes_kr4 & (1 << 13) == 0 {
+                kr4_schreiben(altes_kr4);
+            }
+        }
+
         /// Die Sonde selbst: lesen, deuten, melden.
-        pub fn vmx_sonde() {
+        pub fn vmx_sonde(bs: &BootServices) {
             if !cpu_vmx() {
                 uefi::println!(
                     "VMX-Sonde (M6-1): kein VMX am CPU (Blatt 1, ECX Bit 5 null) — \
@@ -298,6 +415,11 @@ mod efi {
                             uefi::println!("VMX-Sonde (M6-1): Absage — {g:?}")
                         }
                     }
+                    // M6-1b(2): hat die Deutung alles gesagt, darf Ross
+                    // in die VMX-Root eintreten — und verlaesst sie im
+                    // selben Zug wieder. Der Versuch kann nur scheitern
+                    // oder gelingen, nie den Boot kippen lassen.
+                    vmxon_versuch(bs, &f);
                 }
                 Err(g) => uefi::println!("VMX-Sonde (M6-1): Absage — {g:?}"),
             }
