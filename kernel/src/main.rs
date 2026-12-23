@@ -519,6 +519,13 @@ mod efi {
         /// gemalt hat; der Compositor liest sie für die Vollbildkarte.
         static mut GAST_BILD: u64 = 0;
 
+        /// M6-2b-Zugang: die Bild-GPA des bewiesenen Gast-Laufs, 0 wenn
+        /// der Gast nie gemalt hat. Der Compositor liest einmalig durch
+        /// diese Funktion — das Blatt selbst bleibt dem VMX-Pfad eigen.
+        pub fn gast_bild() -> u64 {
+            unsafe { core::ptr::addr_of!(GAST_BILD).read_volatile() }
+        }
+
         /// Der Wirt-Stapel fuer den Uebergang: 4 KiB, 16 gereiht — die
         /// Stackspitze liegt an seinem Ende, die Ausrichtung passt fuer
         /// den `call` ins Rust.
@@ -4573,8 +4580,8 @@ mod efi {
         /// Kennwort per QMP. Kommt nichts, vertagt Ross die Anmeldung und sagt
         /// es ehrlich (kein Anmeldeautomat, der etwas raeet).
         const BUDGET_MS: u64 = 60_000;
-        /// Poll-Abstand: stall in 100-ns-Einheiten (10 ms).
-        const POLL: usize = 100_000;
+        /// Poll-Abstand: stall in Mikrosekunden (10 ms = 10_000).
+        const POLL: usize = 10_000;
         /// Poll-Fortschritt in ms — der Zaehler, der BUDGET_MS errechnet.
         const SCHRITT_MS: u64 = 10;
         /// Login-Karte in Pixeln. Bei 1024x768 sitzt ihr linker oberer
@@ -4951,8 +4958,8 @@ mod efi {
         /// Taste per QMP. Kommt keine, bleibt das Programm zu (§17: Schweigen
         /// ist kein Ja) und der Boot geht arbeitsfaehig weiter.
         const BUDGET_MS: u64 = 60_000;
-        /// Poll-Abstand: stall in 100-ns-Einheiten (10 ms).
-        const POLL: usize = 100_000;
+        /// Poll-Abstand: stall in Mikrosekunden (10 ms = 10_000).
+        const POLL: usize = 10_000;
         /// Poll-Fortschritt in ms — der Zaehler, der BUDGET_MS errechnet.
         const SCHRITT_MS: u64 = 10;
         /// Konsent-Karte in Pixeln; der Pixelbeweis greift auf dieser
@@ -5839,8 +5846,8 @@ mod efi {
         /// per QMP; kommt keine, öffnet Ross das Startmenü als Vorstellung
         /// und sagt es ehrlich in der Meldung.
         const TASTEN_BUDGET_MS: u64 = 12_000;
-        /// Poll-Abstand: stall in 100-ns-Einheiten (10 ms).
-        const POLL: usize = 100_000;
+        /// Poll-Abstand: stall in Mikrosekunden (10 ms = 10_000).
+        const POLL: usize = 10_000;
 
         /// Flaeche -> BltPuffer: Ross' RGBA in das BGRX der Firmware.
         fn puffer(flaeche: &Flaeche) -> Vec<BltPixel> {
@@ -5894,6 +5901,30 @@ mod efi {
                 faehigkeiten: vec![String::from("datei.lesen")],
                 icon_dabei: false,
                 bereit: true,
+            }
+        }
+
+        /// Die Gastkarte (M6-2b) wartet auf den Hotkey: F12 (UEFI-Scan
+        /// 0x0016) — bewiesen geliefert. Die Strg-Codes (0xE01D rechts,
+        /// 0x1D links) gelten auch, obwohl diese OVMF-Fassung Modifikatoren
+        /// ueber ReadKeyStroke nicht liefert (Sondenlauf 2026-12-23): auf
+        /// echter Hardware wirkt der Hotkey sofort mit. Welcher Scan
+        /// wirklich ankam, sagt die Serienmeldung ehrlich. None beim
+        /// Budgetablauf: ohne Taste bleibt die Karte unbewiesen.
+        fn warte_auf_hotkey(st: &mut SystemTable<Boot>, budget_ms: u64) -> Option<u16> {
+            use uefi::proto::console::text::{Key, ScanCode};
+            let mut verstrichen: u64 = 0;
+            loop {
+                if let Ok(Some(Key::Special(code))) = st.stdin().read_key() {
+                    if matches!(code, ScanCode(0x0016) | ScanCode(0xE01D) | ScanCode(0x1D)) {
+                        return Some(code.0);
+                    }
+                }
+                if verstrichen >= budget_ms {
+                    return None;
+                }
+                st.boot_services().stall(POLL);
+                verstrichen += POLL as u64 / 1000; // POLL ist Mikrosekunden
             }
         }
 
@@ -6070,9 +6101,143 @@ mod efi {
                 }
             }
 
-            // — Phase 2: die echte Taste (ConIn), bis Budget —
-            // GOP vorher schliessen: Phase 2 braucht nur ConIn.
+            // — Phase 1b: Gast-Vollbildkarte (M6-2b) —
+            // Der Beweis-Gast hat gemalt (72/72-Stichproben, Schacht 5);
+            // die Karte liest das Gast-Fenster genau einmal aus und
+            // streckt es naechstliegend bildschirmfuellend auf Kopf null
+            // (§102). F12 zeigt die Karte, abermals F12 kehrt zum Desktop
+            // zurueck — der Rueckweg bleibt am Desktop-Pixel beweisbar.
+            // GOP vorher schliessen: die Taste braucht ConIn, die Karte
+            // oeffnet den Bildschirm fuer jeden Blt neu.
             drop(gop);
+            let gast_basis = super::vmx::gast_bild();
+            if gast_basis != 0 {
+                let (bw, bh) = (rosshyp::post::BILD_BREITE, rosshyp::post::BILD_HOEHE);
+                // Ein Auslesezugriff pro Wort in den eigenen Puffer —
+                // nach der Root kann der Gast nicht mehr schreiben, die
+                // Kopie ist alles, was Ross je zeigen wird.
+                let quelle = gast_basis as *const u32;
+                let kopie: Vec<u32> = unsafe {
+                    (0..bw * bh)
+                        .map(|i| core::ptr::read_volatile(quelle.add(i)))
+                        .collect()
+                };
+                // Bildschirmwort -> Bildwort, ganzzahlig naechstliegend.
+                let streck =
+                    |x: usize, y: usize| -> u32 { kopie[(y * bh) / h * bw + (x * bw) / w] };
+                let farbe_des = |wort: u32| -> Farbe {
+                    [
+                        ((wort >> 16) & 0xff) as u8,
+                        ((wort >> 8) & 0xff) as u8,
+                        (wort & 0xff) as u8,
+                        255,
+                    ]
+                };
+                const KARTE_BUDGET_MS: u64 = 20_000;
+                // Zweite Stichprobe: hoeher als die Konsole reicht, aber
+                // noch auf jedem Bildschirm (der Kopf ist mind. 80x80).
+                let stich_y = if h > 300 { 300 } else { h / 2 };
+                match warte_auf_hotkey(st, KARTE_BUDGET_MS) {
+                    None => uefi::println!(
+                        "Gast-Vollbild: kein Hotkey (F12/Strg) im Budget — Karte unbewiesen."
+                    ),
+                    Some(scan) => {
+                        // Karte zeigen — Guard: zwei Streifen an fester
+                        // Stelle, zurueckgelesen aus dem echten Framebuffer.
+                        let karte: Vec<BltPixel> = (0..h)
+                            .flat_map(|y| {
+                                (0..w).map(move |x| {
+                                    let [r, g, b, _] = farbe_des(streck(x, y));
+                                    BltPixel::new(r, g, b)
+                                })
+                            })
+                            .collect();
+                        let standsicher = match st
+                            .boot_services()
+                            .open_protocol_exclusive::<GraphicsOutput>(handle)
+                        {
+                            Ok(mut kopf) => {
+                                let gelungen = kopf
+                                    .blt(BltOp::BufferToVideo {
+                                        buffer: &karte,
+                                        src: BltRegion::Full,
+                                        dest: (0, 0),
+                                        dims: (w, h),
+                                    })
+                                    .is_ok();
+                                match (gelungen, lese_zurueck(&mut kopf, w, h)) {
+                                    (true, Ok(zurueck)) => {
+                                        pixel_ist(&zurueck, w, 10, 10, farbe_des(streck(10, 10)))
+                                            && pixel_ist(
+                                                &zurueck,
+                                                w,
+                                                10,
+                                                stich_y,
+                                                farbe_des(streck(10, stich_y)),
+                                            )
+                                    }
+                                    _ => false,
+                                }
+                            }
+                            Err(_) => false,
+                        };
+                        if standsicher {
+                            uefi::println!(
+                                "Gast-Vollbild (rossdisplay): Karte {w}x{h} — Streifen bei (10,10) und (10,{stich_y}) zurueckgelesen, Hotkey-Scan 0x{scan:04X}."
+                            );
+                        } else {
+                            uefi::println!(
+                                "Gast-Vollbild: Rueckleseguard schlug an — Karte verworfen (Scan 0x{scan:04X})."
+                            );
+                        }
+                        // Rueckweg: abermals die Taste, dann muss der
+                        // Desktop wieder stehen — Guard ist der Goldring
+                        // des Fokusfensters bei (40,40).
+                        match warte_auf_hotkey(st, KARTE_BUDGET_MS) {
+                            None => uefi::println!(
+                                "Gast-Vollbild: kein zweiter Hotkey im Budget — Karte bleibt stehen."
+                            ),
+                            Some(rueck_scan) => {
+                                let am_desktop = match st
+                                    .boot_services()
+                                    .open_protocol_exclusive::<GraphicsOutput>(handle)
+                                {
+                                        Ok(mut kopf) => {
+                                            let gelungen = kopf
+                                                .blt(BltOp::BufferToVideo {
+                                                    buffer: &buf,
+                                                    src: BltRegion::Full,
+                                                    dest: (0, 0),
+                                                    dims: (w, h),
+                                                })
+                                                .is_ok();
+                                            match (gelungen, lese_zurueck(&mut kopf, w, h)) {
+                                                (true, Ok(pixel)) => {
+                                                    pixel_ist(&pixel, w, 40, 40, FOKUS)
+                                                }
+                                                _ => false,
+                                            }
+                                        }
+                                        Err(_) => false,
+                                    };
+                                if am_desktop {
+                                    uefi::println!(
+                                        "Gast-Vollbild (rossdisplay): zurueck am Desktop — Goldring bei (40,40) wieder zurueckgelesen (Scan 0x{rueck_scan:04X})."
+                                    );
+                                } else {
+                                    uefi::println!(
+                                        "Gast-Vollbild: Rueckweg-Guard schlug an — Desktop nicht bestaetigt."
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // — Phase 2: die echte Taste (ConIn), bis Budget —
+            // Der Bildschirm ist frei: Phase 1b hielt GOP nur fuer ihre
+            // Blts offen; Phase 2 braucht nur ConIn.
             let mut taste_gesehen = false;
             let mut verstrichen: u64 = 0;
             while verstrichen < TASTEN_BUDGET_MS {

@@ -81,7 +81,7 @@ Antrag (M7/V2). Der Volltrieb nennt die Maschine ehrlich beim Namen.
 |---|-------|--------|
 | M6-1 ✅ | **Hypervisor-Kern** (`rosshyp`, no_std): Capability-MSR-Leser (Fixtures aus der ersten Beweisboot-Serienausgabe), VMXON/VMCS-Layout, EPT-Bau, Exit-Grund-Tabelle, Postkasten-Protokoll; Kernel-Andock M6-1a ✅ (Beweislauf unter KVM, 2026-12-20); M6-1b ✅ (VMXON/VMXOFF 2026-12-20; VMCS gefüllt, VMLAUNCH + Gast-Schlag 2026-12-23) | Host-Goldproben gegen MSR-Fixtures; Volltrieb (KVM-Lauf): Ross meldet VMXON geglückt und Gast schlägt |
 | M6-2a ✅ | **Gast malt** (Serienbeweis): Postkasten-Schacht 5, Bild-Fenster als WB-RAM, Demo-Gast malt 8 Streifen, 72/72 Stichproben (2026-12-23) | Beweiszeile `Gast-Bild: 72/72 — der Gast malt` |
-| M6-2b ⏳ | **Compositor-Vollbildkarte** mit Hotkey zurück (§102) | Gast-Streifen am Screenshot-Pixel, Rückweg am Desktop-Pixel |
+| M6-2b ✅ | **Compositor-Vollbildkarte** mit Hotkey zurück (§102): F12 (2026-12-23, Beweisstation bestanden) | Gast-Streifen am Screenshot-Pixel (Blau (10,10), Gelb (10,300)), Rückweg am Desktop-Gold (40,40) |
 | M6-3 ⏳ | **Gast-Audio**: virtio-sound-Nachbau für den Gast, Treiber im Demo-Gast, PCM → `audio`-Port → HDA | LPIB-Verzehr eines Gast-Tons |
 | M6-4 ⏳ | **Cloud-Modul**: HTTP-Ordnermount im Explorer über rossnet | Liste + Bildbytes vom Wirts-Server, Pixel bewiesen |
 | M6-5 ⏳ | **Tor M6** (§13) | Audit, README, Docs |
@@ -286,14 +286,33 @@ Zwei Lehren aus der Fehlersuche, beide festgehalten:
 
 **M6-2b — Der Compositor zeigt (Pixelbeweis).** Nach dem Desktop
  trägt derKernel das Gast-Bild als **Vollbildkarte** auf den
- ersten Kopf (§102: bildschirmfüllend), ein Hotkey (rechte
- Strg-Taste, im Tastaturpfad des Desktops) kehrt zum Desktop
+ ersten Kopf (§102: bildschirmfüllend), ein Hotkey kehrt zum Desktop
  zurück. Beweis wie beim Zweitkopf: Screenshot-Pixelprobe —
  Streifenfarbe an (10,10) und (10,300), nach dem Hotkey wieder
  Desktop-Pixel. Das Bild wird **kopiert**, bevor es zeigt: die
  Vollbildkarte liest das Gast-Fenster genau einmal aus (der Gast
  kann nach VMXOFF nicht mehr schreiben — die Root ist zu), und
  der Weg ist derselbe wie bei Filmkarte und Zweitkopf.
+
+**Der Hotkey ist F12, nicht Strg (Fund, 2026-12-23, ehrlich benannt).**
+ Die erste Festlegung nannte die rechte Strg-Taste. Ein Sonde-Lauf mit
+ jeder Kandidatentaste über `sendkey → ReadKeyStroke` zeigte: diese
+ UEFI-Schnittstelle liefert **Modifikatoren (Strg/Shift/Alt) und Menü
+ gar nicht** — nur druckbare Zeichen und echte Sondertasten (F1–F12,
+ Pfeile, Insert, Delete, Home, End, PgUp, PgDn, Pause). Der Treiber kann
+ nicht liefern, was die Schnittstelle nicht meldet. Also ist der Hotkey
+ **F12** (UEFI-Scan `0x0016`, die Vollbild-Verlass-Konvention). Die
+ Strg-Codes (`0xE01D` rechts, `0x1D` links) bleiben zusätzlich accepted,
+ damit auf echter Hardware, die sie liefert, der Hotkey sofort wirkt.
+ Welche Taste wirklich ankam, meldet die Serie ehrlich (im Beweis:
+ `Hotkey-Scan 0x0016`).
+
+**Beweislauf (2026-12-23, Beweisstation bestanden).** Eine externe
+ Pixel-Lesonnde (nicht der Wunschpuffer) prüft drei Screenshots:
+ vorher Desktop-Gold bei (40,40) `224,176,48`; nach F12 Gast-Streifen
+ (10,10) `0,0,255` (Blau) und (10,300) `255,255,0` (Gelb); nach zweitem
+ F12 wieder Desktop-Gold bei (40,40). Protokoll:
+ `.tmp/ross/m6/v612/serial-m62b.log`, Kette: `boot-m62b.sh`.
 
 Grenze, ehrlich benannt: ein Windows-/Linux-Gast mit eigenem
 Grafiktreiber ist Antrag (§22 Ersetzung 3); die Naht — Gast malt
@@ -324,6 +343,30 @@ nicht FTP, sondern **HTTP über TCP (rossnets eigener Stapel)**.
   sich damit sein Paket im LAN selbst.
 - **Vorarbeit in M6-4:** rossnet bekommt **TCP** (herausgefunden ist
   bisher nur UDP) — HTTP braucht es, es gehört in den M6-4-Umfang.
+
+### Zwei Update-Klassen (2026-12-23, vom Autor festgelegt)
+
+**Systemdateien können nur nach einem Neustart installiert werden;
+Programme und Spiele im Userspace werden während des Betriebs
+aktualisiert.** Ein Spiel-Update darf niemals einen Neustart verlangen.
+Das teilt die Zustellung in zwei Klassen:
+
+- **Systemklasse** (Kernel, Treiber, EFI-Programme): Anwendung wie
+  gehabt über die M4-Mechanik — A/B-Slot, Versuch, Rückfall; die neue
+  Fassung tritt mit dem nächsten Boot an. Das Manifest nennt sie als
+  Slot-Inhalt.
+- **Userspace-Klasse** (Programme, Spiele, ihre Daten): Update im
+  laufenden Betrieb. Die Mechanik ist der **atomare Austausch**: Die
+  neue Fassung wird als neue Datei geschrieben und per `rename` an den
+  alten Pfad gesetzt — das laufende Programm bleibt an der alten
+  Datei geöffnet und läuft unverdrossen weiter, der nächste Start des
+  Programms bekommt die neue Fassung. Auf btrfs ist das der
+  naturgegeben leichte Weg (Copy-on-Write, kein Teil-Schreiben). Das
+  Manifest führt die Klasse je Datei, damit der Client weiß, was wann
+  wirkt.
+- **Rückfall für Userspace** ist dieselbe Münze: die alte Fassung
+  bleibt als Vorversion greifbar (Snapshot oder Versionspfad), der
+  Rückfall ist wieder nur ein `rename` — ohne Neustart.
 
 ## Beweismittel-Form
 
