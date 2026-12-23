@@ -96,6 +96,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ross-orakel"
+version = "0.0.0"
+
+[[package]]
 name = "ross-rescue"
 version = "0.0.0"
 dependencies = [

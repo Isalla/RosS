@@ -3,7 +3,7 @@ resolver = "2"
 # rosslib/kernel/boot bauen UND testen auf dem HOST-Target (x86_64-unknown-linux-gnu),
 # ohne Fremd-Crates und ohne Toolchain-Eingriff. Das echte UEFI-/ARM-Image kommt,
 # sobald das Ziel (Target-Component) freigegeben ist — siehe docs/TOOLCHAIN.md.
-members = ["rosslib", "rossmod", "rossaudio", "rossblk", "rosszram", "rossbtrfs", "rossgui", "rossnvme", "rosshda", "rossnet", "rossshell", "rossdisplay", "rossmedia", "rossvideo", "rossinstall", "rossrecovery", "rosspaket", "rossrescue", "rossai", "rossmodell", "rossgpu", "rosshyp", "kernel", "boot"]
+members = ["rosslib", "rossmod", "rossaudio", "rossblk", "rosszram", "rossbtrfs", "rossgui", "rossnvme", "rosshda", "rossnet", "rossshell", "rossdisplay", "rossmedia", "rossvideo", "rossinstall", "rossrecovery", "rosspaket", "rossrescue", "rossai", "rossmodell", "rossgpu", "rosshyp", "ross-orakel", "kernel", "boot"]
 
 [workspace.package]
 version = "0.0.0"

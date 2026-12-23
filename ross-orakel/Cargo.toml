@@ -1,0 +1,9 @@
+[package]
+name = "ross-orakel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ross-Orakel (V1): maschinenlesbare Gegenpruefung — Instruktions-Decoder, symbolischer Gast-Durchgang, VMCS-Einlassregeln; core-only, laeuft auf dem Wirt und (M7) im Kernel."
+
+[lints.rust]
+unsafe_code = "deny"
