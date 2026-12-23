@@ -271,7 +271,9 @@ nächsten ein ausführlicher **Sicherheits- und Bug-Check** durchgeführt: Code-
 Meilenstein-Zuwachses (unsichere Pfade, Ganzzahl-/Index-Überläufe, Fehlerpfade,
 Ressourcen), Abhängigkeitsprüfung und Skript-Audit. Funde werden behoben; das
 Protokoll liegt außerhalb des öffentlichen Repos, die Fixes und zusammengefassten
-Lehren fließen in Spec/Docs zurück.
+Lehren fließen in Spec/Docs zurück. Seit 2026-12-23 prüft das Gate zusätzlich gegen
+das Sicherheitsmodell [`docs/23`](23-sicherheits-modell.md): jeder neue Pfad nennt,
+welche Impfungen (V1–V7, S-Pakete) ihn decken — oder benennt die Lücke ehrlich.
 
 ## 14. Entscheidungen
 

@@ -176,7 +176,7 @@ Controller).
 | **M6** ⏳ | Gast-Vollbild (V1-Spielweg): eigener VMX-Hypervisor (`rosshyp`), Gast-display per Framebuffer-Fenster, Gast-Audio über virtio-sound auf das `audio`-Port, Cloud-Modul (HTTP-Mount im Explorer) — Arbeitspaket: [`docs/22`](docs/22-m6-gast-vollbild.md) |
 | **M7** | Gaming-Modul + Launcher (Spiele mit Ton als hartes Abnahnekriterium, §22) |
 
-Details und alle Architektur-Entscheidungen: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md).
+Details und alle Architektur-Entscheidungen: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md). Das Sicherheitsmodell — was RosS von Haus aus gegen Viren, Ransomware, Trojaner, DDoS und Ausbrüche impft — steht in [`docs/23`](docs/23-sicherheits-modell.md).
 
 ## Repository-Aufbau
 
