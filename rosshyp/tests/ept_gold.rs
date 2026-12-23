@@ -1,4 +1,9 @@
 //! Goldproben (M6-1): die gebaute EPT-Identitäts-Tafel.
+//!
+//! Seit M6-1b trägt die Tafel drei Rechte: RAM (WB) im Kern, Raum (UC)
+//! darüber — Bildstreifen und Geräte wohnen über dem RAM, den der Wirt in
+//! der Root weiter braucht — und Fenster (UC), die das RAM-Recht an einer
+//! Stelle **überlagern**: der Postkasten liegt im RAM und bleibt doch UC.
 
 use rosshyp::ept::{eintrag, Ept, EptGrund, FENSTER, RAM, SEITE, STUFE};
 
@@ -8,42 +13,76 @@ fn lade(e: &Ept, seite: usize, slot: usize) -> u64 {
 }
 
 const BASIS: u64 = 0x1_0000;
+const GIB: u64 = 1u64 << 30;
 
 #[test]
-fn deckt_ram_lueckenlos_und_fenster_als_uc() {
-    // 128 MiB RAM, Fenster bei 4 GiB — braucht fünf 1-GiB-Rahmen.
-    let e = Ept::baue(BASIS, 128 * STUFE, &[4 << 30]).expect("baut");
-    assert_eq!(e.seitenanzahl, 11, "PML4 + 5×(PDPT+PD)");
+fn deckt_ram_als_wb_und_raum_darueber_als_uc() {
+    // 128 MiB RAM, Raum bis 5 GiB — fünf 1-GiB-Rahmen, alles über dem
+    // RAM UC (Bildstreifen, Gerätefenster), darunter WB.
+    let e = Ept::baue(BASIS, 128 * STUFE, 5 * GIB, &[]).expect("baut");
+    assert_eq!(e.seitenanzahl, 7, "PML4 + PDPT + 5×PD");
+    assert_eq!(e.rahmen_anzahl, 5);
     assert_eq!(e.bild.len(), e.seitenanzahl * 512);
-    // PML4: jeder Rahmen zeigt seitengerein auf seine PDPT (nur RWX).
-    for r in 0..5 {
-        let pdpt = BASIS + (1 + r) as u64 * SEITE as u64;
-        assert_eq!(lade(&e, 0, r), pdpt | eintrag::RWX);
+    // PML4: ein Eintrag für den 512-GiB-Bereich, nicht einer je GiB.
+    assert_eq!(lade(&e, 0, 0), (BASIS + SEITE as u64) | eintrag::RWX);
+    for slot in 1..5 {
+        assert_eq!(lade(&e, 0, slot), 0, "PML4-Slot {slot} bleibt leer");
     }
-    // PDPT: je Rahmen genau eine PD.
+    // PDPT: je Rahmen genau eine PD; die PD-Seiten stehen ab Seite 2.
     for r in 0..5 {
-        let pd = BASIS + (1 + 5 + r) as u64 * SEITE as u64;
-        assert_eq!(lade(&e, 1 + r, 0), pd | eintrag::RWX);
+        let pd = BASIS + (2 + r) as u64 * SEITE as u64;
+        assert_eq!(lade(&e, 1, r), pd | eintrag::RWX);
     }
-    // RAM: Stufen 0..127 in PD-Seite 6 — WB, RWX, riesig.
-    assert_eq!(lade(&e, 6, 0), RAM);
-    assert_eq!(lade(&e, 6, 1), STUFE | RAM);
-    assert_eq!(lade(&e, 6, 127), (127 * STUFE) | RAM);
-    assert_eq!(lade(&e, 6, 128), 0, "hinter dem RAM ist Ruh");
-    // Fenster bei 4 GiB: Rahmen 4, Slot 0 — UC, kein Execute, kein WB.
-    assert_eq!(lade(&e, 10, 0), (4u64 << 30) | FENSTER);
-    // Unbenutzte Stellen im Bild sind Null.
-    assert_eq!(lade(&e, 8, 511), 0);
+    // RAM: Stufen 0..127 in PD-Seite 2 — WB, RWX, riesig.
+    assert_eq!(lade(&e, 2, 0), RAM);
+    assert_eq!(lade(&e, 2, 1), STUFE | RAM);
+    assert_eq!(lade(&e, 2, 127), (127 * STUFE) | RAM);
+    // Raum: hinter dem RAM regiert UC — ohne Execute, mit IPAT.
+    assert_eq!(lade(&e, 2, 128), (128 * STUFE) | FENSTER, "256 MiB: UC");
+    assert_eq!(
+        lade(&e, 6, 0),
+        (4 * GIB) | FENSTER,
+        "4 GiB (Bildstreifen-Gegend): UC"
+    );
+    // Jenseits des Raums ist Ruh: der letzte Slot des letzten Rahmens
+    // (4 GiB + 1022 MiB) liegt noch im Raum — UC — und dahinter nichts.
+    assert_eq!(
+        lade(&e, 6, 511),
+        (4 * GIB + 511 * STUFE) | FENSTER,
+        "letzter Stufenschritt des Raums"
+    );
 }
 
 #[test]
-fn fenster_teilt_sich_den_rahmen_mit_dem_ram() {
-    // 512 MiB RAM, Fenster direkt dahinter (noch Rahmen 0).
-    let ram = 256 * STUFE;
-    let e = Ept::baue(BASIS, ram, &[ram]).expect("baut");
-    assert_eq!(e.seitenanzahl, 3, "ein Rahmen genügt");
-    assert_eq!(lade(&e, 2, 256), ram | FENSTER, "Slot 256 = 512 MiB");
-    assert_eq!(lade(&e, 2, 255), (255 * STUFE) | RAM);
+fn pml4_ueber_512_gib_verwendet_zweite_pdpt_seite() {
+    // 513 GiB: PML4[0] und PML4[1], zwei PDPT-Seiten und 513 PD-Seiten.
+    let e = Ept::baue(BASIS, 128 * STUFE, 513 * GIB, &[]).expect("baut");
+    assert_eq!(e.seitenanzahl, 516, "PML4 + 2×PDPT + 513×PD");
+    assert_eq!(lade(&e, 0, 0), (BASIS + SEITE as u64) | eintrag::RWX);
+    assert_eq!(lade(&e, 0, 1), (BASIS + 2 * SEITE as u64) | eintrag::RWX);
+    // Der zweite PDPT-Eintrag gehört zu Rahmen 512 und zeigt auf PD-Seite 515.
+    assert_eq!(lade(&e, 2, 0), (BASIS + 515 * SEITE as u64) | eintrag::RWX);
+    assert_eq!(e.stufe_fuer(512 * GIB), Some((512 * GIB) | FENSTER));
+    assert_eq!(e.stufe_fuer(513 * GIB), None);
+}
+
+#[test]
+fn fenster_ueberlagert_ram_recht() {
+    // 256 MiB RAM, Raum 512 MiB, Postkasten-Fenster bei 128 MiB — UC
+    // gewinnt über WB, die Nachbarn bleiben WB.
+    let e = Ept::baue(BASIS, 128 * STUFE, 256 * STUFE, &[64 * STUFE]).expect("baut");
+    assert_eq!(
+        lade(&e, 2, 64),
+        (64 * STUFE) | FENSTER,
+        "Stufe 64 = 128 MiB: UC überlagert"
+    );
+    assert_eq!(lade(&e, 2, 63), (63 * STUFE) | RAM, "davor WB");
+    assert_eq!(lade(&e, 2, 65), (65 * STUFE) | RAM, "dahinter WB");
+    assert_eq!(
+        e.stufe_fuer(64 * STUFE),
+        Some((64 * STUFE) | FENSTER),
+        "Rückleseweg zeigt UC"
+    );
 }
 
 #[test]
@@ -62,59 +101,80 @@ fn eintrags_bits_sind_die_rechten() {
 
 #[test]
 fn ruecklesepfad_und_ept_zeiger() {
-    let e = Ept::baue(BASIS, 128 * STUFE, &[4 << 30]).expect("baut");
+    let e = Ept::baue(BASIS, 128 * STUFE, 5 * GIB, &[3 * GIB]).expect("baut");
     assert_eq!(e.stufe_fuer(0), Some(RAM));
     assert_eq!(e.stufe_fuer(6 * STUFE), Some((6 * STUFE) | RAM));
-    assert_eq!(e.stufe_fuer(4 << 30), Some((4u64 << 30) | FENSTER));
-    assert_eq!(e.stufe_fuer(3 << 30), None, "ungerahmtes Niemandsland");
-    assert_eq!(e.stufe_fuer(5 << 30), None, "über dem letzten Rahmen");
+    assert_eq!(
+        e.stufe_fuer(3 * GIB),
+        Some((3 * GIB) | FENSTER),
+        "Fenster UC"
+    );
+    assert_eq!(e.stufe_fuer(2 * GIB), Some((2 * GIB) | FENSTER), "Raum UC");
+    assert_eq!(e.stufe_fuer(5 * GIB), None, "über dem letzten Rahmen");
     assert_eq!(Ept::zeiger(BASIS), BASIS | 0x1E, "WB | Page-Walk 4");
 }
 
 #[test]
 fn grenzen_wehren_schieues_ab() {
     assert!(matches!(
-        Ept::baue(BASIS + 1, 128 * STUFE, &[]),
+        Ept::baue(BASIS + 1, 128 * STUFE, 256 * STUFE, &[]),
         Err(EptGrund::BasisFalsch)
     ));
     assert!(
-        matches!(Ept::baue(BASIS, 0, &[]), Err(EptGrund::RamStufeFalsch)),
+        matches!(
+            Ept::baue(BASIS, 0, 256 * STUFE, &[]),
+            Err(EptGrund::RamStufeFalsch)
+        ),
         "kein RAM"
     );
     assert!(
         matches!(
-            Ept::baue(BASIS, 100 * 1024, &[]),
+            Ept::baue(BASIS, 100 * 1024, 256 * STUFE, &[]),
             Err(EptGrund::RamStufeFalsch)
         ),
         "Ram-Obergrenze nicht 2-MiB-rein"
     );
     assert!(
         matches!(
-            Ept::baue(BASIS, 128 * STUFE, &[STUFE / 2]),
+            Ept::baue(BASIS, 256 * STUFE, 128 * STUFE, &[]),
+            Err(EptGrund::RaumStufeFalsch)
+        ),
+        "Raum kleiner als RAM"
+    );
+    assert!(
+        matches!(
+            Ept::baue(BASIS, 128 * STUFE, 128 * STUFE + STUFE / 2, &[]),
+            Err(EptGrund::RaumStufeFalsch)
+        ),
+        "Raum-Obergrenze nicht stufengerein"
+    );
+    assert!(
+        matches!(
+            Ept::baue(BASIS, 128 * STUFE, 256 * STUFE, &[STUFE / 2]),
             Err(EptGrund::FensterFalsch)
         ),
         "Fenster nicht stufengerein"
     );
     assert!(
         matches!(
-            Ept::baue(BASIS, 128 * STUFE, &[64 * STUFE]),
-            Err(EptGrund::Ueberlappung)
-        ),
-        "Fenster im RAM"
-    );
-    assert!(
-        matches!(
-            Ept::baue(BASIS, 128 * STUFE, &[0]),
-            Err(EptGrund::Ueberlappung)
+            Ept::baue(BASIS, 128 * STUFE, 256 * STUFE, &[0]),
+            Err(EptGrund::FensterFalsch)
         ),
         "Fenster bei Null"
     );
+    assert!(
+        matches!(
+            Ept::baue(BASIS, 128 * STUFE, 256 * STUFE, &[256 * STUFE]),
+            Err(EptGrund::FensterFalsch)
+        ),
+        "Fenster außerhalb des Raums"
+    );
     assert!(matches!(
-        Ept::baue(BASIS, 128 * STUFE, &[1u64 << 48]),
+        Ept::baue(1u64 << 48, 128 * STUFE, 256 * STUFE, &[]),
         Err(EptGrund::PhysikRahmen)
     ));
     assert!(matches!(
-        Ept::baue(BASIS, 1u64 << 48, &[]),
+        Ept::baue(BASIS, 128 * STUFE, 1022 * GIB, &[]),
         Err(EptGrund::ZuViel)
     ));
 }

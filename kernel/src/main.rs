@@ -180,7 +180,8 @@ mod efi {
     /// `rosshyp` aus: Zahlen oder benannte Absage, nie ein Rat. Der Boot
     /// kippt bei keinem Befund.
     mod vmx {
-        use rosshyp::{Faehigkeiten, MsrSatz, SteuerSaetze};
+        use rosshyp::vmcs::vmcs_feld;
+        use rosshyp::{fuellplan, Betrieb, Ept, Faehigkeiten, GastTafel, MsrSatz, SteuerSaetze};
         use uefi::table::boot::{AllocateType, BootServices, MemoryType};
 
         /// Ein MSR lesen — die einzige Assembler-Naht dieser Sonde (und
@@ -288,8 +289,9 @@ mod efi {
         /// verlangt der Prozessor im VMXON-Bereich, und VMCLEAR (M6-1b(3))
         /// verlangt sie vom VMCS. Dann Kr4.VMXE an, VMXON, Beweis auf die
         /// Konsole, VMXOFF, Kr4 zurueck. Der Rechner kehrt in genau den
-        /// Zustand zurueck, den die Sonde vorfand.
-        fn vmxon_versuch(bs: &BootServices, f: &Faehigkeiten) {
+        /// Zustand zurueck, den die Sonde vorfand. Rueckgabe: true = Root
+        /// erreicht — M6-1b(3) duerft dann den Gastlauf wagen.
+        fn vmxon_versuch(bs: &BootServices, f: &Faehigkeiten) -> bool {
             let basis = match bs.allocate_pages(AllocateType::AnyPages, MemoryType::LOADER_DATA, 2)
             {
                 Ok(b) => b,
@@ -297,11 +299,16 @@ mod efi {
                     uefi::println!(
                         "Ross meldet VMXON-Absage: zwei Blaetter fuer VMXON-/VMCS-Bereich nicht_allocierbar."
                     );
-                    return;
+                    return false;
                 }
             };
             let vmcs_basis = basis + 4096;
+            // Der Kopf eines VMCS-/VMXON-Bereichs traegt hinter der
+            // Kennung (Wort 0) ein Implementierungs-Wort (Wort 1), das
+            // KVM als Schatten-VMCS-Anzeiger liest — die Vergabe loescht
+            // nicht, also muss Ross beide Blaetter selbst nullen.
             unsafe {
+                core::ptr::write_bytes(basis as *mut u8, 0, 8192);
                 (basis as *mut u32).write_volatile(f.vmcs_kennung);
                 (vmcs_basis as *mut u32).write_volatile(f.vmcs_kennung);
             }
@@ -309,7 +316,8 @@ mod efi {
             if altes_kr4 & (1 << 13) == 0 {
                 kr4_schreiben(altes_kr4 | (1 << 13));
             }
-            match vmxon_auf(basis as u64) {
+            let kenn = vmxon_auf(basis as u64);
+            match kenn {
                 0 => {
                     uefi::println!(
                         "Ross meldet VMXON geglueckt — VMX-Root erreicht (Kennung {:#X}, \
@@ -333,6 +341,740 @@ mod efi {
             }
             if altes_kr4 & (1 << 13) == 0 {
                 kr4_schreiben(altes_kr4);
+            }
+            kenn == 0
+        }
+
+        // ---- M6-1b(3): VMCS-Fuellung, VMLAUNCH, Gast-Herzschlag -----------
+        //
+        // Die Assembler-Naht folgt Linux' `vmx_ops.h`: Operand der
+        // Speicher-VMX-Instruktionen (VMCLEAR, VMPTRLD, VMXON) ist ein Fach,
+        // dessen Inhalt die physische Adresse traegt. CF und ZF werden zu
+        // benannten Statuszahlen — ein Abort kommt nie in Frage. Das
+        // Trampolin ist der Ziel-Punkt jedes VM-Ausstiegs (WIRT_RIP); sein
+        // Stapel kommt von der Wirt-Stackspitze (WIRT_STACK) und ist darum
+        // bei jedem Ausstieg frisch — nichts stapelt sich ueber Ausstiege.
+
+        core::arch::global_asm!(
+            r#"
+            .text
+            .p2align 4
+            .global ross_vmwrite
+            ross_vmwrite:
+                vmwrite rdi, rsi
+                setc al
+                setz ah
+                movzx eax, al
+                movzx edx, ah
+                shl edx, 1
+                or eax, edx
+                ret
+
+            .global ross_vmread
+            ross_vmread:
+                vmread qword ptr [rsi], rdi
+                // VMREAD kennt nur VMfailInvalid — ZF bleibt undefiniert,
+                // ein altes ZF darf nie als Fehler lesen. Nur CF zaehlt.
+                setc al
+                movzx eax, al
+                xor edx, edx
+                ret
+
+            .global ross_vmclear
+            ross_vmclear:
+                push rdi
+                vmclear qword ptr [rsp]
+                setc al
+                setz ah
+                movzx eax, al
+                movzx edx, ah
+                shl edx, 1
+                or eax, edx
+                add rsp, 8
+                ret
+
+            .global ross_vmptrld
+            ross_vmptrld:
+                push rdi
+                vmptrld qword ptr [rsp]
+                setc al
+                setz ah
+                movzx eax, al
+                movzx edx, ah
+                shl edx, 1
+                or eax, edx
+                add rsp, 8
+                ret
+
+            .global ross_vmx_durchlauf
+            ross_vmx_durchlauf:
+                pushfq
+                cli
+                push rbp
+                push rbx
+                mov qword ptr [rip+lauf_rueck_rsp], rsp
+                mov rdi, qword ptr [rip+ROSS_LAUF+8]
+                vmlaunch
+                setc al
+                setz ah
+                movzx eax, al
+                movzx edx, ah
+                shl edx, 1
+                or eax, edx
+                add eax, 8
+                jmp ross_vmx_rueckweg
+
+            .global ross_trampolin
+            ross_trampolin:
+                // Aufrufregel: vor dem `call` ist der Stapel 16-gereiht
+                // (WIRT_STAPEL ist align(16), die Spitze +4096 ebenso) —
+                // die Rueckadresse schiebt ihn auf die verlangte Lage 8.
+                call ross_vm_ausstieg
+                test eax, eax
+                jz  1f
+                // Handler-Stopp: der Lauf ist gewollt zu Ende — Ross
+                // verlaesst das Trampolin mit der Erfolgskenn 0.
+                xor eax, eax
+                jmp ross_vmx_rueckweg
+            1:
+                vmresume
+                setc al
+                setz ah
+                movzx eax, al
+                movzx edx, ah
+                shl edx, 1
+                or eax, edx
+                add eax, 16
+                jmp ross_vmx_rueckweg
+
+            ross_vmx_rueckweg:
+                mov rsp, qword ptr [rip+lauf_rueck_rsp]
+                pop rbx
+                pop rbp
+                popfq
+                ret
+
+            .bss
+            .p2align 4
+            .global ROSS_LAUF
+            ROSS_LAUF: .zero 16
+            lauf_rueck_rsp: .zero 8
+            "#
+        );
+
+        extern "sysv64" {
+            /// Der Laufblock des Trampolins: [0] = VMCS-Adresse,
+            /// [1] = Postkasten-Adresse (der Gast-Input als RDI).
+            static mut ROSS_LAUF: [u64; 2];
+            fn ross_vmwrite(feld: u64, wert: u64) -> u64;
+            fn ross_vmread(feld: u64, ausgang: *mut u64) -> u64;
+            fn ross_vmclear(adr: u64) -> u64;
+            fn ross_vmptrld(adr: u64) -> u64;
+            fn ross_vmx_durchlauf() -> u64;
+            fn ross_trampolin();
+        }
+
+        /// Ein Herzschlag wert — der Ausstiegs-Haelter schreibt, der
+        /// Lauf-Bericht liest (eindrahtig, Interrupts aus).
+        #[derive(Clone, Copy)]
+        struct Lauf {
+            fenster: u64,
+            ausaege: u64,
+            grund: u64,
+            /// Der rohe Ausstiegsgrund samt Kappe: Bit 31 zeigt eine
+            /// gescheiterte Einlasspruefung der Hardware, der Rest nennt
+            /// den Grund — beides zusammen scheidet Wirtspruefung von
+            /// Hardwarepruefung.
+            roh: u64,
+            meldung: u64,
+            takt_vorher: u64,
+            takt_zuletzt: u64,
+            beweis: u64,
+        }
+
+        const LAUF_ANFANG: Lauf = Lauf {
+            fenster: 0,
+            ausaege: 0,
+            grund: 0,
+            roh: 0,
+            meldung: 0,
+            takt_vorher: u64::MAX,
+            takt_zuletzt: 0,
+            beweis: 0,
+        };
+
+        static mut LAUF: Lauf = LAUF_ANFANG;
+
+        /// Der Wirt-Stapel fuer den Uebergang: 4 KiB, 16 gereiht — die
+        /// Stackspitze liegt an seinem Ende, die Ausrichtung passt fuer
+        /// den `call` ins Rust.
+        #[repr(align(16))]
+        struct Stapel {
+            feld: [u64; 512],
+        }
+
+        static WIRT_STAPEL: Stapel = Stapel { feld: [0; 512] };
+
+        /// Kr0 und Kr3 lesen — der Wirtszustand kommt vom lebenden CPU,
+        /// nie aus einem Buch.
+        fn kr0_lesen() -> u64 {
+            let wert: u64;
+            unsafe {
+                core::arch::asm!("mov {wert}, cr0", wert = lateout(reg) wert);
+            }
+            wert
+        }
+
+        fn kr3_lesen() -> u64 {
+            let wert: u64;
+            unsafe {
+                core::arch::asm!("mov {wert}, cr3", wert = lateout(reg) wert);
+            }
+            wert
+        }
+
+        /// GDTR-Basis — der Ausgang laedt sie aus dem VMCS wieder
+        /// (SDM 22.2.4), darum muss Ross die echte Zahl hineingeben.
+        fn gdtr_basis() -> u64 {
+            let mut speicher = [0u8; 10];
+            unsafe {
+                core::arch::asm!("sgdt [rdi]", in("rdi") speicher.as_mut_ptr());
+                u64::from_le_bytes(speicher[2..10].try_into().unwrap())
+            }
+        }
+
+        /// IDTR-Basis — dasselbe Recht wie dem GDTR; ohne die echte Zahl
+        /// traefe der erste Takt nach dem Gastlauf Muell statt die
+        /// Firmware-Tabelle.
+        fn idtr_basis() -> u64 {
+            let mut speicher = [0u8; 10];
+            unsafe {
+                core::arch::asm!("sidt [rdi]", in("rdi") speicher.as_mut_ptr());
+                u64::from_le_bytes(speicher[2..10].try_into().unwrap())
+            }
+        }
+
+        /// Der Wirt-PAT kommt von der Firmware mit Typfeldern 0x07 an
+        /// zwei Stellen — auf Intel sind die Typen 2, 3 und 7 reserviert,
+        /// und L0 (KVM) verwirft jeden Gasteinlass mit LOAD_PAT-Bit, der
+        /// ein reserviertes Feld traegt (kvm_pat_valid in der
+        /// Gastzustandspruefung, vor jeder UG-Ausnahme). Fuer den Gast
+        /// zaehlt an diesen Stellen derselbe Deckel wie fuer den Wirt —
+        /// UC — also wird jedes reservierte Feld auf 6 (UC) gesetzt.
+        fn gast_pat_rein(pat: u64) -> u64 {
+            let mut ausgang = 0u64;
+            for i in 0..8 {
+                let feld = (pat >> (i * 8)) & 0xFF;
+                let heil = match feld & 7 {
+                    2 | 3 | 7 => 6,
+                    _ => feld,
+                };
+                ausgang |= u64::from(heil as u8) << (i * 8);
+            }
+            ausgang
+        }
+
+        /// Die Wirt-Selector, wie sie im Augenblick des VMLAUNCH gelten —
+        /// der Ausgang des VMCS laedt genau diese Werte.
+        fn selektoren_lesen() -> (u16, u16, u16, u16, u16, u16, u16) {
+            let cs: u16;
+            let ss: u16;
+            let ds: u16;
+            let es: u16;
+            let fs: u16;
+            let gs: u16;
+            let tr: u16;
+            unsafe {
+                core::arch::asm!(
+                    "mov {cs:x}, cs",
+                    "mov {ss:x}, ss",
+                    "mov {ds:x}, ds",
+                    "mov {es:x}, es",
+                    "mov {fs:x}, fs",
+                    "mov {gs:x}, gs",
+                    "str {tr:x}",
+                    cs = lateout(reg) cs,
+                    ss = lateout(reg) ss,
+                    ds = lateout(reg) ds,
+                    es = lateout(reg) es,
+                    fs = lateout(reg) fs,
+                    gs = lateout(reg) gs,
+                    tr = lateout(reg) tr,
+                );
+            }
+            (cs, ss, ds, es, fs, gs, tr)
+        }
+
+        /// Der Ausstiegs-Haelter: vom Trampolin gerufen, Interrupts aus,
+        /// noch in der VMX-Root. Rueckgabe 0 = Gast weiter, 1 = Stopp.
+        /// Er selbst ruft nie die Konsole — Berichte sammeln im Laufblock
+        /// und werden nach dem Lauf geschrieben.
+        #[unsafe(no_mangle)]
+        extern "C" fn ross_vm_ausstieg() -> u64 {
+            unsafe {
+                let lauf = &mut *core::ptr::addr_of_mut!(LAUF);
+                let mut roh = 0u64;
+                if ross_vmread(rosshyp::vmcs::vmcs_feld::AUSE_GRUND as u64, &mut roh) != 0 {
+                    lauf.grund = 0xFFFF_FFFF;
+                    return 1;
+                }
+                let grund = roh & 0xFFFF;
+                lauf.ausaege += 1;
+                lauf.grund = grund;
+                lauf.roh = roh;
+                if grund == 52 {
+                    // Vorwegnahme-Timer: jetzt darf der Herzschlag gelesen
+                    // werden. Der Postkasten ist cache-kritisch — erst
+                    // zurueckschreiben und entwaelzen (wbinvd), damit keine
+                    // alte Zeile lugt: der Gast schreibt uncached, der Wirt
+                    // wuerde sonst seine eigene Fuellung von vorhin treffen.
+                    core::arch::asm!("wbinvd", options(nostack));
+                    let taktptr = lauf.fenster as *mut u64;
+                    let takt = taktptr.add(4).read_volatile();
+                    lauf.takt_zuletzt = takt;
+                    if lauf.takt_vorher == u64::MAX {
+                        // Erster Ausstieg: gleich folgt die Neufuellung des
+                        // Postkastens, die den Takt auf Null setzt. Gemerkt
+                        // wird eben diese Null — der zweite Ausstieg prueft
+                        // dann echtes Wachstum gegen den Neuansatz, nicht
+                        // gegen den Zaehlerstand vor dem Zuruecksetzen.
+                        lauf.takt_vorher = 0;
+                    } else {
+                        // Zweiter Ausstieg: nur ein Wachstum ueber die
+                        // Null der Neufuellung beweist, dass der Gast
+                        // zwischen den Ausstiegen wirklich lief.
+                        lauf.beweis = u64::from(takt > lauf.takt_vorher);
+                        return 1;
+                    }
+                    // Postkasten fuellen (Zauber + Herz, Rest null), in den
+                    // Speicher zurueckschreiben, Timer neu stellen.
+                    taktptr.write_volatile(rosshyp::ZAUBER);
+                    taktptr.add(1).write_volatile(1);
+                    taktptr.add(2).write_volatile(0);
+                    taktptr.add(3).write_volatile(0);
+                    taktptr.add(4).write_volatile(0);
+                    core::arch::asm!("wbinvd", options(nostack));
+                    if ross_vmwrite(
+                        rosshyp::vmcs::vmcs_feld::PREEMPTION_TAKT as u64,
+                        0x00FF_FFFF,
+                    ) != 0
+                    {
+                        return 1;
+                    }
+                    return 0;
+                }
+                if grund == 12 {
+                    // HLT: der Gast ist fertig — Herzschlag ein letztes Mal
+                    // nachzaehlen, ehrlich benennen. Der Demo-Gast HLTet
+                    // schon vor dem ersten Timer-Ausstieg; dann ist der
+                    // Ansatz die Null der Vorfuellung, nicht das MAX des
+                    // nie gesehenen Timers.
+                    core::arch::asm!("wbinvd", options(nostack));
+                    let taktptr = lauf.fenster as *mut u64;
+                    let takt = taktptr.add(4).read_volatile();
+                    let vorher = if lauf.takt_vorher == u64::MAX {
+                        0
+                    } else {
+                        lauf.takt_vorher
+                    };
+                    if takt > vorher {
+                        lauf.beweis = 1;
+                    }
+                    lauf.takt_zuletzt = takt;
+                    return 1;
+                }
+                // Alles andere: benennen, Ausstiegs-Qualifikation lesen
+                // (Grund 33 traegt darin den Folgecode der
+                // Einlasspruefung), anhalten — nie blind weiter.
+                let mut meldung = 0u64;
+                ross_vmread(rosshyp::vmcs::vmcs_feld::AUSE_QUALIFIK as u64, &mut meldung);
+                lauf.meldung = meldung;
+                1
+            }
+        }
+
+        /// Das Ruestzeug des Gastlaufs — alle Seiten, die unter der
+        // 1-GiB-Kappe liegen muessen (EPT und Tafeln wohnen darunter, der
+        /// ganze Uebergang auch).
+        struct Ruestzeug {
+            vmxon: u64,
+            vmcs: u64,
+            blaetter: u64,
+            tafel: u64,
+            ept_basis: u64,
+            bilder: u64,
+            fenster: u64,
+        }
+
+        /// Der Postkasten wohnt auf einer 2-MiB-Stufe, damit die EPT ihn
+        /// als ganzes UC-Blatt ueberlagern kann. Kandidaten sind frei
+        /// waelzbareadressen — ist eine besetzt, nimmt Ross die naechste.
+        const FENSTER_KANDIDATEN: [u64; 3] = [0x0800_0000, 0x1000_0000, 0x2000_0000];
+        /// RAM-Deckel der EPT: alles darunter WB (Code, Daten, Tafeln).
+        const RAM_BIS: u64 = 3 << 30;
+        /// Raum-Deckel der EPT: darueber UC (Bildstreifen, Geratefenster,
+        /// Firmware hoch oben) — der Wirt braucht in der Root beides.
+        const RAUM_BIS: u64 = 64 << 30;
+        /// Seiten fuer eine Tafel ueber `RAUM_BIS`: PML4 + eine PDPT-Seite
+        /// je 512 GiB + eine PD-Seite je GiB-Rahmen.
+        const TAFEL_SEITEN: usize =
+            1 + ((RAUM_BIS / (1 << 30) + 511) / 512) as usize + (RAUM_BIS / (1 << 30)) as usize;
+
+        /// Ein Herzschlag wert frischen Speicher unter der Kappe — jede
+        /// Allokation beim rechten Namen gemeldet, keine still.
+        fn seiten_unten(
+            bs: &BootServices,
+            anzahl: usize,
+            wer: &str,
+        ) -> Result<u64, alloc::string::String> {
+            bs.allocate_pages(
+                AllocateType::MaxAddress(0x3FFF_FFFF),
+                MemoryType::LOADER_DATA,
+                anzahl,
+            )
+            .map_err(|_| alloc::format!("{wer}: {anzahl} Seiten unter der Kappe nicht_allocierbar"))
+        }
+
+        /// Das Ruestzeug holen: Seiten belegen, Postkasten auf einer
+        /// 2-MiB-Stufe suchen, alles nullen, was der CPU sehen wird.
+        fn ruestzeug_holen(bs: &BootServices) -> Result<Ruestzeug, alloc::string::String> {
+            let vmxon = seiten_unten(bs, 2, "VMXON-/VMCS-Bereich")?;
+            let blaetter = seiten_unten(bs, 2, "Gast-Blatt")?;
+            let tafel = seiten_unten(bs, TAFEL_SEITEN, "Gast-Seitentafel")?;
+            let ept_basis = seiten_unten(bs, TAFEL_SEITEN, "EPT-Bild")?;
+            let bilder = seiten_unten(bs, 3, "Bitmap-Seiten")?;
+            let fenster = FENSTER_KANDIDATEN
+                .iter()
+                .find_map(|&ort| {
+                    bs.allocate_pages(AllocateType::Address(ort), MemoryType::LOADER_DATA, 1)
+                        .ok()
+                })
+                .ok_or_else(|| {
+                    alloc::string::String::from("Postkasten: keine freie 2-MiB-Stufe")
+                })?;
+            unsafe {
+                core::ptr::write_bytes(bilder as *mut u8, 0, 3 * 4096);
+            }
+            Ok(Ruestzeug {
+                vmxon,
+                vmcs: vmxon + 4096,
+                blaetter,
+                tafel,
+                ept_basis,
+                bilder,
+                fenster,
+            })
+        }
+
+        /// M6-1b(3): der Gastlauf. Das VMCS wird aus dem Fuellplan gebaut,
+        /// VMLAUNCH treibt den Demo-Gast, und der Vorwegnahme-Timer hebt
+        /// nach spaetestens zwei Ausstiegen den Herzschlag aus dem
+        /// Postkasten. Fehlschlaege werden benannt; der Rechner kehrt in
+        /// den Zustand der Sonde zurueck — der Boot kippt nie.
+        fn gast_versuch(bs: &BootServices, f: &Faehigkeiten, saetze: &SteuerSaetze) {
+            let Some(gast) = super::disks::datei_lesen(bs, "/guest.bin") else {
+                uefi::println!(
+                    "Ross meldet Gast-Absage: /guest.bin nicht in der Btrfs-Root — VMLAUNCH vertagt."
+                );
+                return;
+            };
+            // Plausibilitaetspruefung gegen den Wortlaut des Zweitbaus
+            // (scripts/mkguest.py): 38 Byte, erste Instruktion ist
+            // `mov qword ptr [rdi+8], 1` = ART = Herz (48 C7 47 08),
+            // die letzte ist das unerreichte hlt (F4). Ein Bild, das
+            // nicht so beginnt, landet nie im Gast-RIP.
+            if gast.len() != 38 || gast[..4] != [0x48, 0xC7, 0x47, 0x08] || gast[37] != 0xF4 {
+                uefi::println!(
+                    "Ross meldet Gast-Absage: Bild unplausibel ({} Bytes) — VMLAUNCH vertagt.",
+                    gast.len()
+                );
+                return;
+            }
+            let r = match ruestzeug_holen(bs) {
+                Ok(r) => r,
+                Err(wort) => {
+                    uefi::println!("Ross meldet Gast-Absage: {wort}.");
+                    return;
+                }
+            };
+            unsafe {
+                // Beide Bereiche erst voellig nullen — KVM liest beim
+                // VMPTRLD auch das Wort hinter der Kennung als
+                // Schatten-VMCS-Anzeiger, und die Vergabe loescht nicht.
+                core::ptr::write_bytes(r.vmxon as *mut u8, 0, 4096);
+                core::ptr::write_bytes(r.vmcs as *mut u8, 0, 4096);
+                (r.vmxon as *mut u32).write_volatile(f.vmcs_kennung);
+                (r.vmcs as *mut u32).write_volatile(f.vmcs_kennung);
+                core::ptr::write_bytes(r.blaetter as *mut u8, 0, 0x2000);
+                core::ptr::copy_nonoverlapping(gast.as_ptr(), r.blaetter as *mut u8, gast.len());
+            }
+            let altes_kr4 = kr4_lesen();
+            kr4_schreiben(altes_kr4 | (1 << 13));
+            if vmxon_auf(r.vmxon) != 0 {
+                uefi::println!("Ross meldet Gast-Absage: VMXON fuer den Gastlauf fehlgeschlagen.");
+                kr4_schreiben(altes_kr4);
+                return;
+            }
+            // Immer zurueck in die Nicht-Root — auch auf jedem Fehlweg.
+            let ausstieg = |wort: alloc::string::String| {
+                vmxoff();
+                kr4_schreiben(altes_kr4);
+                uefi::println!("Ross meldet Gast-Absage: {wort}.");
+            };
+            if unsafe { ross_vmclear(r.vmcs) } != 0 {
+                ausstieg("VMCLEAR abgelehnt".into());
+                return;
+            }
+            let kenn = unsafe { ross_vmptrld(r.vmcs) };
+            if kenn != 0 {
+                // Kenn 1 = CF, 2 = ZF (VMfailInvalid: Kennung, Ausrichtung
+                // oder Kappe), 3 = beides.
+                ausstieg(alloc::format!("VMPTRLD abgelehnt (Kenn {kenn})"));
+                return;
+            }
+            // Der Wirtszustand wird JETZT gelesen — nach dem Kr4-VMXE,
+            // damit die Pflichtbit des Gast-VMCS zur Wahrheit passt.
+            let wirt_kr0 = kr0_lesen();
+            let wirt_kr3 = kr3_lesen();
+            let wirt_kr4 = kr4_lesen();
+            let wirt_efer = lies_msr(0xC000_0080);
+            let wirt_pat = lies_msr(0x277);
+            let wirt_fs_basis = lies_msr(0xC000_0100);
+            let wirt_gs_basis = lies_msr(0xC000_0101);
+            let (cs, ss, ds, es, fs, gs, tr) = selektoren_lesen();
+            let ept = match Ept::baue(r.ept_basis, RAM_BIS, RAUM_BIS, &[r.fenster]) {
+                Ok(e) => e,
+                Err(g) => {
+                    ausstieg(alloc::format!("EPT-Bau {g:?}"));
+                    return;
+                }
+            };
+            if ept.seitenanzahl > TAFEL_SEITEN {
+                ausstieg("EPT-Bild ueberragt die bestellten Seiten".into());
+                return;
+            }
+            let gasttafel = match GastTafel::baue(r.tafel, RAUM_BIS) {
+                Ok(t) => t,
+                Err(g) => {
+                    ausstieg(alloc::format!("Gast-Tafel-Bau {g:?}"));
+                    return;
+                }
+            };
+            if gasttafel.seitenanzahl > TAFEL_SEITEN {
+                ausstieg("Gast-Tafel ueberragt die bestellten Seiten".into());
+                return;
+            }
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    ept.bild.as_ptr(),
+                    r.ept_basis as *mut u64,
+                    ept.bild.len(),
+                );
+                core::ptr::copy_nonoverlapping(
+                    gasttafel.bild.as_ptr(),
+                    r.tafel as *mut u64,
+                    gasttafel.bild.len(),
+                );
+            }
+            let betrieb = Betrieb {
+                saetze: *saetze,
+                eptp: Ept::zeiger(r.ept_basis),
+                gast_kr3: GastTafel::zeiger(r.tafel),
+                gast_rip: r.blaetter,
+                gast_stack_spitze: r.blaetter + 0x2000,
+                gast_pat: gast_pat_rein(wirt_pat),
+                wirt_kr0,
+                wirt_kr3,
+                wirt_kr4,
+                wirt_pat,
+                wirt_efer,
+                wirt_cs: cs,
+                wirt_ss: ss,
+                wirt_ds: ds,
+                wirt_es: es,
+                wirt_fs: fs,
+                wirt_gs: gs,
+                wirt_tr: tr,
+                wirt_fs_basis,
+                wirt_gs_basis,
+                wirt_gdtr_basis: gdtr_basis(),
+                wirt_idtr_basis: idtr_basis(),
+                wirt_rip: ross_trampolin as *const () as u64,
+                wirt_stack_spitze: core::ptr::addr_of!(WIRT_STAPEL.feld) as u64 + 4096,
+                preemption_wert: 0x00FF_FFFF,
+            };
+            let plan = match fuellplan(&betrieb, f) {
+                Ok(p) => p,
+                Err(g) => {
+                    ausstieg(alloc::format!("Fuellplan {g:?}"));
+                    return;
+                }
+            };
+            if let Err(g) = plan.pruefe_eingang() {
+                ausstieg(alloc::format!("Vorpruefung {g:?}"));
+                return;
+            }
+            // IO- und MSR-Bitmaps: drei Null-Seiten — der Demo-Gast soll
+            // weder an Ports noch an MSRs ruetteln, und die Einlasspruefung
+            // verlangt gueltige Adressen, wenn die Steuerbits sie nutzen.
+            let bitmaps = [
+                (u64::from(vmcs_feld::IO_BITMAP_A), r.bilder),
+                (u64::from(vmcs_feld::IO_BITMAP_B), r.bilder + 4096),
+                (u64::from(vmcs_feld::MSR_BITMAP), r.bilder + 8192),
+            ];
+            // Ein Anlauf genuegt: der Fuellplan schaerft die zweite Hand
+            // mit Bit 31 der ersten, wie KVMs `nested_cpu_has2` es
+            // verlangt — ohne dieses Bit liest der Wirt EPT und UG gar
+            // nicht, und jeder Einlass endete als „ungueltiger
+            // Gastzustand" (Grund 33, Folge 0). Beweis M6-1b(3): der
+            // Herzschlag waechst ueber zwei Ausstiege (Vorwegnahme-
+            // Timer, Grund 52).
+            let kenn: u64;
+            let lauf;
+            unsafe {
+                // VMCLEAR entlaedt den Startvermerk des letzten Ausstiegs,
+                // VMPTRLD setzt das VMCS wieder als aktuell — dann
+                // erzaehlt der Plan alle Felder neu.
+                if ross_vmclear(r.vmcs) != 0 {
+                    ausstieg("Anlauf: VMCLEAR abgelehnt".into());
+                    return;
+                }
+                if ross_vmptrld(r.vmcs) != 0 {
+                    ausstieg("Anlauf: VMPTRLD abgelehnt".into());
+                    return;
+                }
+                for (kod, wert) in plan.eintraege() {
+                    let vk = ross_vmwrite(u64::from(*kod), *wert);
+                    if vk != 0 {
+                        // Kenn 1 = CF (VMfailInvalid — kein aktuelles
+                        // VMCS), 2 = ZF (VMfailValid — Feldkodierung
+                        // reserviert oder verwaist), 3 = beides.
+                        ausstieg(alloc::format!(
+                            "Anlauf: VMWRITE bei Feld {kod:#010X} abgelehnt (Kenn {vk})"
+                        ));
+                        return;
+                    }
+                }
+                for (kod, ort) in bitmaps {
+                    let vk = ross_vmwrite(kod, ort);
+                    if vk != 0 {
+                        ausstieg(alloc::format!(
+                            "Anlauf: VMWRITE Bitmap {kod:#06X} abgelehnt (Kenn {vk})"
+                        ));
+                        return;
+                    }
+                }
+                // Selbsttest nach der Fuellung (Lehre aus M6-1b):
+                // VMWRITEs auf reservierte Feldendungen verwirft KVM
+                // still — dieser Abgleich holt jeden solchen Fehlwurf
+                // als genauen Feldbeleg zurueck.
+                for pflicht in [
+                    vmcs_feld::WIRT_TR,
+                    vmcs_feld::WIRT_KR0,
+                    vmcs_feld::WIRT_KR4,
+                    vmcs_feld::WIRT_EFER,
+                    vmcs_feld::WIRT_RIP,
+                ] {
+                    let Some(erwartet) = plan
+                        .eintraege()
+                        .iter()
+                        .find(|e| e.0 == pflicht)
+                        .map(|e| e.1)
+                    else {
+                        ausstieg(alloc::format!(
+                            "Anlauf: Selbsttest-Feld {pflicht:#010X} fehlt im Plan"
+                        ));
+                        return;
+                    };
+                    let mut gesehen = 0u64;
+                    let vk = ross_vmread(u64::from(pflicht), &mut gesehen);
+                    if vk != 0 || gesehen != erwartet {
+                        ausstieg(alloc::format!(
+                            "Anlauf: Selbsttest {pflicht:#010X}: VMCS zeigt {gesehen:#018X}, erwartet {erwartet:#018X} (Kenn {vk})"
+                        ));
+                        return;
+                    }
+                }
+                // Postkasten fuellen und in den Speicher zurueckholen,
+                // damit der Gast nicht auf einer Cache-Zeile alter
+                // Fuellung laeuft; Laufblock und Trampolin-Block laden.
+                *core::ptr::addr_of_mut!(LAUF) = Lauf {
+                    fenster: r.fenster,
+                    ..LAUF_ANFANG
+                };
+                let fk = r.fenster as *mut u64;
+                fk.write_volatile(rosshyp::ZAUBER);
+                fk.add(1).write_volatile(1);
+                fk.add(2).write_volatile(0);
+                fk.add(3).write_volatile(0);
+                fk.add(4).write_volatile(0);
+                core::arch::asm!("wbinvd", options(nostack));
+                let zeiger = core::ptr::addr_of_mut!(ROSS_LAUF);
+                (*zeiger)[0] = r.vmcs;
+                (*zeiger)[1] = r.fenster;
+                kenn = ross_vmx_durchlauf();
+                lauf = *core::ptr::addr_of!(LAUF);
+            }
+            uefi::println!(
+                "Ross meldet Anlauf: Kenn {kenn} roh {:#X} Grund {:#X} Folge {:#X} Beweis {}.",
+                lauf.roh,
+                lauf.grund,
+                lauf.meldung,
+                lauf.beweis
+            );
+            // Der Instruktions-Fehler wird VOR VMXOFF gelesen: ausserhalb
+            // der Root waere VMREAD verboten (#UD) und der Fehlerbericht
+            // wuerde selbst zum Absturz. Bei VMfailInvalid (ZF, kenn & 2)
+            // gibt es kein aktuelles VMCS — jedes VMREAD waere dort selbst
+            // ein #UD.
+            let irr = if kenn != 0 && kenn & 2 == 0 {
+                let mut wert = 0u64;
+                unsafe {
+                    ross_vmread(u64::from(vmcs_feld::BEFEHLS_FEHLER), &mut wert);
+                }
+                wert
+            } else {
+                0
+            };
+            vmxoff();
+            kr4_schreiben(altes_kr4);
+            if kenn != 0 {
+                let was = if kenn <= 11 { "VMLAUNCH" } else { "VMRESUME" };
+                uefi::println!(
+                    "Ross meldet {was}-Fehler (Kenn {kenn}, Instruktionsfehler {irr:#X}) — Gastlauf nicht angetreten."
+                );
+                return;
+            }
+            let grund_wort = match lauf.grund {
+                0 => alloc::format!("EPT-Verletzung (Meldung {:#X})", lauf.meldung),
+                12 => "HLT".into(),
+                33 => alloc::format!(
+                    "Einlassfehler: ungültiger Gastzustand (Folge {:#X})",
+                    lauf.meldung
+                ),
+                52 => "Vorwegnahme-Timer".into(),
+                0xFFFF_FFFF => "VMREAD-Fehler".into(),
+                g => alloc::format!(
+                    "Grund {g} (Meldung {:#X}, roh {:#X})",
+                    lauf.meldung,
+                    lauf.roh
+                ),
+            };
+            uefi::println!(
+                "Ross meldet Gast-Ausstieg: {} Ausstaege, zuletzt {grund_wort}.",
+                lauf.ausaege
+            );
+            if lauf.beweis == 1 {
+                uefi::println!(
+                    "Ross meldet Gast-Schlag: Takt {} -> {} — der Herzschlag wuchs ueber zwei Ausstaege.",
+                    lauf.takt_vorher, lauf.takt_zuletzt
+                );
+            } else {
+                uefi::println!(
+                    "Ross meldet: kein Gast-Schlag sichtbar (Takt {} -> {}).",
+                    lauf.takt_vorher,
+                    lauf.takt_zuletzt
+                );
             }
         }
 
@@ -401,25 +1143,37 @@ mod efi {
                         f.ept_wb,
                         m.merkmale & 0b111
                     );
-                    match SteuerSaetze::demo(&m) {
-                        Ok(s) => uefi::println!(
-                            "VMX-Sonde (M6-1): Steuerpaare — nadel {:#X} trieb {:#X} \
-                             zweit {:#X} aus {:#X} ein {:#X} — EPT-Bahn steht.",
-                            s.nadel,
-                            s.trieb,
-                            s.trieb_zweitens,
-                            s.ause,
-                            s.ein
-                        ),
-                        Err(g) => {
-                            uefi::println!("VMX-Sonde (M6-1): Absage — {g:?}")
+                    let saetze = match SteuerSaetze::demo(&m) {
+                        Ok(s) => {
+                            uefi::println!(
+                                "VMX-Sonde (M6-1): Steuerpaare — nadel {:#X} trieb {:#X} \
+                                 zweit {:#X} aus {:#X} ein {:#X} — EPT-Bahn steht.",
+                                s.nadel,
+                                s.trieb,
+                                s.trieb_zweitens,
+                                s.ause,
+                                s.ein
+                            );
+                            Some(s)
                         }
-                    }
+                        Err(g) => {
+                            uefi::println!("VMX-Sonde (M6-1): Absage — {g:?}");
+                            None
+                        }
+                    };
                     // M6-1b(2): hat die Deutung alles gesagt, darf Ross
                     // in die VMX-Root eintreten — und verlaesst sie im
                     // selben Zug wieder. Der Versuch kann nur scheitern
                     // oder gelingen, nie den Boot kippen lassen.
-                    vmxon_versuch(bs, &f);
+                    // M6-1b(3): steht die Root, folgt der Gastlauf — das
+                    // VMCS wird aus dem Fuellplan gefuellt, VMLAUNCH treibt
+                    // den Demo-Gast, und der Vorwegnahme-Timer hebt den
+                    // Herzschlag aus dem Postkasten.
+                    if vmxon_versuch(bs, &f) {
+                        if let Some(s) = &saetze {
+                            gast_versuch(bs, &f, s);
+                        }
+                    }
                 }
                 Err(g) => uefi::println!("VMX-Sonde (M6-1): Absage — {g:?}"),
             }

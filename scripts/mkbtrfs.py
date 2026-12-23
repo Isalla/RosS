@@ -282,6 +282,14 @@ TON = ton_wav()
 # rossvideo/testfixtures liegen. Der Ross-Decoder muss sie treffen.
 import mkmjpeg  # noqa: E402
 
+# M6-1b: der Ross-Demo-Gast (scripts/mkguest.py) — ein flaches
+# 64-Bit-Langmode-Binärbild, das der Zweitbau hier als Inline-Datei
+# /guest.bin (Inode 272) ins Bild webt. Der Kernel liest es ueber den
+# geprüften rossbtrfs-Weg und schlägt es auf ein eigenes Blatt.
+import mkguest  # noqa: E402
+
+GAST = mkguest.bau()
+
 FILM = [mkmjpeg.jpeg(64, 48, mkmjpeg.balken(i * 8, 64, 48)) for i in range(3)]
 
 # M3-7: das login.wav — der Greeting-Klang, den der Player nach gelungener
@@ -313,6 +321,7 @@ fs_eintraege = [
     ((256, T_DIR_ITEM, name_hash(b"film-0.jpg")), dir_item(262, b"film-0.jpg")),
     ((256, T_DIR_ITEM, name_hash(b"film-1.jpg")), dir_item(263, b"film-1.jpg")),
     ((256, T_DIR_ITEM, name_hash(b"film-2.jpg")), dir_item(264, b"film-2.jpg")),
+    ((256, T_DIR_ITEM, name_hash(b"guest.bin")), dir_item(272, b"guest.bin")),
     ((256, T_DIR_INDEX, 1), dir_item(256, b".")),
     ((256, T_DIR_INDEX, 2), dir_item(256, b"..")),
     ((256, T_DIR_INDEX, 3), dir_item(257, b"unter")),
@@ -322,6 +331,7 @@ fs_eintraege = [
     ((256, T_DIR_INDEX, 7), dir_item(262, b"film-0.jpg")),
     ((256, T_DIR_INDEX, 8), dir_item(263, b"film-1.jpg")),
     ((256, T_DIR_INDEX, 9), dir_item(264, b"film-2.jpg")),
+    ((256, T_DIR_INDEX, 13), dir_item(272, b"guest.bin")),
     ((257, T_INODE, 0), inode(S_IFDIR | 0o755, 4096, 2)),
     ((257, T_INODE_REF, 256), inode_ref(1, b"unter")),
     ((257, T_DIR_ITEM, name_hash(b"..")), dir_item(256, b"..")),
@@ -351,6 +361,9 @@ fs_eintraege = [
     ((260, T_INODE, 0), inode(S_IFREG | 0o644, len(TIEF), 1)),
     ((260, T_INODE_REF, 257), inode_ref(3, b"tief.txt")),
     ((260, T_EXTENT_DATA, 0), file_extent_inline(TIEF)),
+    ((272, T_INODE, 0), inode(S_IFREG | 0o644, len(GAST), 1)),
+    ((272, T_INODE_REF, 256), inode_ref(13, b"guest.bin")),
+    ((272, T_EXTENT_DATA, 0), file_extent_inline(GAST)),
 ]
 
 chunk_eintraege = [

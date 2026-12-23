@@ -37,6 +37,13 @@ TIMEOUT=40
 [[ "${1:-}" == "--timeout" ]] && TIMEOUT="$2"
 BOOTWAIT=$(( TIMEOUT > 15 ? TIMEOUT - 10 : 10 ))
 
+# M6-Schalter für sämtliche QEMU-Aufrufe: ROSS_KVM=1 bedeutet echtes KVM
+# mit durchgereichtem VMX; ohne Schalter bleibt die frühere TCG-Basis.
+QEMU_MASCHINE=(-machine q35)
+if [[ "${ROSS_KVM:-0}" == "1" ]]; then
+  QEMU_MASCHINE=(-machine q35,accel=kvm -cpu host,+vmx)
+fi
+
 echo "== Kernel bauen (uefi-Target, .tools-Toolchain) =="
 "$CARGO_HOME/bin/cargo" build --release --target x86_64-unknown-uefi \
   -p ross-kernel --features efi 2>&1 | tail -1
@@ -87,15 +94,11 @@ rm -f "$BOOT/serial.log" "$BOOT/serial-1.log" "$BOOT/serial-2.log" "$BOOT/serial
 boot_durchlauf() {
   local name="$1" screenshot="$2"
   local qmp="unix:$BOOT/qmp.sock,server=on,wait=off"
-  # M6-Schalter: mit ROSS_KVM=1 laufen die Haupt-Triebe unter KVM mit
-  # -cpu host,+vmx — der Gast sieht VMX und die M6-1-Sonde meldet echte
-  # Capability-Zahlen. Ohne Schalter bleibt alles auf der TCG-Basis der
-  # frueheren Beweise.
-  local maschine_schalter="-machine q35"
-  [[ "${ROSS_KVM:-0}" == "1" ]] && maschine_schalter="-machine q35,accel=kvm -cpu host,+vmx"
+  # M6-Schalter: ROSS_KVM=1 läuft unter KVM mit -cpu host,+vmx.
+  # Die gemeinsame QEMU_MASCHINE gilt auch für alle späteren Durchläufe.
   "$PREFIX/usr/bin/qemu-system-x86_64" \
     -L "$PREFIX/usr/share/qemu" \
-    $maschine_schalter -m 256 -display none -vga std -no-reboot \
+    "${QEMU_MASCHINE[@]}" -m 256 -display none -vga std -no-reboot \
     -qmp "$qmp" \
     -serial file:"$BOOT/serial-$name.log" \
     -drive if=pflash,format=raw,readonly=on,file="$BOOT/OVMF_CODE_4M.fd" \
@@ -228,7 +231,7 @@ m4_qmp="unix:$BOOT/qmp.sock,server=on,wait=off"
 rm -f "$BOOT/qmp.sock"
 "$PREFIX/usr/bin/qemu-system-x86_64" \
   -L "$PREFIX/usr/share/qemu" \
-  -machine q35 -m 256 -display none -vga std -no-reboot \
+  "${QEMU_MASCHINE[@]}" -m 256 -display none -vga std -no-reboot \
   -qmp "$m4_qmp" \
   -serial file:"$BOOT/serial-m4.log" \
   -drive if=pflash,format=raw,readonly=on,file="$BOOT/OVMF_CODE_4M.fd" \
@@ -291,7 +294,7 @@ anmelde_durchlauf() {
   rm -f "$BOOT/qmp.sock"
   "$PREFIX/usr/bin/qemu-system-x86_64" \
     -L "$PREFIX/usr/share/qemu" \
-    -machine q35 -m 256 -display none -vga "$vga" -no-reboot \
+    "${QEMU_MASCHINE[@]}" -m 256 -display none -vga "$vga" -no-reboot \
     -qmp "$qmp" \
     -serial file:"$BOOT/serial-$name.log" \
     -drive if=pflash,format=raw,readonly=on,file="$BOOT/OVMF_CODE_4M.fd" \
@@ -399,7 +402,7 @@ rescue_durchlauf() {
   rm -f "$BOOT/qmp.sock"
   "$PREFIX/usr/bin/qemu-system-x86_64" \
     -L "$PREFIX/usr/share/qemu" \
-    -machine q35 -m 256 -display none -vga std -no-reboot \
+    "${QEMU_MASCHINE[@]}" -m 256 -display none -vga std -no-reboot \
     -qmp "$qmp" \
     -serial file:"$BOOT/serial-$name.log" \
     -drive if=pflash,format=raw,readonly=on,file="$BOOT/OVMF_CODE_4M.fd" \
@@ -467,7 +470,7 @@ cp -f "$BOOT/login-disk.img" "$BOOT/sperrfilter-disk.img"
 rm -f "$BOOT/qmp.sock"
 "$PREFIX/usr/bin/qemu-system-x86_64" \
   -L "$PREFIX/usr/share/qemu" \
-  -machine q35 -m 256 -display none -vga std -no-reboot \
+  "${QEMU_MASCHINE[@]}" -m 256 -display none -vga std -no-reboot \
   -qmp "unix:$BOOT/qmp.sock,server=on,wait=off" \
   -serial file:"$BOOT/serial-sperrfilter.log" \
   -drive if=pflash,format=raw,readonly=on,file="$BOOT/OVMF_CODE_4M.fd" \
@@ -748,6 +751,7 @@ if grep -q "Long Mode erreicht" "$S1" \
   && grep -q "VMX-Sonde (M6-1):" "$S1" \
   && { [[ "${ROSS_KVM:-0}" != "1" ]] || grep -q "VMX-Sonde (M6-1): Steuerpaare" "$S1"; } \
   && { [[ "${ROSS_KVM:-0}" != "1" ]] || grep -q "Ross meldet VMXON geglueckt" "$S1"; } \
+  && { [[ "${ROSS_KVM:-0}" != "1" ]] || grep -q "Ross meldet Gast-Schlag" "$S1"; } \
   && grep -q "Desktop Hotplug: Kopf 'rossgpu' abgemeldet — 1 Fenster geborgen" "$S1" \
   && grep -q "Rueckgabe an die Konsole" "$S1" \
   && grep -q "auf Tastendruck" "$S1" \
@@ -796,7 +800,7 @@ if grep -q "Long Mode erreicht" "$S1" \
   && [ "$pixel_ok" = ja ] \
   && [ "$zweit_ok" = ja ] \
   && [ "$login_pixel" = ja ]; then
-  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet, A/B-Update-Bahn beweisen: Depot signiert, Slot B vorgemerkt, Versuch bestaetigt, Rueckfall auf Rettungsstand, Audio-Geraet per eigenem Treiber: Codec 1af4:0022 gefunden und Wiedergabe-DMA rollt (LPIB + Positionspuffer), Desktop (M3-3): rossdisplay-Rahmen auf echtem GOP zurueckgelesen, Startmenue auf echten Tastendruck geoeffnet, Goldring im Screenshot-Pixel bewiesen (Bildschirm: $BOOT/screen.png), Netzwerk (M3-4): IPv4/UDP-Datagramm per eigenem Treiber durch den echten Ring gedrahtet (DD quittiert), Medien (M3-5): ton.wav von der Btrfs-Root durch Decoder, Mischer und HDA-DMA gespielt (LPIB verzeichnet vollen Verzehr), Film (M3-6): drei JPEG-Blenden per eigenem Intra-Decoder, Blendenwechsel am Audio-Verzehrszaehler synchron, Filmkarte als letzter Blt im Screenshot-Pixel bewiesen, Anmeldung (M3-7): Zielplatte durch den Installer (Fluss + Kontentop) gebaut, Anschlagtafel gegen das Kontentop der State-Partition — Karte UND Konsole angemeldet, login.wav durch den HDA-DMA gespielt, Schlusskarte im Screenshot-Pixel bewiesen, fuenf Fehlschlaege verriegelt, Rescue (M3-8): Mini-Build als zweites EFI auf echtem Medium — haengende Lage erkannt, Inventur read-only gemountet, Sperrliste am Bild gelesen und Rollback B→A mit Ruecklesung bewiesen, Paketverwaltung (M3-9): Modulpakete von der Scheibe durch die Pruefkette — §10-Ablehnung mit lesbarem Grund, Konsent an der Karte per echter Taste (Pixel rueckgelesen) UND als Konsolenbefehl, Erststart-Waechter vor und nach dem Ja, ohne Antwort bleibt es zu, KI-Dienst (M4-8): volles GGUF-Bild (Python-Zweitbau) von der Scheibe als Redner aufgerichtet, POST /v1/chat/completions durch den eigenen Stapel — TCP-Lausch, HTTP-Leser, JSON-Endpunkt, Dienstpforte mit Consent und Vorwaertspfad — Antwort mit generierten Silben beim Wirt angekommen, Bildwerk (M5-1b): zweiter Kopf am eigenen Bochs-VBE-Treiber — echtes EDID gelesen, Maß verhandelt und nachgelesen, Doppel-Puffer-Wechsel am Zweitkopf-Pixel bewiesen, Multihead (M5-3): Kopf-Register im Compositor — Zweitkopf-Fenster auf der Streifen-Tapete, Koerper und Ring aus dem Linearspeicher zurueckgelesen, Hotplug-Bergung und Rueckgabe an die Konsole bewiesen, KI am Geraet (M5-4): chat.completion laeuft ueber die Compute-Schiene — die Maschine 'cpu-referenz' fuehrt jeden Schritt als Zug aus und die Antwort ist bitgleich zum direkten Pfad (Geraet-Maschine folgt mit M6), VMX-Sonde (M6-1a): Faehigkeits-MSRs (Basic, Steuer, EPT-Kappe, CR0/CR4-Rastungen) per rdmsr gelesen und von rosshyp gedeutet — Kennung, Groesse, EPT-Faehigkeit und Steuerpaare oder benannte Absage auf der Konsole, VMXON (M6-1b): Eintritt in die VMX-Root — Kennung ins VMXON-Blatt, Kr4.VMXE an, VMXON, VMXOFF, Kr4 zurueck — Beweiszeile auf der Konsole <<<"
+  echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet, A/B-Update-Bahn beweisen: Depot signiert, Slot B vorgemerkt, Versuch bestaetigt, Rueckfall auf Rettungsstand, Audio-Geraet per eigenem Treiber: Codec 1af4:0022 gefunden und Wiedergabe-DMA rollt (LPIB + Positionspuffer), Desktop (M3-3): rossdisplay-Rahmen auf echtem GOP zurueckgelesen, Startmenue auf echten Tastendruck geoeffnet, Goldring im Screenshot-Pixel bewiesen (Bildschirm: $BOOT/screen.png), Netzwerk (M3-4): IPv4/UDP-Datagramm per eigenem Treiber durch den echten Ring gedrahtet (DD quittiert), Medien (M3-5): ton.wav von der Btrfs-Root durch Decoder, Mischer und HDA-DMA gespielt (LPIB verzeichnet vollen Verzehr), Film (M3-6): drei JPEG-Blenden per eigenem Intra-Decoder, Blendenwechsel am Audio-Verzehrszaehler synchron, Filmkarte als letzter Blt im Screenshot-Pixel bewiesen, Anmeldung (M3-7): Zielplatte durch den Installer (Fluss + Kontentop) gebaut, Anschlagtafel gegen das Kontentop der State-Partition — Karte UND Konsole angemeldet, login.wav durch den HDA-DMA gespielt, Schlusskarte im Screenshot-Pixel bewiesen, fuenf Fehlschlaege verriegelt, Rescue (M3-8): Mini-Build als zweites EFI auf echtem Medium — haengende Lage erkannt, Inventur read-only gemountet, Sperrliste am Bild gelesen und Rollback B→A mit Ruecklesung bewiesen, Paketverwaltung (M3-9): Modulpakete von der Scheibe durch die Pruefkette — §10-Ablehnung mit lesbarem Grund, Konsent an der Karte per echter Taste (Pixel rueckgelesen) UND als Konsolenbefehl, Erststart-Waechter vor und nach dem Ja, ohne Antwort bleibt es zu, KI-Dienst (M4-8): volles GGUF-Bild (Python-Zweitbau) von der Scheibe als Redner aufgerichtet, POST /v1/chat/completions durch den eigenen Stapel — TCP-Lausch, HTTP-Leser, JSON-Endpunkt, Dienstpforte mit Consent und Vorwaertspfad — Antwort mit generierten Silben beim Wirt angekommen, Bildwerk (M5-1b): zweiter Kopf am eigenen Bochs-VBE-Treiber — echtes EDID gelesen, Maß verhandelt und nachgelesen, Doppel-Puffer-Wechsel am Zweitkopf-Pixel bewiesen, Multihead (M5-3): Kopf-Register im Compositor — Zweitkopf-Fenster auf der Streifen-Tapete, Koerper und Ring aus dem Linearspeicher zurueckgelesen, Hotplug-Bergung und Rueckgabe an die Konsole bewiesen, KI am Geraet (M5-4): chat.completion laeuft ueber die Compute-Schiene — die Maschine 'cpu-referenz' fuehrt jeden Schritt als Zug aus und die Antwort ist bitgleich zum direkten Pfad (Geraet-Maschine folgt mit M6), VMX-Sonde (M6-1a): Faehigkeits-MSRs (Basic, Steuer, EPT-Kappe, CR0/CR4-Rastungen) per rdmsr gelesen und von rosshyp gedeutet — Kennung, Groesse, EPT-Faehigkeit und Steuerpaare oder benannte Absage auf der Konsole, VMXON (M6-1b): Eintritt in die VMX-Root — Kennung ins VMXON-Blatt, Kr4.VMXE an, VMXON, VMXOFF, Kr4 zurueck — Beweiszeile auf der Konsole, Gastlauf (M6-1b): VMCS aus dem Fuellplan gefuellt (EPT 3 GiB WB / 64 GiB UC, Gast-Tafel, Vorwegnahme-Timer), VMLAUNCH in den Demo-Gast aus /guest.bin — der Herzschlag-Takt wuchs ueber zwei Ausstaege (Beweiszeile auf der Konsole) <<<"
 else
   echo ">>> Banner oder Selbsttest nicht gefunden — Kernel nicht korrekt gestartet <<<"
   exit 1

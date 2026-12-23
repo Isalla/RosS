@@ -72,12 +72,26 @@ pub struct SteuerSaetze {
 /// Bits aus dem Sourcespiegel (`vmx.h`).
 mod muster {
     /// Secondary-Controls aktivieren (primary, Bit 31 — vmx.h:
-    /// `CPU_BASED_ACTIVATE_SECONDARY_CONTROLS`).
+    /// `CPU_BASED_ACTIVATE_SECONDARY_CONTROLS` = `VMCS_CONTROL_BIT(
+    /// SEC_CONTROLS)` = `VMX_FEATURE_SEC_CONTROLS` = 31). Ohne dieses Bit
+    /// ignoriert der Wirt die gesamte Sekundärsteuerung des Gastes: KVM
+    /// verwirft EPT und `UNRESTRICTED_GUEST` stillschweigend (nested.c
+    /// `nested_cpu_has2` verlangt Bit 31 zuerst) und prüft den Gast auf
+    /// der Restricted-Guest-Bahn — der Anlauf endet als „ungültiger
+    /// Gastzustand". Lehre aus M6-1b(3): Bit 25 (TSC-Offsetting) war ein
+    /// Blindgänger, der alle Feldwerte gültig aussehen ließ.
     pub const TRIEB_ZWEIT_AKTIV: u32 = 1 << 31;
     /// HLT als Exit (primary, Bit 7) — der Gast darf den Wirt nie einfrieren.
     pub const TRIEB_HLT: u32 = 1 << 7;
     /// EPT (secondary, Bit 1 — vmx.h: `SECONDARY_EXEC_ENABLE_EPT`).
     pub const ZWEIT_EPT: u32 = 1 << 1;
+    /// Unbeschränkter Gast (secondary, Bit 7 — vmx.h:
+    /// `SECONDARY_EXEC_UNRESTRICTED_GUEST`): der Wirt prüft den
+    /// Gast-Zustand dann nicht mehr selbst durch (`nested.c
+    /// is_unrestricted_guest`), sondern verlässt sich auf die hardware-
+    /// eigene Einlassprüfung. Kostet nichts und nimmt Blindschleifen aus
+    /// der Gasteinlass-Prüfung — deshalb Wunsch, nie Pflicht.
+    pub const ZWEIT_UG: u32 = 1 << 7;
     /// VM-exit: host address-space size (64-Bit-Wirt, Bit 9).
     pub const AUSE_WIRT_GROESSE: u32 = 1 << 9;
     /// VM-exit: IA32_PAT und IA32_EFER laden (Bits 19/21).
@@ -93,10 +107,12 @@ mod muster {
 }
 
 impl SteuerSaetze {
-    /// Die Ross-Demo-Gast-Setzung: EPT trägt den Gast-Speicher, HLT und
-    /// Preemption holen den Gast zurück, Ein- und Ausgang sind 64 Bit.
-    /// Ist HLT-Exit nicht erlaubt (seltene Verschachtelung), fällt der
-    /// Wunsch ehrlich ohne ihn aus — alles andere bleibt Pflicht.
+    /// Die Ross-Demo-Gast-Setzung: EPT trägt den Gast-Speicher, die zweite
+    /// Hand ist mit Bit 31 der ersten Hand scharf geschaltet, UG ist
+    /// Wunsch, HLT und Preemption holen den Gast zurück, Ein- und Ausgang
+    /// sind 64 Bit. Ist HLT-Exit oder UG nicht erlaubt (seltene
+    /// Verschachtelung), fällt der Wunsch ehrlich ohne ihn aus — alles
+    /// andere bleibt Pflicht.
     pub fn demo(m: &MsrSatz) -> Result<SteuerSaetze, SteuerGrund> {
         let (nadel_msr, trieb_msr, ause_msr, ein_msr) = if super::faehigkeiten::echte_form(m) {
             (m.echt_nadel, m.echt_trieb, m.echt_ause, m.echt_ein)
@@ -113,7 +129,22 @@ impl SteuerSaetze {
         };
 
         let trieb_ziel = SteuerZiel::zerlege(trieb_msr);
-        let trieb_zweitens = SteuerZiel::zerlege(m.trieb_zweitens).setze(muster::ZWEIT_EPT)?;
+        // Die zweite Hand zwingt Bit 31 der ersten Hand: ohne
+        // `CPU_BASED_ACTIVATE_SECONDARY_CONTROLS` liest der Wirt die
+        // Sekundärsteuerung gar nicht (KVMs `nested_cpu_has2` prüft Bit 31
+        // zuerst) — EPT und UG wären Blindgänger.
+        let zweit_ziel = SteuerZiel::zerlege(m.trieb_zweitens);
+        let trieb_zweitens = match zweit_ziel.setze(muster::ZWEIT_EPT | muster::ZWEIT_UG) {
+            Ok(v) => v,
+            // UG ist Wunsch, keine Pflicht: fehlt es (seltene
+            // Verschachtelung), trägt der Gast als beschränkter Gast
+            // weiter — er ist IA-32e mit Seitenübersetzung und besteht
+            // damit die Zustandsprüfung des Wirts.
+            Err(SteuerGrund::Verboten(verbot)) if verbot & muster::ZWEIT_UG != 0 => {
+                zweit_ziel.setze(muster::ZWEIT_EPT)?
+            }
+            Err(f) => return Err(f),
+        };
         let wunsch = muster::TRIEB_ZWEIT_AKTIV | muster::TRIEB_HLT;
         let trieb = match trieb_ziel.setze(wunsch) {
             Ok(v) => v,

@@ -66,7 +66,8 @@ Daraus die fünf Ersatzungen, jeder Punkt eine Grenze, keine Ausrede:
    Stapel (rossnet: TCP, HTTP-Leser) — Beweis: Wirts-Server liefert
    Dateiliste und Bytes, der Explorer zeigt beides, das geladene Bild
    erscheint als Karte im Screenshot-Pixel. Samba/NFS sind Anträge mit
-   eigenen Paketen.
+   eigenen Paketen. Für die Update-Zustellung über diesen Mount gilt die
+   Festlegung im Abschnitt „M6-4 — Festlegung der Update-Zustellung".
 
 Und das M5-Erbe: die **Rechen-Maschine am Gerät** braucht ein echtes
 Rechen-Gerät — QEMU führt keines (M5-1-Entscheidung). Die Schiene
@@ -78,7 +79,7 @@ Antrag (M7/V2). Der Volltrieb nennt die Maschine ehrlich beim Namen.
 
 | # | Paket | Beweis |
 |---|-------|--------|
-| M6-1 ⏳ | **Hypervisor-Kern** (`rosshyp`, no_std): Capability-MSR-Leser (Fixtures aus der ersten Beweisboot-Serienausgabe), VMXON/VMCS-Layout, EPT-Bau, Exit-Grund-Tabelle, Postkasten-Protokoll; Kernel-Andock M6-1a ✅ (Beweislauf unter KVM, 2026-12-20); M6-1b: VMXON/VMXOFF ✅ (Beweislauf 2026-12-20), Rest: VM-Eintrag + Gast-Herzschlag | Host-Goldproben gegen MSR-Fixtures; Volltrieb (KVM-Lauf): Ross meldet VMXON geglückt und Gast schlägt |
+| M6-1 ✅ | **Hypervisor-Kern** (`rosshyp`, no_std): Capability-MSR-Leser (Fixtures aus der ersten Beweisboot-Serienausgabe), VMXON/VMCS-Layout, EPT-Bau, Exit-Grund-Tabelle, Postkasten-Protokoll; Kernel-Andock M6-1a ✅ (Beweislauf unter KVM, 2026-12-20); M6-1b ✅ (VMXON/VMXOFF 2026-12-20; VMCS gefüllt, VMLAUNCH + Gast-Schlag 2026-12-23) | Host-Goldproben gegen MSR-Fixtures; Volltrieb (KVM-Lauf): Ross meldet VMXON geglückt und Gast schlägt |
 | M6-2 ⏳ | **Gast-Vollbild**: Ross-Demo-Gast (langmode, Zweitbau), Framebuffer-Fenster, Compositor-Vollbildkarte mit Hotkey zurück (§102) | Gast-Streifen am Screenshot-Pixel, Rückweg am Desktop-Pixel |
 | M6-3 ⏳ | **Gast-Audio**: virtio-sound-Nachbau für den Gast, Treiber im Demo-Gast, PCM → `audio`-Port → HDA | LPIB-Verzehr eines Gast-Tons |
 | M6-4 ⏳ | **Cloud-Modul**: HTTP-Ordnermount im Explorer über rossnet | Liste + Bildbytes vom Wirts-Server, Pixel bewiesen |
@@ -108,7 +109,7 @@ und Steuerpaare. Fünf Lehren, jede im Code festgehalten:
    `0x16`/`0xFF`, Trieb `0x04006172`/`0xFFF9FFFE`, Ausgang
    `0x00036DFB`/`0x007FFFFF`, Eingang `0x000011FB`/`0x0000F3FF`,
    zweite Hand `0`/`0x06137BFF` — die Ross-Setzung heißt darauf
-   `nadel 0x56`, `trieb 0x840061F2`, `zweit 0x2`, `ause 0x2B6FFB`,
+   `nadel 0x56`, `trieb 0x060061F2`, `zweit 0x2`, `ause 0x2B6FFB`,
    `ein 0x13FB`; Basic-Kennung `0x11E57ED0`, VMCS-Größe 4096,
    EPT mit PWL4/2MiB/1GiB/WB, Sperre `0x5`.
 5. **Sonden-Disziplin.** Ohne VMX-Fahne in CPUID.1:ECX[5] rührt die Sonde
@@ -137,6 +138,111 @@ aus der rosshyp-Deutung vorn in beide geschrieben, `CR4.VMXE` gesetzt,
 
 Rest von M6-1b: VMCS mit dem Füllplan füllen, VMLAUNCH, der Demo-Gast
 (`scripts/mkguest.py`, 38 Byte) schlägt im Postkasten.
+
+### Die Gastzustands-Lehre (M6-1b(3), 2026-12-20, abgeschlossen 2026-12-23)
+
+Unter KVM scheiterte der Gasteinlass mit einem **synthetischen**
+Ausstieg Grund 33 (`INVALID_STATE`, Bit 31 = „Einlass fehlgeschlagen“) —
+die Ausstiegs-Qualifikation trägt den Folgecode der Einlassprüfung
+(`0` = Regelverstoß, `4` = VMCS-Verknüpfung). Sechs Regeln waren es,
+die Ross' Füllplan verletzte, die ersten vier aus dem laufenden KVM-Code
+(6.12.121) belegt, die letzten beiden durch Messung (Abtast-Matrix im
+Gast) gefunden — sie stehen in keiner Wirtsprüfung, nur im Prozessor:
+
+1. **PAE ist Pflicht — und PAE ist Bit 5.** `ia32e ⇒ CR4.PAE (0x20)`;
+   Ross' Wunsch trug irrtümlich Bit 3 (= DE) — die CR4-Tafel lautet
+   Bit 3 = DE, Bit 4 = PSE, Bit 5 = PAE, Bit 17 = PCIDE. KVM prüft
+   `vmcs12->guest_cr4 & X86_CR4_PAE` und synthetisiert bei Fehlen
+   Grund 33 mit Folge 0. Ross' `pruefe_eingang` prüft das jetzt.
+2. **Gast-CR4 ist verhandelt, nicht frei:** KVMs synthetisierte
+   CR4-Fixed-Bits (MSR 0x488/0x489) erlauben nur, was sein
+   Guest-CPUID kennt — Ross prüft den Gast-CR4 gegen die **gemessene**
+   Erlaubnis, nicht gegen Wunschlisten.
+3. **Der Gast-TR darf nicht unbenutzbar sein.** KVMs `tr_valid`
+   (vmx.c) verlangt im geschützten Modus Present, Typ 3 oder 11,
+   TI-Bit klar — der Wirt-TR-Ausweg (UEFI lädt keinen TR) gilt für
+   den Gast nicht: der Füllplan setzt jetzt Selektor 0x28 und
+   Zugriffsbyte 0x8B (P, Typ 0xB). In Long Mode lädt der Prozessor
+   den TR allein aus dem VMCS — ein GDT-Eintrag ist nicht nötig.
+   Ross' Vorprüfung lehnt einen unbrauchbaren Gast-TR seither ab,
+   bevor der Prozessor es tun kann.
+4. **Auch der Wirt-TR ist Pflicht — und die Kodierung ist die halbe
+   Miete, mit falscher Quelle die ganze.** `nested_vmx_check_host_state`
+   (nested.c) verwirft `vmcs12->host_tr_selector == 0` als VMfailValid
+   8; schreibt KVM den Feldwert zudem in vmcs02, verwirft die echte
+   Hardware den Einlass mit INVALID_STATE (33, Folge 0). Ross' Füllplan
+   schreibt den notfalls ersetzten Selektor (UEFI lädt den TR nie) seit
+   je unter 0x0C0C — und das ist richtig: der 16-Bit-Wirt-Bereich endet
+   beim TR 0x0C0C, **ein Wirt-LDTR existiert nicht**. Die Irrfahrt: ein
+   Abgleich mit dem GAST-Bereich (080C = LDTR, 080E = TR) legte die
+   Spiegelvermutung 0x0C0C = LDTR nahe, der "Fix" auf 0x0C0E schrieb auf
+   eine reservierte Endung — KVM verwirft solche VMWRITEs still — der
+   TR blieb 0 und VMLAUNCH brachte sauber Fehler 8. Lehre: Feldnamen
+   nur gegen dieselbe Region in KVMs `vmx.h` prüfen (dort
+   `HOST_TR_SELECTOR = 0x0c0c`), nie gegen analog benannte Nachbarn.
+   `pruefe_eingang` verlangt derweil einen Nichtnull-Selektor mit
+   klaren RPL/TI-Bits (`WirtTrFehlend`).
+5. **Die zweite Hand braucht Bit 31 der ersten.** Die Sekundär-
+    Steuerung (vmcs12-Feld 0x401E) gilt nur, wenn die Primärsteuerung
+    Bit 31 („Activate secondary controls") setzt — Ross'
+    `TRIEB_ZWEIT_AKTIV` saß auf Bit 25 (TSC-Offsetting). EPT und UG
+    waren Blindgänger: KVMs `nested_cpu_has2` prüft zuerst Bit 31 und
+    übersah die zweite Hand völlig. Fix: Bit 31, Zweitwert
+    `ZWEIT_EPT|ZWEIT_UG` (0x82); Pflicht `ZweitOhneAktivierung` hält
+    die Kopplung fest. Die Goldsetzung heißt seither
+    `trieb 0x840061F2`, `zweit 0x82`.
+6. **Reservierte Schranken — der Prozessor prüft still, KVM kopiert
+    nur.** Die Abtast-Matrix (zehn Feldstufen im Gast, jede mit
+    VMCS-Neuladen und Neu-Start) ließ Grund 33 Folge 0 überall
+    bestehen; gefunden hat sie erst die Schranken: GDTR/IDTR-Schranke
+    0xFFFF ist in IA-32e reserviert (`TafelSchrankeReserviert`), und
+    die Gegenprobe mit einzeln auf 0xFFFFFFFF gehobenen Schranken traf
+    **genau und nur die Gast-TSS-Schranke** — die sieben anderen
+    Segmenteschranken waren bei 0xFFFFFFFF harmlos. KVMs
+    `prepare_vmcs02_rare` kopiert alle Schranken unbedingt in vmcs02;
+    keine Wirtsprüfung kennt diese Regeln, nur der Einlass. Der Füll-
+    plan schreibt seither 0xFFFF für alle Gast-Segmenteschranken
+    (`TrGrenzeReserviert` sichert die TR-Schranke ab) — der reine
+    64-Bit-Gast wertet Schranken ohnehin nicht aus. Hygiene gleich mit:
+    die GAST-PDPTR-Felder (0x280A–0x2810) werden jetzt auf 0 gestellt,
+    damit nie VMCLEAR-hartes 0xFFFF…FF durch die unbedingte Kopie in
+    vmcs02 landet (sie waren nicht der Giftträger, gehören aber
+    geführt).
+
+**Beweis M6-1b(3) (2026-12-23, devki unter KVM 6.12.121):**
+`Ross meldet Anlauf: Kenn 0 roh 0x34 Grund 0x34 Folge 0x0 Beweis 1` —
+`Ross meldet Gast-Schlag: Takt 0 -> 554729827 — der Herzschlag wuchs
+ueber zwei Ausstaege.` Der Demo-Gast läuft unter echtem VMLAUNCH, der
+Vorwegnahme-Timer (Grund 52) hebt je Ausstieg den Takt im Postkasten;
+Protokoll `.tmp/ross/m6/v612/serial-matrix.log`. Damit ist M6-1b
+abgeschlossen: VMXON/VMXOFF, VMCS gefüllt, VMLAUNCH bewiesen,
+Gast-Herzschlag auf der Konsole.
+
+## M6-4 — Festlegung der Update-Zustellung (2026-12-20, vom Autor genehmigt)
+
+Was das Cloud-Modul später können soll: **Updates von einem separaten
+Server aufs Gerät**. Die Zustellung ist entschieden — nicht NFS/SMB,
+nicht FTP, sondern **HTTP über TCP (rossnets eigener Stapel)**.
+
+- **Das Manifest ist der Kern.** Auf dem Server liegt ein Manifest, das
+  jede auslieferbare Datei mit ihrer Version nennt. Der Client muss die
+  Bibliothek nicht durchstöbern. Ablauf eines Update-Laufs: Manifest
+  laden → lokal gegen die installierten Versionen abgleichen → nur die
+  Dateien mit Versionsunterschied laden (`GET` mit `Range`, absturz-
+  sicher fortsetzbar) → mit den bestehenden Signaturen und Prüfsummen
+  verifizieren und anwenden (M4-Bahn: A/B-Slot, Versuch, Rückfall — die
+  wechselt nur die Quelle, nicht die Mechanik).
+- **Der Server erzeugt das Manifest per stündlichem Cron** (ein Bau-
+  skript in `scripts/`). Das Manifest wird selbst signiert — sonst
+  trickst ein unterschobenes Manifest den Client zum Herunterladen.
+- **Protokollwahl:** HTTP/1.1 genügt (die Signatur trägt das Ver-
+  trauen, nicht der Kanal); HTTPS später als Option, kein Kriterium.
+  **FTP abgelehnt:** zwei Verbindungen, kein brauchbares Fortsetzen,
+  TLS umständlich — und kein Vorteil gegen HTTP. Als **Rettungspfad
+  dient TFTP über UDP** (seit M3-4 bewiesen): ein kaputter Slot zieht
+  sich damit sein Paket im LAN selbst.
+- **Vorarbeit in M6-4:** rossnet bekommt **TCP** (herausgefunden ist
+  bisher nur UDP) — HTTP braucht es, es gehört in den M6-4-Umfang.
 
 ## Beweismittel-Form
 

@@ -6,10 +6,11 @@
 //! Postkasten und Bildstreifen tragen UC **ohne** Ausführung — der Gast
 //! malt in Speicher, er springt nicht hinein.
 //!
-//! Die Tafel liegt als flaches Bild vor (PML4, dann je genutztem 1-GiB-
-//! Rahmen eine PDPT- und eine PD-Seite), damit der Kernel sie auf einen
+//! Die Tafel liegt als flaches Bild vor (PML4, dann die PDPT-Seiten und
+//! je genutztem 1-GiB-Rahmen eine PD-Seite), damit der Kernel sie auf einen
 //! Schwung in seitengereine Blätter schreiben kann und der Host jede
-//! Stufe nachprüfen kann.
+//! Stufe nachprüfen kann. Ein PML4-Eintrag deckt 512 GiB ab; ein PDPT-Eintrag
+//! deckt einen GiB-Rahmen ab, dessen PD-Seite 512 Einträge zu je 2 MiB trägt.
 
 extern crate alloc;
 use alloc::vec;
@@ -35,6 +36,9 @@ pub mod eintrag {
 }
 
 /// Ein UC-Fenster (2 MiB) ohne Ausführung: Postkasten, Bildstreifen.
+/// Fenster dürfen auch inmitten des RAM liegen — ihr UC-Recht **überlagert**
+/// das WB-Recht der RAM-Stufe (der Wirt liest den Postkasten nur, wenn er
+/// nicht im Cache versickert).
 pub const FENSTER: u64 = eintrag::LESEN | eintrag::SCHREIBEN | eintrag::IPAT | eintrag::RIESEN;
 /// RAM: WB, lesend, schreibend, ausführend.
 pub const RAM: u64 = eintrag::WB | eintrag::RWX | eintrag::RIESEN;
@@ -45,11 +49,14 @@ pub enum EptGrund {
     BasisFalsch,
     /// Die RAM-Obergrenze ist Null oder liegt nicht auf einer 2-MiB-Stufe.
     RamStufeFalsch,
-    /// Ein Fenster liegt nicht auf einer Stufe.
+    /// Die Raum-Obergrenze liegt unter der RAM-Obergrenze oder nicht auf
+    /// einer Stufe.
+    RaumStufeFalsch,
+    /// Ein Fenster liegt nicht auf einer Stufe, fehlt im Raum oder steht
+    /// auf Seite Null.
     FensterFalsch,
-    /// Fenster und RAM überlappen — zweierlei Recht auf einer Seite.
-    Ueberlappung,
-    /// Die Tafel würde den Rahmen sprengen (Deckel: 512 GiB, 1024 Seiten).
+    /// Die Tafel würde den Rahmen sprengen (Deckel: 1024 Seiten — je
+    /// 1-GiB-Rahmen eine PD-Seite, dazu PML4 und die PDPT-Seiten).
     ZuViel,
     /// Gast-Physik oder Basis überragen den 48-Bit-Rahmen.
     PhysikRahmen,
@@ -61,6 +68,8 @@ pub enum EptGrund {
 pub struct Ept {
     pub bild: Vec<u64>,
     pub seitenanzahl: usize,
+    /// Zahl der belegten 1-GiB-Rahmen; sie bestimmt den Rückleseweg.
+    pub rahmen_anzahl: usize,
 }
 
 /// Zahl der 1-GiB-Rahmen, die bis `bis` (ausschließlich) gebraucht werden.
@@ -69,66 +78,70 @@ fn rahmen_bis(bis: u64) -> usize {
 }
 
 impl Ept {
-    /// Baue die Identitäts-Tafel für RAM `[0, ram_bis)` plus UC-Fenster
-    /// (je 2 MiB, ab seitenrein). `basis` ist die künftige physische Lage
-    /// der Bildseiten (seitengerein).
-    pub fn baue(basis: u64, ram_bis: u64, fenster: &[u64]) -> Result<Ept, EptGrund> {
+    /// Baue die Identitäts-Tafel: RAM `[0, ram_bis)` als WB, der Rest des
+    /// Raums `[ram_bis, raum_bis)` als UC (Firmware-Code liegt im RAM,
+    /// Bildstreifen und Gerätefenster wohnen darüber — der Wirt braucht
+    /// beides in der Root), dazu UC-Fenster, die das RAM-Recht überlagern.
+    /// `basis` ist die künftige physische Lage der Bildseiten (seitengerein).
+    pub fn baue(basis: u64, ram_bis: u64, raum_bis: u64, fenster: &[u64]) -> Result<Ept, EptGrund> {
         if !basis.is_multiple_of(SEITE as u64) {
             return Err(EptGrund::BasisFalsch);
         }
         if ram_bis == 0 || !ram_bis.is_multiple_of(STUFE) {
             return Err(EptGrund::RamStufeFalsch);
         }
-        if ram_bis > 1u64 << 48 || basis >= 1u64 << 48 {
+        if raum_bis < ram_bis || !raum_bis.is_multiple_of(STUFE) || raum_bis > 1u64 << 48 {
+            return Err(EptGrund::RaumStufeFalsch);
+        }
+        if basis >= 1u64 << 48 {
             return Err(EptGrund::PhysikRahmen);
         }
 
-        let ram_rahmen = rahmen_bis(ram_bis);
-        let mut rahmen_anzahl = ram_rahmen;
+        let mut rahmen_anzahl = rahmen_bis(raum_bis.max(ram_bis));
         for &ab in fenster {
-            if !ab.is_multiple_of(STUFE) {
+            if !ab.is_multiple_of(STUFE) || ab == 0 || ab >= raum_bis {
                 return Err(EptGrund::FensterFalsch);
-            }
-            if ab == 0 || ab < ram_bis {
-                return Err(EptGrund::Ueberlappung);
-            }
-            if ab >= 1u64 << 48 {
-                return Err(EptGrund::PhysikRahmen);
             }
             rahmen_anzahl = rahmen_anzahl.max((ab >> 30) as usize + 1);
         }
-        if rahmen_anzahl > 512 {
-            return Err(EptGrund::ZuViel);
-        }
-        // PML4 + je Rahmen eine PDPT- und eine PD-Seite.
-        let seiten = 1 + 2 * rahmen_anzahl;
+        // PML4 + eine PDPT-Seite je 512 GiB + eine PD-Seite je GiB-Rahmen.
+        let pdpt_seiten = rahmen_anzahl.div_ceil(512);
+        let seiten = 1 + pdpt_seiten + rahmen_anzahl;
         if seiten > 1024 {
             return Err(EptGrund::ZuViel);
         }
 
         let mut bild = vec![0u64; seiten * 512];
-        let pdpt_seite = |r: usize| basis + (1 + r) as u64 * SEITE as u64;
-        let pd_seite = |r: usize| basis + (1 + rahmen_anzahl + r) as u64 * SEITE as u64;
+        let pdpt_seite = |p: usize| basis + (1 + p) as u64 * SEITE as u64;
+        let pd_seite = |r: usize| basis + (1 + pdpt_seiten + r) as u64 * SEITE as u64;
 
-        // PML4: jeder Rahmen zeigt auf seine PDPT.
-        for (r, slot) in bild[..rahmen_anzahl].iter_mut().enumerate() {
-            *slot = pdpt_seite(r) | eintrag::RWX;
+        // PML4: ein Eintrag je 512-GiB-Bereich, nicht je GiB-Rahmen.
+        for (p, eintrag) in bild[..pdpt_seiten].iter_mut().enumerate() {
+            *eintrag = pdpt_seite(p) | eintrag::RWX;
         }
-        // PDPT: je Rahmen eine PD (512 × 2 MiB = ein voller GiB-Schritt).
+        // PDPT: 512 Einträge je Seite; jeder zeigt auf die PD des eigenen
+        // 1-GiB-Rahmens (512 × 2 MiB).
         for r in 0..rahmen_anzahl {
-            bild[(1 + r) * 512] = pd_seite(r) | eintrag::RWX;
+            let p = r / 512;
+            let slot = r % 512;
+            bild[(1 + p) * 512 + slot] = pd_seite(r) | eintrag::RWX;
         }
-        // PD: RAM-Stufen lückenlos, Fenster als UC.
-        let stufen = ram_bis / STUFE;
-        for stufe in 0..stufen {
-            lege(bild.as_mut_slice(), rahmen_anzahl, stufe * STUFE, RAM);
+        // PD: erst der Raum als UC, dann das RAM als WB darüber, zuletzt
+        // die Fenster als UC über allem — wer zuletzt legt, bestimmt das
+        // Speicher-Recht der Stufe.
+        for stufe in 0..(raum_bis / STUFE) {
+            lege(bild.as_mut_slice(), pdpt_seiten, stufe * STUFE, FENSTER);
+        }
+        for stufe in 0..(ram_bis / STUFE) {
+            lege(bild.as_mut_slice(), pdpt_seiten, stufe * STUFE, RAM);
         }
         for &ab in fenster {
-            lege(bild.as_mut_slice(), rahmen_anzahl, ab, FENSTER);
+            lege(bild.as_mut_slice(), pdpt_seiten, ab, FENSTER);
         }
         Ok(Ept {
             bild,
             seitenanzahl: seiten,
+            rahmen_anzahl,
         })
     }
 
@@ -142,9 +155,8 @@ impl Ept {
     /// Rücklesepfad: der PD-Eintrag für eine gast-physische Adresse
     /// (`None`, wenn die Stelle außerhalb der Tafel oder ungenutzt ist).
     pub fn stufe_fuer(&self, phys: u64) -> Option<u64> {
-        let rahmen_anzahl = (self.seitenanzahl - 1) / 2;
         let r = (phys >> 30) as usize;
-        if r >= rahmen_anzahl {
+        if r >= self.rahmen_anzahl {
             return None;
         }
         let eintrag = self.pd_eintrag(phys);
@@ -157,16 +169,16 @@ impl Ept {
 
     /// Der rohe PD-Eintrag (0 = ungenutzt).
     fn pd_eintrag(&self, phys: u64) -> u64 {
-        let rahmen_anzahl = (self.seitenanzahl - 1) / 2;
+        let pdpt_seiten = self.rahmen_anzahl.div_ceil(512);
         let r = (phys >> 30) as usize;
         let slot = ((phys >> 21) & 511) as usize;
-        self.bild[(1 + rahmen_anzahl + r) * 512 + slot]
+        self.bild[(1 + pdpt_seiten + r) * 512 + slot]
     }
 }
 
 /// Schreibe einen PD-Eintrag für eine Stufenadresse.
-fn lege(bild: &mut [u64], rahmen_anzahl: usize, phys: u64, flags: u64) {
+fn lege(bild: &mut [u64], pdpt_seiten: usize, phys: u64, flags: u64) {
     let r = (phys >> 30) as usize;
     let slot = ((phys >> 21) & 511) as usize;
-    bild[(1 + rahmen_anzahl + r) * 512 + slot] = phys | flags;
+    bild[(1 + pdpt_seiten + r) * 512 + slot] = phys | flags;
 }

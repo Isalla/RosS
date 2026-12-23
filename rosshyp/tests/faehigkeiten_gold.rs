@@ -29,7 +29,7 @@ fn satz() -> MsrSatz {
         echt_nadel: paar(0x0000_0016, 0x0000_0056),
         // Trieb: Pflicht 0x0401_e172, Erlaubnis zusätzlich HLT (Bit 7)
         // und der Zugriff auf die zweite Hand (Bit 31).
-        echt_trieb: paar(0x0401_e172, 0x8401_e1f2),
+        echt_trieb: paar(0x0401_e172, 0x8601_e1f2),
         // Exit: Pflicht 0x0003_6dff, Erlaubnis zusätzlich Bits 9, 19, 21.
         echt_ause: paar(0x0003_6dff, 0x002b_6fff),
         // Entry: Pflicht 0x0000_11ff, Erlaubnis zusätzlich IA-32e (Bit 9).
@@ -159,15 +159,17 @@ fn echte_kvm_werte_deuten_und_setzen() {
     assert!(f.kr0_erlaubt(0x8000_0021));
     assert!(f.kr4_erlaubt(1 << 13));
     assert!(!f.kr4_erlaubt(0), "CR4.VMXE steht in der Pflicht");
-    // Die Setzung bytegleich zur Steuerpaare-Zeile des Beweisboots:
-    // nadel 0x56 trieb 0x840061F2 zweit 0x2 aus 0x2B6FFB ein 0x13FB.
+    // Die Setzung nach der Bit-31-Korrektur: nadel 0x56 trieb 0x840061F2
+    // zweit 0x82 (EPT+UG) aus 0x2B6FFB ein 0x13FB. Die alte Erwartung
+    // (trieb 0x060061F2, zweit 0x2) zementierte den Blindgänger: Bit 25
+    // ist TSC-Offsetting, nicht die Sekundär-Freigabe.
     let s = SteuerSaetze::demo(&m).expect("der KVM-Gast traegt den Ross-Demo-Gast");
     assert_eq!(
         s,
         SteuerSaetze {
             nadel: 0x0000_0056,
             trieb: 0x8400_61F2,
-            trieb_zweitens: 0x0000_0002,
+            trieb_zweitens: 0x0000_0082,
             ause: 0x002B_6FFB,
             ein: 0x0000_13FB,
         }
@@ -193,10 +195,23 @@ fn demo_setzt_alle_funf_felder() {
 fn demo_fallt_ehrlich_ohne_hlt_exit() {
     let mut m = satz();
     // HLT (Bit 7) aus der Erlaubnis nehmen — Pflicht trägt es nie.
-    m.echt_trieb = paar(0x0401_e172, 0x8401_e172);
+    m.echt_trieb = paar(0x0401_e172, 0x8601_e172);
     let s = SteuerSaetze::demo(&m).expect("ohne HLT geht der Rest weiter");
     assert_eq!(s.trieb & (1 << 7), 0);
     assert_eq!(s.trieb & (1 << 31), 1 << 31);
+}
+
+#[test]
+fn demo_nimmt_ug_wenn_der_wirt_es_erlaubt() {
+    // Unbeschaenkter Gast ist Wunsch: wo die zweite Hand ihn traegt, wird
+    // er gesetzt (Bit 1 EPT + Bit 7 UG) — wo nicht, bleibt der Gast ein
+    // beschraenkter und traegt nur EPT.
+    let mut m = satz();
+    m.trieb_zweitens = paar(0x0000_0000, 0x0000_0082);
+    let s = SteuerSaetze::demo(&m).expect("UG ist erlaubt");
+    assert_eq!(s.trieb_zweitens, 0x82);
+    let s = SteuerSaetze::demo(&satz()).expect("ohne UG erlaubt");
+    assert_eq!(s.trieb_zweitens, 0x2, "EPT bleibt, UG faellt weg");
 }
 
 #[test]

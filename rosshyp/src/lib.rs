@@ -28,12 +28,16 @@
 
 pub mod ept;
 pub mod faehigkeiten;
+pub mod gasttafel;
 pub mod post;
 pub mod steuerungen;
 pub mod vmcs;
 
 pub use ept::{Ept, EptGrund};
 pub use faehigkeiten::{echte_form, Faehigkeiten, Grund as FaehigkeitsGrund, MsrSatz};
+pub use gasttafel::{GastGrund, GastTafel};
 pub use post::{art_aus_exit_grund, Art, Brief, Postkasten, ZAUBER, ZAUBER_VERSION};
 pub use steuerungen::{SteuerGrund, SteuerSaetze, SteuerZiel};
-pub use vmcs::{feld_name, kopf_wort, EingangsGrund, Feld, Plan, FELDER, PLAN_MAX};
+pub use vmcs::{
+    feld_name, fuellplan, kopf_wort, Betrieb, EingangsGrund, Feld, Plan, FELDER, PLAN_MAX,
+};
