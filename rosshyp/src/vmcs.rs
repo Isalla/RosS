@@ -450,6 +450,14 @@ pub mod vmcs_feld {
     pub const TRIEB_ZWEIT: u32 = 0x0000_401e;
     pub const BEFEHLS_FEHLER: u32 = 0x0000_4400;
     pub const AUSE_GRUND: u32 = 0x0000_4402;
+    /// Unterbrechungs-Info des Ausstiegs: bei Grund 0 traegt es den
+    /// Ausnahmavektor (gueltig-Bit 31, Typ 10..11).
+    pub const AUSE_UNTERBRECHUNG: u32 = 0x0000_4404;
+    /// zugehoeriger Fehlercode (z. B. #PF-Grund: Bit 0 P, Bit 1 W).
+    pub const AUSE_UNTERBR_FEHLER: u32 = 0x0000_4406;
+    /// IDT-Vectoring-Info: ungleich Null, wenn der Ausstiegsgrund
+    /// waehrend der Auslieferung eines anderen Events eintraf.
+    pub const AUSE_IDT_INFO: u32 = 0x0000_4408;
     pub const AUSE_QUALIFIK: u32 = 0x0000_6400;
     // 32-Bit-Gast: Limits, Zugriffsbytes, Blockierung, Takt
     pub const GAST_ES_LIMIT: u32 = 0x0000_4800;
@@ -534,6 +542,10 @@ pub struct Betrieb {
     /// Gast-PAT (der Eingang lädt es — Pflichtbit). Das Gast-EFER setzt
     /// Ross selbst: LME und LMA sind für den IA-32e-Einritt Pflicht.
     pub gast_pat: u64,
+    /// Ausnahme-Bitmap: diese Fehler erzeugen einen VMX-Ausstieg
+    /// (Grund 0) mit Vektor im Ausstiegsfeld, statt im Gast still
+    /// einen Triple Fault zu bauen. 0 = Gast-Eintrag.
+    pub ausnahme_bild: u64,
     /// Wirt: Kr0/Kr3/Kr4 und die vom Ausgang geladenen MSRs.
     pub wirt_kr0: u64,
     pub wirt_kr3: u64,
@@ -605,7 +617,7 @@ pub fn fuellplan(
     p.schreibe(vmcs_feld::TRIEB_ZWEIT, b.saetze.trieb_zweitens as u64);
     p.schreibe(vmcs_feld::AUSE_STEUER, b.saetze.ause as u64);
     p.schreibe(vmcs_feld::EIN_STEUER, b.saetze.ein as u64);
-    p.schreibe(vmcs_feld::AUSNAHME_BILD, 0);
+    p.schreibe(vmcs_feld::AUSNAHME_BILD, b.ausnahme_bild);
     p.schreibe(vmcs_feld::KR3_ZAEHLER, 0);
     // Nach dem VMCLEAR ist jedes Feld ungesetzt — auch die Zaehler und
     // Orte der MSR-Rampen. Die Einlasspruefung liest die Zaehler immer

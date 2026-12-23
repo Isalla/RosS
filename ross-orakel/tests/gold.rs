@@ -204,8 +204,9 @@ fn gestorbener_blob_wird_vorhergesagt() {
 #[test]
 fn echter_blob_malt_das_ganze_bild() {
     let bericht = gast::analysiere(BLOB, gebiete());
-    // Die Palette wurde gelesen (der Smog-Beweis).
-    assert!(bericht.palette_gelesen, "Palette nicht gelesen");
+    // Der saubere Produkt-Blob liest nichts mehr außer dem Fenster:
+    // keine Palette, kein Eigenes — die Farben stehen als Immediate drin.
+    assert!(!bericht.palette_gelesen, "Blob liest noch die Palette");
     // Das ganze Bild wurde lückenlos gemalt: 640×512 Wörter.
     assert_eq!(
         bericht.gemalte_woerter,

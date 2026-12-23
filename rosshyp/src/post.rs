@@ -23,7 +23,38 @@ pub mod schacht {
     pub const FELD2: usize = 3;
     /// 4: Herzschlag-Zähler.
     pub const TAKT: usize = 4;
+    /// 5: Gast-Bild — der Wirt legt vor dem Einlass die GPA des
+    /// Bild-Fensters ab; der Gast liest sie als einzige Kunde davon,
+    /// wohin er malt (§22 M6-2, §23 V7: nur Fenster, die Ross zeigt).
+    pub const GASTBILD: usize = 5;
 }
+
+/// Das Gast-Bild (M6-2): 640×512 px in 32 Bit BGRA — 1,25 MiB, Platz
+/// auf einer freien RAM-Stufe, die der Wirt vor dem Einlass nennt.
+pub const BILD_BREITE: usize = 640;
+/// Zeilen des Gast-Bilds.
+pub const BILD_HOEHE: usize = 512;
+/// Bytes je Pixel (BGRA).
+pub const BILD_BYTE_PRO_PX: usize = 4;
+/// Das ganze Bild in Bytes (unter einer 2-MiB-Stufe).
+pub const BILD_GROESSE: usize = BILD_BREITE * BILD_HOEHE * BILD_BYTE_PRO_PX;
+/// Acht Querstreifen à 64 Zeilen — dasselbe Muster malt der Zweitbau.
+pub const BILD_STREIFEN: usize = 8;
+/// Zeilen je Streifen.
+pub const BILD_ZEILEN_PRO_STREIFEN: usize = BILD_HOEHE / BILD_STREIFEN;
+/// Die Streifen-Farben als BGRA-Worte (Bytefolge B, G, R, A im Speicher).
+/// Der Zweitbau (`scripts/mkguest.py`) bettet genau diese Werte ein; der
+/// Wirt prüft die letzten 32 Byte des Bilds und die gemalten Pixel dagegen.
+pub const PALETTE: [u32; BILD_STREIFEN] = [
+    0xFF00_00FF, // Blau
+    0xFF00_FF00, // Grün
+    0xFFFF_0000, // Rot
+    0xFFFF_FF00, // Gelb
+    0xFF00_FFFF, // Cyan
+    0xFFFF_00FF, // Magenta
+    0xFFFF_FFFF, // Weiß
+    0xFF00_0000, // Schwarz (Alpha unterscheidet es vom leeren Speicher)
+];
 
 /// Die Botschaften des Ross-Demo-Gastes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,8 +98,8 @@ pub struct Postkasten {
     schlitze: [u64; POST_SCHLITZE],
 }
 
-/// Schlitze eines Postkastens (48 Byte — gut kleiner als eine Seite).
-pub const POST_SCHLITZE: usize = 5;
+/// Schlitze eines Postkastens (56 Byte — gut kleiner als eine Seite).
+pub const POST_SCHLITZE: usize = 6;
 
 impl Default for Postkasten {
     fn default() -> Self {

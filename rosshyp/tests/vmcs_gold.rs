@@ -211,6 +211,7 @@ fn fuellplan_aus_den_kvm_messwerten_besteht_die_vorpruefung() {
         gast_rip: 0x8_0000,
         gast_stack_spitze: 0x8_1000,
         gast_pat: 0x0007_0406_0007_0406,
+        ausnahme_bild: 0,
         wirt_kr0: 0x8001_0033,
         wirt_kr3: 0x111_0000,
         wirt_kr4: 0x2668,

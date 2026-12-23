@@ -487,6 +487,13 @@ mod efi {
             /// Hardwarepruefung.
             roh: u64,
             meldung: u64,
+            /// Der erste Ausnahme-Ausstieg (Grund 0) sichert Vektor und
+            /// Fehlercode der mitgeschleppten Unterbrechung samt Gast-RIP
+            /// — außerhalb der Root waere jedes VMREAD ein #UD, darum
+            /// muss der Haelter sie lesen, solange er darf.
+            fehler_vektor: u64,
+            fehler_code: u64,
+            gast_rip: u64,
             takt_vorher: u64,
             takt_zuletzt: u64,
             beweis: u64,
@@ -498,12 +505,19 @@ mod efi {
             grund: 0,
             roh: 0,
             meldung: 0,
+            fehler_vektor: 0,
+            fehler_code: 0,
+            gast_rip: 0,
             takt_vorher: u64::MAX,
             takt_zuletzt: 0,
             beweis: 0,
         };
 
         static mut LAUF: Lauf = LAUF_ANFANG;
+
+        /// M6-2b: die GPA des bewiesenen Gast-Bilds — 0, bis der Gast
+        /// gemalt hat; der Compositor liest sie für die Vollbildkarte.
+        static mut GAST_BILD: u64 = 0;
 
         /// Der Wirt-Stapel fuer den Uebergang: 4 KiB, 16 gereiht — die
         /// Stackspitze liegt an seinem Ende, die Ausrichtung passt fuer
@@ -622,6 +636,30 @@ mod efi {
                 lauf.ausaege += 1;
                 lauf.grund = grund;
                 lauf.roh = roh;
+                if grund == 0 && lauf.gast_rip == 0 {
+                    // Erste Hilfe (Produkt): der erste Ausnahme-Ausstieg
+                    // sichert, wo der Gast stand und welche Unterbrechung
+                    // er mitschleppte — nach VMXOFF ist jedes VMREAD ein
+                    // #UD, darum muss der Haelter dies jetzt lesen.
+                    let mut gast_rip = 0u64;
+                    let mut unterbrechung = 0u64;
+                    let mut unterbr_fehler = 0u64;
+                    ross_vmread(
+                        rosshyp::vmcs::vmcs_feld::GAST_ANWEISUNG as u64,
+                        &mut gast_rip,
+                    );
+                    ross_vmread(
+                        rosshyp::vmcs::vmcs_feld::AUSE_UNTERBRECHUNG as u64,
+                        &mut unterbrechung,
+                    );
+                    ross_vmread(
+                        rosshyp::vmcs::vmcs_feld::AUSE_UNTERBR_FEHLER as u64,
+                        &mut unterbr_fehler,
+                    );
+                    lauf.gast_rip = gast_rip;
+                    lauf.fehler_vektor = unterbrechung;
+                    lauf.fehler_code = unterbr_fehler;
+                }
                 if grund == 52 {
                     // Vorwegnahme-Timer: jetzt darf der Herzschlag gelesen
                     // werden. Der Postkasten ist cache-kritisch — erst
@@ -704,12 +742,20 @@ mod efi {
             ept_basis: u64,
             bilder: u64,
             fenster: u64,
+            /// M6-2: die GPA des Gast-Bilds (freie RAM-Stufe über dem
+            /// Fenster; der Wirt nennt sie dem Gast in Schacht 5).
+            bild: u64,
         }
 
         /// Der Postkasten wohnt auf einer 2-MiB-Stufe, damit die EPT ihn
-        /// als ganzes UC-Blatt ueberlagern kann. Kandidaten sind frei
-        /// waelzbareadressen — ist eine besetzt, nimmt Ross die naechste.
+        /// als ganzes UC-Blatt ueberlagern kann; das Gast-Bild (M6-2)
+        /// zwei Stufen darueber bleibt WB-RAM. Kandidaten sind frei
+        /// waelzbare Adressen — ist eine besetzt, nimmt Ross die naechste.
         const FENSTER_KANDIDATEN: [u64; 3] = [0x0800_0000, 0x1000_0000, 0x2000_0000];
+        /// Das Bild-Fenster wohnt vier MiB ueber dem Postkasten-Fenster.
+        const BILD_ABSTAND: u64 = 2 * 0x20_0000;
+        /// Seiten, die das Gast-Bild belegt (1,25 MiB).
+        const BILD_SEITEN: usize = rosshyp::post::BILD_GROESSE / 4096;
         /// RAM-Deckel der EPT: alles darunter WB (Code, Daten, Tafeln).
         const RAM_BIS: u64 = 3 << 30;
         /// Raum-Deckel der EPT: darueber UC (Bildstreifen, Geratefenster,
@@ -743,17 +789,35 @@ mod efi {
             let tafel = seiten_unten(bs, TAFEL_SEITEN, "Gast-Seitentafel")?;
             let ept_basis = seiten_unten(bs, TAFEL_SEITEN, "EPT-Bild")?;
             let bilder = seiten_unten(bs, 3, "Bitmap-Seiten")?;
-            let fenster = FENSTER_KANDIDATEN
+            // Fenster und Bild zusammen suchen: nur wer beide Stufen frei
+            // vorfindet, wird genommen — ein halbes Ruestzeug bleibt nicht.
+            let (fenster, bild) = FENSTER_KANDIDATEN
                 .iter()
                 .find_map(|&ort| {
                     bs.allocate_pages(AllocateType::Address(ort), MemoryType::LOADER_DATA, 1)
-                        .ok()
+                        .ok()?;
+                    match bs.allocate_pages(
+                        AllocateType::Address(ort + BILD_ABSTAND),
+                        MemoryType::LOADER_DATA,
+                        BILD_SEITEN,
+                    ) {
+                        Ok(gpa) => Some((ort, gpa)),
+                        Err(_) => {
+                            unsafe {
+                                let _ = bs.free_pages(ort, 1);
+                            }
+                            None
+                        }
+                    }
                 })
                 .ok_or_else(|| {
-                    alloc::string::String::from("Postkasten: keine freie 2-MiB-Stufe")
+                    alloc::string::String::from("Postkasten/Bild: kein freies Fensterpaar")
                 })?;
             unsafe {
                 core::ptr::write_bytes(bilder as *mut u8, 0, 3 * 4096);
+                // Das Bild startet klar (0 = „kein Pixel gemalt") — die
+                // Malprobe nach VMXOFF zaehlt nur echte Palette-Treffer.
+                core::ptr::write_bytes(bild as *mut u8, 0, rosshyp::post::BILD_GROESSE);
             }
             Ok(Ruestzeug {
                 vmxon,
@@ -763,6 +827,7 @@ mod efi {
                 ept_basis,
                 bilder,
                 fenster,
+                bild,
             })
         }
 
@@ -779,11 +844,47 @@ mod efi {
                 return;
             };
             // Plausibilitaetspruefung gegen den Wortlaut des Zweitbaus
-            // (scripts/mkguest.py): 38 Byte, erste Instruktion ist
-            // `mov qword ptr [rdi+8], 1` = ART = Herz (48 C7 47 08),
-            // die letzte ist das unerreichte hlt (F4). Ein Bild, das
-            // nicht so beginnt, landet nie im Gast-RIP.
-            if gast.len() != 38 || gast[..4] != [0x48, 0xC7, 0x47, 0x08] || gast[37] != 0xF4 {
+            // (scripts/mkguest.py, M6-2): seit M6-2a strukturell statt auf
+            // feste Laenge geprueft — der Zweitbau (Ross-Orakel) meldet
+            // ohnehin jede Semantik-Aenderung. Wortlaut: Einstieg
+            // `mov rsi,rdi` (48 89 FE), Fenster-Lesezug `mov r10,[rsi+40]`
+            // (4C 8B 56 28 — REX.R traegt R10, REX.B haette R15 gezaehlt)
+            // und der echte Bildschreibzug `mov [r10],edx` (41 89 12 —
+            // rm=010 mit REX.B; die Lehre: `mov [rdi],eax` als 89 07 ist
+            // die absolute disp32-Form, NICHT [rdi] — ModRM mod=00 rm=111
+            // ist eine Falle). Dazu das unerreichte hlt (F4) am Codeende.
+            // Die letzten 32 Bytes sind die Palette in BGRA-Wortordnung:
+            // tot Daten, aber der Echtheitsblock, der Blob und Wirt
+            // dieselbe Farbenlehre zwingt. Ein Bild, das nicht so klingt,
+            // landet nie im Gast-RIP.
+            const PAL_BYTE: usize = rosshyp::post::PALETTE.len() * 4;
+            let mut palette_bytes = [0u8; PAL_BYTE];
+            for (i, wort) in rosshyp::post::PALETTE.iter().enumerate() {
+                palette_bytes[i * 4..i * 4 + 4].copy_from_slice(&wort.to_le_bytes());
+            }
+            let code_ende = gast.len().saturating_sub(PAL_BYTE);
+            if gast.len() < 64
+                // Obergrenze: das Blatt sind zwei Seiten — ein Bild, das
+                // nicht hineinpasst, ueberschriebe die Gast-Tafel daneben.
+                || gast.len() > 0x2000
+                || gast.len() % 4 != 0
+                || code_ende < 16
+                // Einstieg `mov rsi, rdi` (48 89 FE) muss im Code stehen.
+                || !gast[..code_ende]
+                    .windows(3)
+                    .any(|feld| feld == [0x48, 0x89, 0xFE])
+                || !gast[..code_ende]
+                    .windows(4)
+                    .any(|feld| feld == [0x4C, 0x8B, 0x56, 40])
+                // Der Bildschreibzug muss die echte [r10]-Form tragen
+                // (41 89 12): 89 07 (mod=00, rm=111) waerte die absolute
+                // disp32-Adresse — der Gast malte ins Nichts.
+                || !gast[..code_ende]
+                    .windows(3)
+                    .any(|feld| feld == [0x41, 0x89, 0x12])
+                || !gast[code_ende.saturating_sub(4)..code_ende].contains(&0xF4)
+                || gast[code_ende..] != palette_bytes
+            {
                 uefi::println!(
                     "Ross meldet Gast-Absage: Bild unplausibel ({} Bytes) — VMLAUNCH vertagt.",
                     gast.len()
@@ -883,6 +984,11 @@ mod efi {
                 gast_rip: r.blaetter,
                 gast_stack_spitze: r.blaetter + 0x2000,
                 gast_pat: gast_pat_rein(wirt_pat),
+                // Diagnose M6-2a: #BP(3), #UD(6), #GP(13), #PF(14) werden
+                // zu Ausstiegen (Grund 0) — sonst baut jeder davon im
+                // Gast still einen Triple Fault, und der Wirt sieht nur
+                // Grund 2 ohne jeden Vektor.
+                ausnahme_bild: (1 << 3) | (1 << 6) | (1 << 13) | (1 << 14),
                 wirt_kr0,
                 wirt_kr3,
                 wirt_kr4,
@@ -1008,6 +1114,16 @@ mod efi {
                 fk.add(2).write_volatile(0);
                 fk.add(3).write_volatile(0);
                 fk.add(4).write_volatile(0);
+                // M6-2: Schacht 5 traegt die Bild-GPA — der Gast liest sie
+                // als einzige Kunde davon, wohin er malt (§23 V7).
+                fk.add(5).write_volatile(r.bild);
+                // Kanarienvoegel: das ganze Bild traegt 0xCAFEB0BA —
+                // bleibt es blaupaletten-frei, hat der Gast nie aufgerufen;
+                // jedes Palette-Wort nach dem Lauf stammt von ihm allein.
+                let k = r.bild as *mut u32;
+                for i in 0..rosshyp::post::BILD_GROESSE / 4 {
+                    k.add(i).write_volatile(0xCAFE_B0BA);
+                }
                 core::arch::asm!("wbinvd", options(nostack));
                 let zeiger = core::ptr::addr_of_mut!(ROSS_LAUF);
                 (*zeiger)[0] = r.vmcs;
@@ -1046,7 +1162,14 @@ mod efi {
                 return;
             }
             let grund_wort = match lauf.grund {
-                0 => alloc::format!("EPT-Verletzung (Meldung {:#X})", lauf.meldung),
+                0 => alloc::format!(
+                    "Ausnahme (Vektor {:#X}, Fehlercode {:#X}, Gast-RIP {:#X}, Meldung {:#X})",
+                    lauf.fehler_vektor & 0xFF,
+                    lauf.fehler_code,
+                    lauf.gast_rip,
+                    lauf.meldung
+                ),
+                48 => "EPT-Verletzung".into(),
                 12 => "HLT".into(),
                 33 => alloc::format!(
                     "Einlassfehler: ungültiger Gastzustand (Folge {:#X})",
@@ -1074,6 +1197,61 @@ mod efi {
                     "Ross meldet: kein Gast-Schlag sichtbar (Takt {} -> {}).",
                     lauf.takt_vorher,
                     lauf.takt_zuletzt
+                );
+            }
+            // M6-2a: Hat der Gast gemalt? Der Wirt liest nach VMXOFF drei
+            // Zeilen je Streifen an drei Spalten — erst wenn alle 72
+            // Stichproben die Palette zeigen, gilt das Bild als bewiesen
+            // und M6-2b (die Vollbildkarte) darf es zeigen. Der Postkasten
+            // ist cache-kritisch: erst entwaelzen (wbinvd), dann lesen.
+            unsafe { core::arch::asm!("wbinvd", options(nostack)) };
+            // Bild-Auszahlen: der Kanarienstein (0xCAFEB0BA) muss voll
+            // uebermalt sein (Kanarie 0) und jedes Band genau so viele
+            // Worte tragen, wie ihm zustehen — lückenlos gemalt, nicht
+            // stueckwerk. Die Zahlengenugtuung fuehrt drei Bandfarben;
+            // den Rest beweisen die 72 Stichproben.
+            let mut kanarie = 0u64;
+            let mut blau = 0u64;
+            let mut weiss = 0u64;
+            let mut schwarz = 0u64;
+            unsafe {
+                let k = r.bild as *const u32;
+                for i in 0..rosshyp::post::BILD_GROESSE / 4 {
+                    match k.add(i).read_volatile() {
+                        0xCAFE_B0BA => kanarie += 1,
+                        0xFF00_00FF => blau += 1,
+                        0xFFFF_FFFF => weiss += 1,
+                        0xFF00_0000 => schwarz += 1,
+                        _ => {}
+                    }
+                }
+            }
+            uefi::println!(
+                "Ross meldet Bildzaehlung: Kanarie {kanarie} Blau {blau} Weiss {weiss} Schwarz {schwarz}.",
+            );
+            let mut treffer = 0usize;
+            let mut gesamt = 0usize;
+            for streifen in 0..rosshyp::post::BILD_STREIFEN {
+                for zeile in [0usize, 32, 63] {
+                    for spalte in [0usize, 319, 639] {
+                        let y = streifen * rosshyp::post::BILD_ZEILEN_PRO_STREIFEN + zeile;
+                        let ort = r.bild as usize + (y * rosshyp::post::BILD_BREITE + spalte) * 4;
+                        let wert = unsafe { (ort as *const u32).read_volatile() };
+                        gesamt += 1;
+                        if wert == rosshyp::post::PALETTE[streifen] {
+                            treffer += 1;
+                        }
+                    }
+                }
+            }
+            if treffer == gesamt {
+                unsafe { core::ptr::addr_of_mut!(GAST_BILD).write(r.bild) };
+                uefi::println!(
+                    "Ross meldet Gast-Bild: {treffer}/{gesamt} Probe-Pixel wie die Palette — der Gast malt."
+                );
+            } else {
+                uefi::println!(
+                    "Ross meldet Gast-Bild: {treffer}/{gesamt} Probe-Pixel wie die Palette — kein Mal-Beweis."
                 );
             }
         }

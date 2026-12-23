@@ -80,7 +80,8 @@ Antrag (M7/V2). Der Volltrieb nennt die Maschine ehrlich beim Namen.
 | # | Paket | Beweis |
 |---|-------|--------|
 | M6-1 ✅ | **Hypervisor-Kern** (`rosshyp`, no_std): Capability-MSR-Leser (Fixtures aus der ersten Beweisboot-Serienausgabe), VMXON/VMCS-Layout, EPT-Bau, Exit-Grund-Tabelle, Postkasten-Protokoll; Kernel-Andock M6-1a ✅ (Beweislauf unter KVM, 2026-12-20); M6-1b ✅ (VMXON/VMXOFF 2026-12-20; VMCS gefüllt, VMLAUNCH + Gast-Schlag 2026-12-23) | Host-Goldproben gegen MSR-Fixtures; Volltrieb (KVM-Lauf): Ross meldet VMXON geglückt und Gast schlägt |
-| M6-2 ⏳ | **Gast-Vollbild**: Ross-Demo-Gast (langmode, Zweitbau), Framebuffer-Fenster, Compositor-Vollbildkarte mit Hotkey zurück (§102) | Gast-Streifen am Screenshot-Pixel, Rückweg am Desktop-Pixel |
+| M6-2a ✅ | **Gast malt** (Serienbeweis): Postkasten-Schacht 5, Bild-Fenster als WB-RAM, Demo-Gast malt 8 Streifen, 72/72 Stichproben (2026-12-23) | Beweiszeile `Gast-Bild: 72/72 — der Gast malt` |
+| M6-2b ⏳ | **Compositor-Vollbildkarte** mit Hotkey zurück (§102) | Gast-Streifen am Screenshot-Pixel, Rückweg am Desktop-Pixel |
 | M6-3 ⏳ | **Gast-Audio**: virtio-sound-Nachbau für den Gast, Treiber im Demo-Gast, PCM → `audio`-Port → HDA | LPIB-Verzehr eines Gast-Tons |
 | M6-4 ⏳ | **Cloud-Modul**: HTTP-Ordnermount im Explorer über rossnet | Liste + Bildbytes vom Wirts-Server, Pixel bewiesen |
 | M6-5 ⏳ | **Tor M6** (§13) | Audit, README, Docs |
@@ -217,6 +218,86 @@ Vorwegnahme-Timer (Grund 52) hebt je Ausstieg den Takt im Postkasten;
 Protokoll `.tmp/ross/m6/v612/serial-matrix.log`. Damit ist M6-1b
 abgeschlossen: VMXON/VMXOFF, VMCS gefüllt, VMLAUNCH bewiesen,
 Gast-Herzschlag auf der Konsole.
+
+## M6-2 — Festlegung der Gast-Vollbild-Naht (2026-12-23)
+
+Der Beweis zerlegt sich in zwei Stufen, jede mit eigenem Beleg:
+
+**M6-2a — Der Gast malt (Serienbeweis).** Der Postkasten-Vertrag
+  (`rosshyp/src/post.rs`) wächst um die Schacht 5 `GASTBILD`
+  (Offset 40): der **Wirt** schreibt vor dem Einlass die GPA des
+  Bild-Fensters hinein, der Guest liest `mov r10, [rsi+40]`
+  (`4C 8B 56 28`) — die einzige Art, wie der Gast erfährt, wohin er
+  malt (kein Gerät, kein CPUID-Trick; §23 V7: nur Fenster, die Ross
+  ihm zeigt).
+  * Das Bild-Fenster: **freie WB-RAM-Stufe vier MiB über dem
+    Postkasten-Fenster** (`BILD_ABSTAND`), 320 Seiten (1,25 MiB) für
+    **640×512 px, 32 Bit BGRA**. Kein neues UC-Blatt nötig: die
+    Gast-Tafel spiegelt den Raum ohnehin identisch und die EPT gibt
+    RAM unter `RAM_BIS` frei — UC braucht nur der Postkasten.
+    `ruestzeug_holen` sucht Fenster + Bild als **Paar**: nur wer
+    beide Stufen frei vorfindet, wird genommen.
+  * Der Gast (`scripts/mkguest.py`, Zweitbau, 256 Byte) malt 8
+    Querstreifen à 64 Zeilen; jede Bandfarbe steht als Immediate im
+    Code (`mov edx, Farbe`), die Palette am Blobende ist datenloser
+    Echtheitsblock (8 BGRA-Worte = `rosshyp::post::PALETTE`, den der
+    Wirt gegen seine eigene prüft). Schreibzeiger ist R10
+    (`mov [r10],edx`, `41 89 12`). Danach Herzschlag-Schleife wie
+    bisher (Takt in Schacht 4) — die Postkarte bleibt der erste
+    Beweis, das Bild der zweite.
+  * Der Wirt prüft nach VMXOFF 3 Zeilen × 3 Spalten × 8 Streifen
+    (72 Stichproben) gegen die Palette und meldet
+    `Gast-Bild: 72/72 Probe-Pixel wie die Palette — der Gast malt.`
+    Nur bei vollen 72 gilt das Bild als bewiesen und die GPA wird in
+    `GAST_BILD` für M6-2b hinterlegt. Dazu zählt er den
+    Kanarienstein 0xCAFEB0BA aus (vor dem Einlass über das ganze
+    Bild gelegt): `Bildzaehlung: Kanarie 0` beweist lückenlose
+    Malerei, kein Stückwerk.
+  * Plausibilität des Bilds vor dem Einlass: strukturell statt auf
+    feste Länge — mindestens 64 Byte, höchstens 8192 (das Gast-Blatt
+    sind zwei Seiten; ein größeres Bild würde die Gast-Tafel
+    überschreiben), vielteilig, Einstieg `48 89 FE`
+    (`mov rsi, rdi`), Fenster-Lesezug `4C 8B 56 28` und
+    Bildschreibzug `41 89 12` im Code, das unerreichte `F4` zuletzt
+    im Code, letzte 32 Byte == Palette.
+
+**Beweis M6-2a (2026-12-23, devki unter KVM 6.12.121):**
+`Ross meldet Bildzaehlung: Kanarie 0 Blau 40960 Weiss 40960 Schwarz
+40960` und `Ross meldet Gast-Bild: 72/72 Probe-Pixel wie die Palette —
+der Gast malt.` Protokoll: `.tmp/ross/m6/v612/beweis-m6-2a.log`.
+Zwei Lehren aus der Fehlersuche, beide festgehalten:
+1. **Nested-KVM-#GP(0):** wiederholte `mov`-Ladezugriffe aus einer
+   Schleife auf eine kanonische Gast-Adresse sterben auf dem
+   verschachtelten Testwirt (L0-Emulations-Quirk) — nach SDM dürfte
+   ein mov von kanonischer Adresse im 64-Bit-Modus kein #GP erzeugen.
+   Ausweg: Farben als Immediate, Palette datenlos. Kein Produkt-
+   Mangel, keine Anforderung angehängt.
+2. **Ross-Orakel (`ross-orakel`):** Zweitbau als Host-Crate —
+   core-only-Decoder des Instruktions-Untersatzes, symbolischer
+   Gast-Durchläufer, Einlass-Prüfer (VMCS-Entry-Checktafel, Handbuch
+   3C Anhang C). Es sagte den 72/72-Beweis vor dem ersten Boot
+   vorher (`echter_blob_malt_das_ganze_Bild`: 327680 Wörter,
+   lückenlos, Herzschleife) und prüft jede Blob-Änderung ohne
+   Boot-Lauf. Die Fehlersuche-Sonden (Brotkrumen-Leiter,
+   Ausstiegs-Spur, RIP-Bytes, Idt-Zeile) sind nach dem Beweis auf
+   den sauberen Produkt-Blob zurückgebaut; nur die Ausnahme-Meldung
+   (Vektor, Fehlercode, Gast-RIP) bleibt dem Haelter als Produkt-
+   selbstdiagnose.
+
+**M6-2b — Der Compositor zeigt (Pixelbeweis).** Nach dem Desktop
+ trägt derKernel das Gast-Bild als **Vollbildkarte** auf den
+ ersten Kopf (§102: bildschirmfüllend), ein Hotkey (rechte
+ Strg-Taste, im Tastaturpfad des Desktops) kehrt zum Desktop
+ zurück. Beweis wie beim Zweitkopf: Screenshot-Pixelprobe —
+ Streifenfarbe an (10,10) und (10,300), nach dem Hotkey wieder
+ Desktop-Pixel. Das Bild wird **kopiert**, bevor es zeigt: die
+ Vollbildkarte liest das Gast-Fenster genau einmal aus (der Gast
+ kann nach VMXOFF nicht mehr schreiben — die Root ist zu), und
+ der Weg ist derselbe wie bei Filmkarte und Zweitkopf.
+
+Grenze, ehrlich benannt: ein Windows-/Linux-Gast mit eigenem
+Grafiktreiber ist Antrag (§22 Ersetzung 3); die Naht — Gast malt
+ins Fenster, Ross zeigt es, Hotkey zurück — ist dieselbe.
 
 ## M6-4 — Festlegung der Update-Zustellung (2026-12-20, vom Autor genehmigt)
 
