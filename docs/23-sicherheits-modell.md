@@ -44,8 +44,9 @@ Test gegen fremde Systeme, nur gegen Ross' eigene.
 | Supply-Chain | Build/Abhängigkeit vergiftet | Zweitbau-Politik: kein Fremd-Binärblock, Werkzeuge im Repo (mkguest, mkbtrfs, mkupdate); Signaturen binden Verlage | ✅ (Haltung), S-1 verschließt sie kryptografisch |
 | Update-/Rollback-Angriff | böses Update oder Downgrade auf löchrige Version | V6: A/B-Slots, Signatur vor Flash, **Nonce-Boden** gegen Rückspiel (seit NVMe-A/B bewiesen) | ✅ (Beweislauf M2) |
 | Gast-Ausbruch (Hypervisor) | Gast schreibt Wirts-RAM | V7: EPT-Fenster (Postkasten, Gast-Bild) als einzige gemeinsame Seiten; Einlass-Vorprüfung `pruefe_eingang`; Exit-Gründe nie verschluckt | ✅-Entwurf, Audit im M6-Tor |
+| KI-gesteufter Angriff | maschinelles Tempo: Schwachstellen-Suche, Diebeszug, Malware-Tausch in Sekunden | V8 Täuschungsfeld: Lockvögel und Tarpits bremsen und melden; S-2/S-6 Wächter sehen das Muster; V9 Riegel-Modus als letzte Stufe | S-6/S-7 ⏳ (Entwurf 2026-12-23) |
 
-## Die sieben Impfungen (Mechanismen beim Namen)
+## Die Impfungen (Mechanismen beim Namen; V1–V7 seit dem Entwurf, V8/V9 nachgerüstet 2026-12-23)
 
 **V1 — Signaturpflicht für ausführbaren Code.** Die Kette
 Signatur → Struktur → Verlag → Sperrliste läuft in `rosspaket` und
@@ -95,6 +96,40 @@ kann dem Wirt höchstens einen Brief in den Postkasten legen. Der
 Rechner bleibt oben, der Desktop läuft weiter — das ist die Impfung
 gegen die Ransomware *im Gast*.
 
+**V8 — Täuschungsfeld (Lockvögel) gegen maschinelles Tempo** (2026-12-23).
+KI-getriebene Angriffe gehen in Sekunden durch Stellen, für die ein
+Mensch Minuten braucht — und sie nehmen jeden Köder, den ein System
+ihnen hinhält. Ross streut Lockvögel, die wie echte Beute aussehen:
+Schlüssel-Dateien, Kennwort-Reste (`konten/`), Verzeichnis-Köder
+(`Finanzen/`), erdachte Freigaben. Die Wertung ist die ganze: **kein
+legitimer Nutzer fasst diese Dinge je an** — wer den Köder anfasst, ist
+unlegitimiert, wer auch immer er ist (fail-closed, Grundregel 2; Daten
+sind nie Code, Grundregel 4). Ein Fund setzt: Eintrag ins Journal (S-3),
+Sperre der Verursacher-Sitzung (V2-Rechte), Köder bleibt liegen (die
+Falle nicht verraten), Meldung auf Karte und Konsole. Dazu Tarpits:
+Lockvögel antworten langsam und endlos — ein Angreifer, der ihnen
+hinterherläuft, verliert Zeit, und Zeit ist Spielraum für Abwehr.
+Ehrliche Grenze: „KI oder Mensch" ist nicht zuverlässig zu
+unterscheiden — gemessen wird immer das *Muster* (Tempo, Breite,
+Reihenfolge), nie die Natur des Angreifers; gezielte Ausspähung kann
+Köder zudem durchschauen. V8 ersetzt V1–V7 nicht, es ist die
+Frühwarn- und Zeitkauf-Schicht davor.
+
+**V9 — Riegel-Modus (Notbremse mit Warnung).** Wenn Wächter (S-2) oder
+Täuschungsfeld (V8) klaren Alarm geben — Verschlüsselungsmuster über
+viele Dateien, mehrere geknackte Lockvögel, Massenlesen aus fremder
+Quelle — dann schaltet Ross nicht einfach aus, sondern stuft hoch:
+(1) **Sperren und Einfrieren**: Nutzerbereich read-only, der Angreifer
+bekommt nichts mehr geschrieben, Arbeit ist jederzeit zurücknehmbar;
+(2) **Isolieren**: neue Sitzungen zu, nur die lokale Konsole bleibt;
+(3) **Riegeln**: Warnung auf dem Desktop mit Grund und Countdown
+(Minuten), dann Herunterfahren. Der Countdown und das Einfrieren zuerst
+sind Absicht: Wer sofort abschaltet, dessen Angreifer kann das
+Abschalten selbst auslösen (Abwehr-DoS — der Angreifer will Stillstand,
+man machte ihn ihm selbst). Die lokale Konsole gewinnt immer gegen den
+Weg von außen: wer leibhaftig vor der Maschine steht, hebt den Countdown
+auf — physische Anwesenheit schlägt Netzwerk-Anwesenheit.
+
 **S-3 — Ereignisjournal (das Gedächtnis des Immunsystems).** Ein
 append-only-Ring auf der State-Partition: Signaturen verworfen,
 Startversuch fremder Quelle, Sperre gesetzt, Update verworfen, Gast-
@@ -102,12 +137,146 @@ Ausbruch-Versuch (EPT-Verletzung). Eintrag: Zeit, Quelle, Grund —
 kein Löschen von innen, nur Überschreiben im Ring. Ohne Journal sind
 alle anderen Impfungen stumm.
 
+## Ortung und Gegenangriff — die Grenzlinie
+
+Angegriffene wollen wissen, *wer* es war, und den Angreifer stören.
+Ross bleibt in der eigenen Mauer:
+
+* **Erlaubt (passiv):** jede Spur bleibt im Journal (Quelle, Weg, Zeit,
+  Fingerabdruck).
+* **Erlaubt (aktiv im eigenen Haus):** Tarpits und Lockvögel — der
+  Angreifer verliert Zeit *auf Ross' eigenem System*, mehr nicht.
+* **Erlaubt (nach außen):** Vorfall an CERT/Missbrauchs-Kontakt und
+  Staatsanwaltschaft übergeben; dafür ist S-5 da.
+* **Tabu (nicht gebaut, nicht beantragt):** Angriffe auf fremde Systeme
+  — „Zurückschlagen", Angreifer-Infrastruktur übernehmen, Flut gegen
+  den Absender. Das ist Gegenangriff, in den meisten Rechtsordnungen
+  selbst strafbar, und technisch eine neue Angriffsfläche: ein Werkzeug,
+  das den Angreifer trifft, kann auch gegen einen selbst gekehrt werden.
+* **Realismus:** Ortung ist Wahrscheinlichkeit, nicht Beweis — NAT,
+  Proxyketten und gekaperte Maschinen verwischen jede Spur. Man
+  zeichnet auf, was man sieht, und baut keinen Gerichtssaal daraus.
+
+## Notfallweg unter Beschuss (die SSH-Frage)
+
+Ein Betreiber will eine Tür, die auch bei Volumen-Angriff offen bleibt.
+Reihenfolge für Ross:
+
+1. **Die letzte Tür wohnt nie im Netz: die lokale Konsole.** Ross'
+   Desktop und Konsole laufen ohne Beteiligung des Netzstapels — unter
+   Flut behält, wer leibhaftig vor der Maschine sitzt, die volle
+   Kontrolle (Gastbetrieb: Proxmox-Konsole; Hardware: Bildschirm +
+   Tastatur).
+2. **Wo keine Pforte lauscht, ist keine anzugreifen** (V5). SSH selbst
+   ist Antrag; käme er, gilt in dieser Reihenfolge: Verwaltung über
+   **eigenen Pfad** (Management-Netz/VLAN), **Allowliste** für die
+   Verwaltungs-Pforte, **Vorzug** des Verwaltungs-Verkehrs gegen
+   Massenverkehr, **Rate-Limit** ehe die Pforte überhaupt öffnet
+   (dieselbe Regel wie S-4).
+3. **Fernhilfe im Notfall ohne eigene Lausch-Pforte:** Ross meldet sich
+   *ausgehend* bei einer verabredeten Stelle (Hinauswählen wie eine
+   Notklappe). Antrag für V2; bekommt dieselbe Impfung (Signaturen,
+   Journal, Zeitfenster).
+
+## Was Krypto noch bringt (Stufen nach S-1)
+
+S-1 (SHA-256 + Ed25519-**Prüfung**) ist die Wurzel — ohne sie bleibt
+jede Signatur eine Hülle. Danach, in dieser Reihenfolge (V2-Anträge,
+nicht M6): (1) **Verschlüsselung der Nutzerdaten** (Partitionsebene,
+Schlüssel aus Nutzer-Passwort, optional TPM-Versiegelung) — sie schützt,
+was einem Angreifer sonst leibhaftig in die Hände fällt; (2) **verschlüsselter
+Transport** für Updates und Vorfall-Meldung (eigener Mini-Stapel,
+Prüfung zuerst — gleiche Ehrlichkeit wie bei S-1); (3) **Messkette**
+Boot → Kernel → Module mit TPM, sobald die Hardware-Wurzel da ist
+(unten, Proxmox-Pfad).
+
+## Vorfall-Meldung durch den Nutzer (S-5) — bewusst, nie automatisch
+
+Das Journal kennt Funde, aber es kennt nur, was Ross selbst sieht. Ein
+Mensch sieht mehr: das seltsame Programm, den Anhang, die Meldung eines
+Bekannten. Deshalb bekommt der Nutzer eine **Melde-Pforte**: er wählt
+bewusst „Vorfall melden“, Ross packt die relevanten Journal-Einträge in
+einen Bericht, **verschleiert Personendaten und Pfade**, zeigt jeden
+einzelnen Inhalt zum Ansehen — und sendet erst nach ausdrücklichem
+Zusatz-Klick. **Kein automatischer Upload, nie.** Die Gegenleistung:
+wer meldet, dem antwortet die Verlagsseite mit dem Vermerk „genommen“ —
+und der Fall fließt in Sperren und Köder ein (Sperren-Liste, neue
+Lockvögel). So dreht S-5 das Immunsystem um: die Nutzer werden zu
+Meldern, und das System lernt ohne jede Ferndiagnose.
+
+## Beweiskette: der Angriff wird zur Akte (S-8)
+
+Während ein Angriff läuft — V8-Falle schnappt, S-2-Wächter meldet, V9
+riegelt — zeichnet Ross den **Angreifer auf**, innerhalb der erlaubten
+Grenzen und auf dem eigenen System:
+
+* **Was steht drin:** zu jedem Kontakt mit Lockvögeln und jedem
+  Anriss geschlossener Pforten: Quelladresse und Port, Zeit (mit
+  Zeitspiegel), Protokoll-Fingerabdruck (z. B. SSH-/TLS-Merkenwörter,
+  Handschlag-Eigenheiten), Muster der Versuche (was, in welcher Folge,
+  in welchem Tempo). Kein Inhalt, keine Nutzdaten — **Verbindungs-daten
+  statt Inhalte**: Fernmelde- und Postgeheimnis sind harte Rechts-grenze
+  (deutscher Rechtsraum; was im Einzelnen stehen darf, ist vor
+  Aktivierung je Rechtsgebiet zu prüfen, Grundhaltung: lieber weniger,
+  dafür einwandfrei).
+* **Unveränderlich:** jeder Eintrag bekommt den Hash des vorherigen
+  (Hash-Kette). Wer nachträglich ein Wort ändert oder löscht, bricht die
+  Kette — Manipulation ist damit **beweisbar**, nicht nur vermutet. Die
+  Akte wohnt auf der State-Partition, überlebt jeden Neustart, und ein
+  noch so erfolgreicher Angreifer kann sie nicht lautlos tilgen.
+* **Übergabe:** aus der Melde-Pforte (S-5) wird die Behörden-Stufe:
+  ein **read-only Archiv** (Beweiskette, Prüfbericht der Kette,
+  maschinenlesbares Zeitprotokoll), vom Nutzer bewusst erzeugt und auf
+  USB oder als Upload übergeben. Ross **bereitet vor — der Mensch
+  entscheidet**, was hinausgeht. Nie automatisch, nie im Hintergrund.
+* **Abschreckung, ehrlich:** Der Angreifer merkt von der Spur nichts,
+  während er geht. Dass ein Angriff auf Ross damit rechnet, aktenkundig
+  zu werden, ist Teil der Abwehr — aber nie der einzige Teil: Ortung
+  bleibt Wahrscheinlichkeit (Grenzlinie oben); die Beweiskette macht
+  daraus eine **brauchbare, gerichtsfeste Akte**, keine Gewissheit.
+
+## Vorfalls-Analyse: Wo war der Angreifer, wie groß der Schaden? (S-9)
+
+Für ein Unternehmen gehören zum Vorfall zwei Akten: die **Spur** des
+Angreifers (S-8) und der **Zustand, den er hinterlassen hat**. Ross ist
+für die zweite Akte strukturell bestens gestellt:
+
+* **Wo war er — die Zeitlinie.** Aus Journal und Beweiskette baut Ross
+  eine Zeitleiste: welche Identität wann von wo sich anmeldete, welche
+  Dateien sie anfasste, welches Modul sie startete, welcher Gast
+  welches Fenster betrat. Jeder Kleckers ist über die Hash-Kette mit
+  der Beweiskette verknüpft — die Zeitlinie ist Beweis, nicht Deutung.
+* **Was änderte sich — die Schadensinventur.** Das read-only-Systembild
+  (System-Partition) ist per Bau **unangreifbar** — Schaden kann nur in
+  der Nutzerdomen entstehen. Dort geben Btrfs-Snapshots das saubere
+  Vorher/Nachher: Ross vergleicht den heutigen Stand mit dem letzten
+  **vor dem ersten Alarm** beglaubigten Snapshot und meldet Datei für
+  Datei: geändert (Hash-Differenz), neu, gelöscht, Rechte gewechselt.
+  Das ist die Schadensinventur: bezifferbar, aufzählbar, nachprüfbar —
+  exakt das, was ein Unternehmen braucht, um zu wissen, wie groß der
+  Schaden ist.
+* **Was las er — die ehrliche Lücke.** Lesen allein hinterlässt im
+  Dateisystem keine Spur. Ross messbar: Köder-Berührungen (V8),
+  Streifzugsmuster (der S-2-Wächter notiert Verzeichnis-Läufe),
+  Sitzungs-Takten. Eine **Totalprotokollierung** aller Zugriffe wäre
+  möglich, ist aber nicht gebaut: sie erzeugt Schreiblast, eigene
+  Datenschutz-Fragen und eine neue Angriffsfläche (die Lese-Akte selbst
+  wird zum Ziel). Vollständige Lese-Überwachung wäre eine ausdrückliche
+  Unternehmens-Entscheidung mit eigener Prüfung — nicht stillschweigend.
+* **Vorfalls-Karte.** Eine Ansicht im Desktop: links die Zeitlinie,
+  rechts die Schadensinventur, beides exportierbar ins S-8-Archiv —
+  Sicherheitsbeauftragter, Geschäftsführung und Ermittler sehen
+  **dasselbe Blatt**.
+
 ## Ehrliche Grenzen (Muster §22)
 
-* **Kein Secure Boot / TPM** auf diesem Werkzeug — QEMU führt kein
-  durchgereichtes Gerät. Die Messkette (Boot → Kernel → Module) ist
-  als Design vorbereitet (V1+V3+Journal), die Hardware-Wurzel ist ein
-  Antrag für M7/V2.
+* **Secure Boot / TPM auf dem Entwicklungswerkzeug noch nicht** —
+  QEMU führt kein echtes Gerät durch. Aber: **Proxmox unterstützt
+  virtuelle TPM 2.0 und Secure Boot (OVMF) für KVM** (Autorenhinweis
+  2026-12-23) — die Messkette Boot → Kernel → Module und die
+  Schlüssel-Versiegelung sind dort prüfbar, sobald Ross produktiv
+  läuft. Die Hardware-Wurzel bleibt Antrag (M7/V2), ist aber nicht
+  mehr gerätelos.
 * **Eigene Krypto ist ein Risiko.** Gegenmittel: nur *Prüfung* im
   Kern, RFC-8032-Vektoren als Gold, Fuzzing der Parser, §13-Audit.
   Das Standard-Crypto-Crate bleibt Antrag; bis S-1 ist der Trait die
@@ -124,10 +293,17 @@ alle anderen Impfungen stumm.
 | S-2 ⏳ | Änderungsraten-Wächter in der FS-Schicht + Auto-Sperre + Report | vor M6-Tor |
 | S-3 ⏳ | Ereignisjournal auf der State-Partition, erste Einspeiser: V1-Absagen, V3-Funde, V7-EPT-Verletzungen | mit S-1 zusammen sinnvoll |
 | S-4 ⏳ | HTTP-Mount: Client-only-Regel festgenagelt, Receive-/Listen-Quoten | Teil von M6-4 |
+| S-5 ⏳ | Vorfall-Meldung durch den Nutzer: bewusst gewählt, verschleiert, **kein Auto-Upload** | Antrag V2 |
+| S-6 ⏳ | Köderfeld: Lockvögel in FS und Explorer, Tarpits, Einspeiser ins Journal (V8) | vor M6-Tor, mit S-2 |
+| S-7 ⏳ | Riegel-Modus: einfrieren → isolieren → Riegel-Countdown mit Warnung (V9) | Antrag M7 |
+| S-8 ⏳ | Beweiskette: hashverkettete Angriffs-Akte auf der State-Partition + Behörden-Übergabe | mit S-3 |
+| S-9 ⏳ | Vorfalls-Analyse: Zeitlinie + Schadensinventur (Snapshot-Differenz) + Vorfalls-Karte | mit S-8, Antrag V2 |
 
 Die Tafel in §13/docs-00 bleibt in der Reihenfolge M2→…→V2; die
 S-Pakete sind keine neuen Meilensteine, sondern eingetaktete Arbeit
 *in* den bestehenden (S-1 vor M6-4, S-2 vor dem M6-Tor, S-3 mit S-1,
-S-4 in M6-4). Das Meilenstein-Gate (§13) prüft von nun an zusätzlich
+S-4 in M6-4, S-6 mit S-2; S-5/S-7/S-8/S-9 sind Anträge, die erst nach
+dem laufenden Meilenstein an der Reihe sind — kein S-Paket überholt die
+Meilensteintafel). Das Meilenstein-Gate (§13) prüft von nun an zusätzlich
 gegen dieses Modell: jeder neue Pfad nennt, welche Impfungen ihn
 decken — oder benennt die Lücke ehrlich.
