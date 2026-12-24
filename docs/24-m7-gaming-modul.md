@@ -52,6 +52,21 @@ wird nicht geladen → V2), Netzwerkspiele. „Optimierungen" meint in
 M7 messbar: Realtime-Latenzpfad, Underrun-Haltung, Bildzeit-Budget des
 Spiels — nicht Thread-Politik.
 
+**Später — Onboard-Soundkarte außerhalb des Gasts (Nachforderung des
+Autors, 2026-12-24):** Ross soll Ton auch auf echter Onboard-Soundkarte
+bringen, nicht nur am QEMU-emulierten `intel-hda` (M2/M6/M7-Beweise) und
+nicht nur im Gast. Der native Weg steht schon: `rossaudio::Mixer` →
+`rosshda::treiber` (CORB/RIRB, Wiedergabe-DMA, `gesamt_verzehr`). Was
+dafür noch fehlt, gehört zu V2 und wird hier nur festgehalten: (a) echte
+Codec-Enumeration statt des einen QEMU-Widgets — `GET_CAPABILITIES`/
+`CONVERTER_FORM_CAPS` des verbauten Codecs (Realtek/Conexant/IDT …)
+auslesen statt annehmen; (b) ein PCI-Backend neben dem UEFI-MMIO-Backend
+(`rosshda` kennt heute nur das eine), damit die Karte auch ohne GOP-Timing
+des Boot-Schirms ansprechbar ist; (c) Format-Handschlag mit dem Codec
+(Fähigkeitsliste, nicht 48 kHz als Fakt); (d) Jack-Erkennung als
+E/A-Ereignis. Die Andockform des Masters (Cap `audio`, §22) bleibt
+unverändert — die Karte ist unten, das Schild ist oben.
+
 **Später — Studio-Modul (Vorschlag des Autors, 2026-12-24):** höhere
 Abtastraten und Tiefen für Kino-Film und Musik mit kristallklarem
 Klang (z. B. 96 kHz / 24 Bit). Die Mechanik ist vorbereitet: Das
@@ -70,5 +85,5 @@ hier nur vermerkt, damit die Andockform es später trägt.
 | M7-1 ✅ | **Crate `rossspiele`**: Spiel-Vertrag (Trait: `schritt`, `zeichne`, `ton`, `tastendruck` — no_std, `forbid(unsafe)`), Katalog (Manifeste nach `rossmod::Manifest`-Regeln, Cap-Prüfung: `game.*`, Klasse `optional`, Cap `audio` Pflicht), erstes Spiel `game.raider` (Spielfeld 320×200, Tastatur, xorshift-deterministisch, ganzzahlige PCM-Erzeugung mit Kappen) | Host-Goldproben grün (2026-12-24): 8 Kern-Tests + Launcher-Weg-Goldprobe (Katalog→Start→Bild→Ton), gleicher Seed gleiches Bild; Workspace 563 Tests |
 | M7-2 ✅ | **Globaler Audio-Dienst im Kernel** (`mod klang`): ein persistenter `rossaudio::Mixer` (Realtime, 512er-Kappe = eine HDA-Periode), Andocken nur mit Cap `audio` aus dem Rechtsschild (Manifest → `rossmod::policy::AllowList`), Mischer→HDA-Pumpe (mono-Mischung, unten zu stereo verbreitert); Dienst-Eigenton 440 Hz und Gast-Klang (M6) andocken an **denselben** Mischer und rollen in einem Strom; Underrun-Zähler im Laufbericht | EFI-Bau und Clippy rein (2026-12-24), Workspace 563 Tests grün; Beweiszeilen `Audio-Dienst: Mischer läuft …` / `… B verzehrt, Underruns …`; Sonde im Beweislauf M7-4 |
 | M7-3 ✅ | **Launcher**: Befehlsregeln in `rossspiele::befehle` (`spiel liste / starte NAME / ende / status / hilfe` — Konsole und Karte in denselben Worten, §18), Kernseite `mod spiel`: Schleife im Bildtakt (ein Takt = eine HDA-Periode ≈ 11 ms), Ton über den Audio-Dienst (Andockung nur mit dem Manifest-Schild, §22), GOP als Leinwand mit Rücklese-Guard, ConIn als Taste (Pfeile/Enter/F12-Rückweg); Startmenü-Eintrag `spiel.raider` | Host: 6 neue Tests (Parse, Katalog, Zweitstart, Zeitkappe, Rückweg, Eigenende) — Workspace 569 grün (2026-12-24); EFI-Bau und Clippy rein; Volltrieb im Beweislauf M7-4 |
-| M7-4 | ⏳ | **Beweislauf M7**: QEMU-Station: Launcher startet `game.raider`, Spiel bewegt sich (Screenshot-Pixel), **externer Ton-Sondenbeweis** (440-Hz-Analog zu M6-3, `probe.wav`-Verfahren), Rückweg zum Desktop | Beweiszeilen + Screenshot + Sonde in `.tmp/ross/m7/` |
+| M7-4 ✅ | **Beweislauf M7**: QEMU-Station: Launcher startet `game.raider`, Spiel bewegt sich (Screenshot-Pixel), **externer Ton-Sondenbeweis** (440-Hz-Analog zu M6-3, `probe.wav`-Verfahren), Rückweg zum Desktop | Beweislauf bestanden (2026-12-24): `spiel: game.raider startet — Ton über den Mischer (§22)` → `389 Rahmen, 794820 B Ton verzehrt, Underruns 0, Bild zurückgelesen` → Boot läuft weiter; Screenshot-Pixelbeweis (Schiffzone belebt, 183 unterschiedliche Feld-Pixel, 111 im Himmel); Sonde: 478,9-Hz-Gleitfenster 3,11 s bei Güte 0,720 (Grundton trägt den Spielerton extern messbar; Dienst/Gast streuen hier nicht hin). Beweise in `.tmp/ross/m7/` (`beweis-m74-final.log`, `probe-m74-final.wav`, `shot-m74-*-final.png`) |
 | M7-5 | ⏳ | **Tor M7** (§13) | Audit, README, Docs |

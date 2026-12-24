@@ -510,3 +510,61 @@ nur den Gast; darum sind F1/F2/F4/F5 kritisch bzw. ernst.
 
 Tor-Stand nachher: 558 Tests grün (4 neue Audit-Goldproben), `cargo
 fmt`/Clippy rein im Workspace und auf der EFI-Seite, EFI-Bau erfolgreich.
+
+### Prüfung M7-klang (2026-12-24) — i16-Überlauf im Dienst-Eigenton
+
+- **Fund, behoben (ernst, Beweislauf M7-4):** `klang::Ton::abtast`
+  rechnete `(dreieck - 16) * lautstaerke` in **i16** — bei Dreieck
+  bis 15 und Lautstärke 9000 bricht das in `overflow-checks = true`
+  (Release wie Debug) und **panic die Boot-Konsole** mitten im
+  Audio-Dienst-Nachweis. Der Weg war bis zum ersten echten VM-Boot in
+  M7-4 nie beschritten worden: EFI-Bau und Clippy allein fanden ihn
+  nicht, die Zahl kam erst aus der Wand. Jetzt rechnet die Multiplikation
+  in i32 mit `clamp(-32767, 32767)` vor dem Rückwurf in i16.
+- **Lehre für die Tor-Regel (§13):** Kernel-Module, die erst im
+  Beweislauf laufen (nachweis-getriebene Pfade), brauchen den
+  QEMU-Beweis **vor** dem Abhaken — Build und Clippy beweisen nur
+  Typen, nicht Werte. Die Zwillinge im Host-geprüften Terrain
+  (`rossspiele::raider::Klang::abtast`, `grund_abtast`) rechneten
+  bereits in i32 und bestätigten das Muster; der Host-Test
+  `grundton_traegt_ohne_ereignis` deckt die Raider-Seite ab.
+
+- **Fund, behoben (ernst, Beweislauf M7-4):** `durch_mischer` trug eine
+  Iterationskappe von 2000 Runden als **Ausstieg** — unter QEMU kostet
+  eine Pumprunde ~75 µs, das schnitt jeden Tonstrom nach ~150 ms ab
+  (Bericht: 15 Rahmen, Underruns 0, Strom aber abgebrochen). Kappe ist
+  jetzt reines Sicherheitsnetz (300 000) gegen eine taube Wanduhr;
+  beendet wird der Lauf nur noch durch Verzehr-Budget, Wanduhr oder
+  Pumpfehler — und jeder Grund wird benannt statt verschluckt.
+  Dasselbe Muster wie M6 (dort 3 Mio. Runden); die Lehre: **eine Zähl-
+  kappe darf nie der reguläre Ausweg sein**, wenn eine Wanduhr läuft.
+- **Fund, Messmethode (Beweislauf M7-4):** QEMU's `wav`-Backend
+  rendert den 48-kHz-Strom auf 44,1 kHz **ohne Phasentreue** — lange
+  Goertzel-Fenster über die Aufnahme verlieren die Kohärenz und
+  zeigen geisterhafte Spitzen (400/476 Hz statt 440/478,9). Die Sonde
+  misst deshalb mit gleitenden 512er-Fenstern (11,6 ms — kürzer als
+  jede Phase-Riss-Lücke) und zählt Fensteranteil ≥ 0,5 über ≥ 2,5 s;
+  die Dienst-/Gast-Eigtöne (440 Hz real) streuen dabei nur ~0,1 s auf
+  478,9 Hz, die Zuschreibung ans Spiel bleibt scharf. Lehre für alle
+  künftigen Sonden: **an einer fremden Render-Pipeline misst man
+  kurz und zählt Fenster, statt lang zu kohärieren.**
+
+- **Fund, behoben (Mittlerer, Beweislauf M7-4):** der Mischer zählte
+  Underruns **pro Sample**, sobald ein Stream leer war — ein endlicher
+  Klang (Dienst-Eigenton, Gast-Klang), der fertig gespielt ist, gilt dem
+  Mischer aber als „zu langsamer Client" und härtete den Laufbericht mit
+  58 112 Underruns aus reiner Nachlauf-Stille. Ein Zähler, der am
+  selben Ende für „fehlerhaft" und „fertig" läuft, ist kein Maß mehr:
+  die Beobachtung taugt nicht mehr als Grenzlinie (und ein künftiger
+  QoS-/Scheduling-Pfad würde darauf bauen). Der Mischer hat jetzt ein
+  Strom-Ende-Protokoll (`close`): der Client erklärt sein Ende, die
+  letzten Samples laufen aus, danach zählt Stille nicht mehr, und
+  Nachschub nach `close` wird mit `Closed` abgewiesen (kein Weg, ein
+  geschlossenes Konto wieder zu füllen). Beide Seiten sind host-getestet.
+  Derselbe Zähler traf auch das Spiel-Ende: als der Raider starb, meldete
+  der Takt keinen Ton mehr, der Mischer pullte aber weiter — eine ganze
+  Periode (512 Samples) Abschiedsstille zählte als Underrun. Der Launcher
+  erklärt jetzt vor dem Abtritt Strom-Ende; Beweislauf M7-4 meldet durchweg
+  `Underruns 0`. Lehre: **ein Endlichkeits- und ein Pacing-Fehler dürfen
+  nie denselben Zähler speisen** — sonst verliert die Underrun-Grenzlinie
+  ihre Bedeutung genau dann, wenn ein Client sauber geht.

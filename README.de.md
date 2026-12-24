@@ -152,7 +152,9 @@ Controller).
   A/B-Slots mit automatischer Rückkehr auf den letzten funktionierenden Stand.
 - **Gaming gleichberechtigt.** Dediziertes Gaming-Modul (Vulkan, Launcher);
   Vollbild-Windows/Linux-Gäste per GPU-Passthrough in V1, native
-  Spiele-Laufzeit für V2 geplant. Nur 64-Bit (x64+) — kein Alt-32-Bit-Kernel.
+  Spiele-Laufzeit für V2 geplant; in V2 bringt Ross den Ton auch auf
+  echte Onboard-Soundkarten (Codec-Enumeration, PCI-Backend — durch
+  denselben Mischer wie der Gast, §22). Nur 64-Bit (x64+) — kein Alt-32-Bit-Kernel.
 - **Integrierter KI-Assistent.** Lokale Inferenz (llama.cpp) als Standard,
   Cloud optional; Fensterzugriff nur per ausdrücklichem Consent pro Fenster,
   jede Systemänderung ist eine Vorschau-Transaktion mit Rückrollrecht.

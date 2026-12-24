@@ -45,6 +45,8 @@ pub enum AudioError {
     /// Realtime-Ring voll: der Client muss selbst pacing halten.
     Full,
     UnknownStream,
+    /// Der Client hat den Strom geschlossen (`close`): kein Nachschub mehr.
+    Closed,
 }
 
 /// Ein andockender Ton-Client.
@@ -60,6 +62,9 @@ pub struct Stream {
     wpos: usize,
     rpos: usize,
     filled: usize,
+    /// Vom Client geschlossen (Stream-Ende): letzte Samples laufen noch
+    /// aus, aber Leeraufnahme zaehlt nicht mehr als Underrun.
+    eos: bool,
     pub underruns: u32,
     pub dropped_frames: u64,
 }
@@ -125,6 +130,7 @@ impl Mixer {
             wpos: 0,
             rpos: 0,
             filled: 0,
+            eos: false,
             underruns: 0,
             dropped_frames: 0,
         });
@@ -133,6 +139,21 @@ impl Mixer {
 
     pub fn undock(&mut self, id: u32) {
         self.streams.retain(|s| s.id != id);
+    }
+
+    /// Strom-Ende: der Client sendet nie wieder Samples. Die letzten
+    /// Samples im Ring laufen noch aus; danach liefert der Stream Stille,
+    /// die NICHT als Underrun zaehlt — „fertig" ist nicht „zu langsam".
+    /// (Lehre Beweislauf M7-4: ein erschöpfter Gast-Stream zaehlte 58 112
+    /// Underruns aus reiner Nachlauf-Stille.)
+    pub fn close(&mut self, id: u32) -> bool {
+        match self.stream_mut(id) {
+            Ok(s) => {
+                s.eos = true;
+                true
+            }
+            Err(_) => false,
+        }
     }
 
     pub fn set_gain(&mut self, id: u32, permille: u16) -> Result<(), AudioError> {
@@ -153,6 +174,9 @@ impl Mixer {
             return Err(AudioError::Full); // Groessenwahn ist kein Inhalt
         }
         let s = self.stream_mut(id)?;
+        if s.eos {
+            return Err(AudioError::Closed); // geschlossen heisst geschlossen
+        }
         let cap = s.capacity();
         if data.len() > cap {
             return Err(AudioError::Full);
@@ -193,7 +217,9 @@ impl Mixer {
             for s in self.streams.iter_mut() {
                 let cap = s.capacity();
                 let sample = if s.filled == 0 {
-                    s.underruns += 1;
+                    if !s.eos {
+                        s.underruns += 1;
+                    }
                     0i16
                 } else {
                     let x = s.buf[s.rpos];
@@ -282,6 +308,28 @@ mod tests {
         let mut out2 = [0i16; 1];
         m.pull(&mut out2);
         assert_eq!(out2[0], 1000); // 8000 * 0.5 * 0.25
+    }
+
+    #[test]
+    fn strom_ende_laueft_aus_ohne_underrun_flut() {
+        // Beweislauf M7-4: ein erschöpfter Client (Fertig, nicht zu langsam)
+        // durfte die Underrun-Zahl nicht um Zehntausende hochtreiben.
+        let mut m = Mixer::new();
+        let a = m.dock(Class::System, &liste(), Latency::Buffered).unwrap();
+        m.submit(a, &[7, 8, 9]).unwrap();
+        assert!(m.close(a)); // Stream-Ende erklaeren
+        let mut out = [0i16; 6];
+        m.pull(&mut out);
+        assert_eq!(out, [7, 8, 9, 0, 0, 0]); // Rest laeuft aus, dann Stille
+        assert_eq!(m.total_underruns(), 0); // Nachlauf-Stille ist kein Fehler
+                                            // Nach close nimmt der Mischer nichts mehr an diesem Stream an.
+        assert_eq!(m.submit(a, &[1]), Err(AudioError::Closed));
+    }
+
+    #[test]
+    fn close_kennt_unbekannten_stream_nicht() {
+        let mut m = Mixer::new();
+        assert!(!m.close(999));
     }
 
     #[test]

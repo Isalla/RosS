@@ -264,7 +264,10 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
 - **M7 — Gaming-Modul + Launcher**: Optimierungen + Rust-Launcher auf M5/M6;
   **Spiele mit Ton sind hartes Abnahnekriterium** (`audio`-Andockung, §22).
 - **V2 — natives Gaming in Ross**: eigene Spiel-Laufzeit (Vulkan + Kompatibilitäts-/Launcher-
-  Layer), damit Spiele ohne Gast direkt in Ross laufen.
+  Layer), damit Spiele ohne Gast direkt in Ross laufen. **Dazu: Ton auf echter
+  Onboard-Soundkarte** (Codec-Enumeration + PCI-Backend + Format-Handschlag,
+  [`docs/24`](24-m7-gaming-modul.md)) — über den selben `rossaudio`-Mixer wie M7,
+  damit Gast- und Nativ-Ton eine gemeinsame Grenzlinie haben (§22).
 
 **Meilenstein-Gate (Regel):** Nach jedem erreichten Meilenstein wird vor dem Start des
 nächsten ein ausführlicher **Sicherheits- und Bug-Check** durchgeführt: Code-Audit des

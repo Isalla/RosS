@@ -86,6 +86,11 @@ impl Klang {
     }
 }
 
+/// Grundton-Lautstärke (leise unter den Ereignis-Tönen): der grollende
+/// Bass, den der Raider durchgehend hält, solange er lebt. Er macht den
+/// Spieleigenen Ton extern messbar (Beweis M7-4, 440-Hz-Sonde).
+const GRUND_LAUTSTAERKE: i16 = 2_600;
+
 /// Das Spiel selbst.
 pub struct Raider {
     x: u32,
@@ -99,6 +104,8 @@ pub struct Raider {
     zufall: u64,
     klange: Vec<Klang>,
     am_leben: bool,
+    /// Phase des 440-Hz-Grundtons (Dreieck 0..63, 44 100 Hz).
+    grund_phase: u32,
 }
 
 impl Raider {
@@ -116,6 +123,7 @@ impl Raider {
             zufall: seed | 1,
             klange: Vec::new(),
             am_leben: true,
+            grund_phase: 0,
         }
     }
 
@@ -127,6 +135,22 @@ impl Raider {
         x ^= x << 17;
         self.zufall = x;
         x
+    }
+
+    /// Der nächste Sample des 440-Hz-Grundtons: dieselbe Dreieck-Mechanik
+    /// wie `Klang`, aber ohne Abklinghülle — er hält, solange das Spiel
+    /// lebt. Schritt = 440 · 2³² / 44 100. Macht den Spieleigenen Ton
+    /// extern messbar (Beweis M7-4, 440-Hz-Sonde wie M6-3).
+    fn grund_abtast(&mut self) -> i32 {
+        const SCHRITT: u32 = ((440u64 << 32) / 44_100) as u32;
+        self.grund_phase = self.grund_phase.wrapping_add(SCHRITT);
+        let wellenform = self.grund_phase >> 26; // 0..63
+        let dreieck = if wellenform < 32 {
+            wellenform as i32
+        } else {
+            63 - wellenform as i32
+        }; // 0..32
+        ((dreieck - 16) * i32::from(GRUND_LAUTSTAERKE)) / 16
     }
 
     /// Ein Stein fällt vom Himmel: Lage und Tempo aus der Folge.
@@ -257,13 +281,19 @@ impl Spiel for Raider {
     }
 
     fn ton(&mut self, max: usize) -> Vec<i16> {
-        if self.klange.is_empty() {
+        if !self.am_leben && self.klange.is_empty() {
             return Vec::new();
         }
         let n = max.min(TON_KAPPE);
         let mut out = Vec::with_capacity(n);
         for _ in 0..n {
-            let mut summe = 0i32;
+            // Der 440-Hz-Grundton trägt, solange das Spiel lebt; die
+            // Ereignis-Klänge (Treffer, Verlust) legen sich darüber.
+            let mut summe = if self.am_leben {
+                self.grund_abtast()
+            } else {
+                0
+            };
             for k in self.klange.iter_mut() {
                 summe += k.abtast();
             }
@@ -284,6 +314,31 @@ impl Spiel for Raider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grundton_traegt_ohne_ereignis() {
+        // Frisches Spiel, kein Schuss, kein Stein: `ton` liefert dennoch
+        // einen durchgehenden Ton (der 440-Hz-Grundton) — extern messbar.
+        let mut r = Raider::neu(5);
+        let klang = r.ton(4_000);
+        assert!(!klang.is_empty(), "Grundton liefert Samples ohne Ereignis");
+        assert!(klang.len() <= TON_KAPPE);
+        let rms = (klang.iter().map(|s| (*s as i64) * (*s as i64)).sum::<i64>()
+            / klang.len() as i64) as f64;
+        assert!(rms.sqrt() > 100.0, "Grundton ist hörbar (RMS > 100): {rms}");
+        // Periodizität: über ~4 Perioden (440 Hz @ 44 100 ≈ 100 Samples)
+        // wiederholt sich das Muster — ein reiner Ton, kein Rauschen.
+        let periode = 44_100 / 440; // ~100
+        let gleichung = klang[periode..2 * periode]
+            .iter()
+            .zip(klang[2 * periode..3 * periode].iter())
+            .filter(|(a, b)| (i32::from(**a) - i32::from(**b)).abs() < 32)
+            .count();
+        assert!(
+            gleichung * 2 > periode,
+            "Grundton ist periodisch ({gleichung}/{periode} Treffer)"
+        );
+    }
 
     #[test]
     fn gleicher_seed_gleichtes_spiel() {

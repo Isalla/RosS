@@ -3541,6 +3541,14 @@ mod efi {
             mischer().undock(id);
         }
 
+        /// Strom-Ende erklären: der Client sendet nichts mehr, aber der
+        /// Stream bleibt gedockt und läuft stumm aus, ohne Underruns zu
+        /// häufen (endliche Klänge — Gast-Ton, Eigenton — nennen ihr Ende
+        /// hier; Lehre Beweislauf M7-4).
+        pub fn strom_zu(id: u32) {
+            mischer().close(id);
+        }
+
         /// Ein Rechteck-Klang mit Abklinghuelle, ganzzahlig (dieselbe
         /// Mechanik wie `rossspiele::raider::Klang`, hier für den
         /// Dienst-Eigenton): schritt = frequenz · 2³² / taktrate.
@@ -3564,11 +3572,14 @@ mod efi {
                 self.phase = self.phase.wrapping_add(self.schritt);
                 let welle = self.phase >> 26; // 0..63
                 let dreieck = if welle < 32 {
-                    welle as i16
+                    welle as i32
                 } else {
-                    63 - welle as i16
+                    63 - welle as i32
                 };
-                ((dreieck - 16) * self.lautstaerke) / 16
+                // Die Multiplikation lebt in i32: (dreieck - 16) erreicht 15,
+                // mal Lautstaerke 9000 waere in i16 ein Überlauf (Lehre aus
+                // dem Beweislauf M7-4 — der erste echte Boot traf diese Zeile).
+                (((dreieck - 16) * i32::from(self.lautstaerke)) / 16).clamp(-32767, 32767) as i16
             }
 
             fn fuellen(&mut self, ziel: &mut [i16]) {
@@ -3648,7 +3659,12 @@ mod efi {
             let an = steuer.wanduhr();
             let wand_budget = 24_000u32.saturating_mul(wand_ms);
             let mut verzehrt = 0u64;
-            for _ in 0..2000u32 {
+            // Iterationskappe ist Nur-Sicherheitsnetz (taube Wanduhr), nie
+            // Ausstieg: eine Runde kostet unter QEMU ~75 µs (MMIO-Leset +
+            // 2048-B-Schreiben), 10 s Strom brauchen ~130 000 Runden.
+            // (Lehre Beweislauf M7-4: ein Kappe von 2000 schnitt jeden Strom
+            // nach ~150 ms ab — die Wanduhr und der Verzehr beenden den Lauf.)
+            for _ in 0..300_000u32 {
                 if abbruch() {
                     break;
                 }
@@ -3661,9 +3677,13 @@ mod efi {
                             break;
                         }
                     }
-                    Err(_) => break,
+                    Err(f) => {
+                        uefi::println!("Audio-Dienst: Strom bricht nach {verzehrt} B — {f:?}.");
+                        break;
+                    }
                 }
                 if steuer.wanduhr().wrapping_sub(an) >= wand_budget {
+                    uefi::println!("Audio-Dienst: Wandbudget ruft nach {verzehrt} B.");
                     break;
                 }
             }
@@ -3732,6 +3752,9 @@ mod efi {
                                 }
                                 geschoben += n as u64;
                             }
+                            if geschoben >= gesamt {
+                                strom_zu(id); // fertiger Eigenton rauscht nicht
+                            }
                         }
                         if let Some(id) = gast_id {
                             let rahmen = gast.as_deref().unwrap_or_default();
@@ -3741,6 +3764,9 @@ mod efi {
                                     break;
                                 }
                                 zeiger = ende;
+                            }
+                            if zeiger >= rahmen.len() {
+                                strom_zu(id); // endlicher Gast-Klang, kein Muell
                             }
                         }
                     },
@@ -3817,10 +3843,13 @@ mod efi {
             }
         }
 
-        /// Das Spielfeld auf die Fläche, vergrößert (nearest neighbor,
-        /// M3-6-Muster) mittig auf den Schirm geblitt — und der
-        /// Rücklese-Guard holt die Mittel pixelweise vom echten
-        /// Framebuffer zurück: ein nicht-schwarzes Zentrum zählt als Bild.
+        /// Das Spielfeld auf die Fläche, dann als Rechteck mittig auf den
+        /// Schirm geblitt — nur die Spielfläche (320×200 = 256 KB), nie
+        /// der ganze Schirm: ein 4-MB-Vollbild-Blit je Takt würde dem
+        /// Tonstrom die Zeit wegnehmen. Der Rücklese-Guard holt dasselbe
+        /// Rechteck pixelweise vom echten Framebuffer zurück: ein nicht
+        /// dunkles Pixel im Feld zählt als Bild. Fund wie Fehlschlag
+        /// werden benannt; der Boot kippt nicht.
         fn zeichne_rahmen(bs: &BootServices, handle: Handle, l: &mut Launcher, pixel: &Cell<bool>) {
             let Some(spiel) = l.spiel() else { return };
             let mut feld = Flaeche::neu(raider::BREITE, raider::HOEHE, DUNKEL);
@@ -3840,7 +3869,7 @@ mod efi {
             };
             let (bw, bh) = (fbw.min(sw), fbh.min(sh));
             let (x0, y0) = ((sw - bw) / 2, (sh - bh) / 2);
-            let Some(gesamt) = sw.checked_mul(sh) else {
+            let Some(gesamt) = bw.checked_mul(bh) else {
                 return;
             };
             let mut puffer = vec![BltPixel::new(0, 0, 0); gesamt];
@@ -3849,11 +3878,7 @@ mod efi {
                 for x in 0..bw {
                     let Ok(fx) = u32::try_from(x) else { continue };
                     if let Some([r, g, b, _]) = feld.pixel(fx, fy) {
-                        if let Some(p) = (y0 + y)
-                            .checked_mul(sw)
-                            .and_then(|o| o.checked_add(x0 + x))
-                            .and_then(|i| puffer.get_mut(i))
-                        {
+                        if let Some(p) = puffer.get_mut(y * bw + x) {
                             *p = BltPixel::new(r, g, b);
                         }
                     }
@@ -3863,8 +3888,8 @@ mod efi {
                 .blt(BltOp::BufferToVideo {
                     buffer: &puffer,
                     src: BltRegion::Full,
-                    dest: (0, 0),
-                    dims: (sw, sh),
+                    dest: (x0, y0),
+                    dims: (bw, bh),
                 })
                 .is_err()
             {
@@ -3874,20 +3899,20 @@ mod efi {
             if kopf
                 .blt(BltOp::VideoToBltBuffer {
                     buffer: &mut rueck,
-                    src: (0, 0),
+                    src: (x0, y0),
                     dest: BltRegion::Full,
-                    dims: (sw, sh),
+                    dims: (bw, bh),
                 })
                 .is_ok()
             {
-                if let Some(p) = (sh / 2)
-                    .checked_mul(sw)
-                    .and_then(|o| o.checked_add(sw / 2))
-                    .and_then(|i| rueck.get(i))
-                {
-                    if p.red != 0 || p.green != 0 || p.blue != 0 {
-                        pixel.set(true);
-                    }
+                // Beweispixel: ein Pixel heller als die Grundfarbe des
+                // Feldes — Schiffe, Steine, Schüsse sind alle heller.
+                let [d0, d1, d2, _] = DUNKEL;
+                if rueck.iter().any(|p| {
+                    i32::from(p.red) + i32::from(p.green) + i32::from(p.blue)
+                        > i32::from(d0) + i32::from(d1) + i32::from(d2)
+                }) {
+                    pixel.set(true);
                 }
             }
         }
@@ -3936,11 +3961,24 @@ mod efi {
                         }
                         l.schritt(TICK_MS);
                         let Some(s) = l.spiel() else {
+                            // Das Spiel ist vorbei (tod, verlassen): vor dem
+                            // Abtritt Strom-Ende erklaeren — sonst pullt der
+                            // naechste Takt in einen leeren Ring und der
+                            // Bericht zaehlt eine ganze Periode Underruns aus
+                            // Abschiedsstille (Lehre Beweislauf M7-4: 512).
+                            klang::strom_zu(id);
                             laufen.set(false);
                             return;
                         };
                         let pcm = s.ton(RT_FRAMES);
-                        klang::schiebe(id, &pcm);
+                        if pcm.is_empty() {
+                            // Das Spiel hat nichts mehr zu sagen (tot, Klänge
+                            // verhallt): Strom-Ende — Stille bis zum Budget,
+                            // aber kein Underrun-Regen (Vertrag in docs/24).
+                            klang::strom_zu(id);
+                        } else {
+                            klang::schiebe(id, &pcm);
+                        }
                         if let Some(handle) = bildwerk {
                             if l.rahmen().is_multiple_of(BILD_JEDEN) {
                                 zeichne_rahmen(bs, handle, l, &pixel);
