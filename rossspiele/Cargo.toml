@@ -1,0 +1,15 @@
+[package]
+name = "rossspiele"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ross-Gaming-Modul (M7): Spiel-Vertrag, Katalog mit Manifest-Pruefung und das erste Spiel game.raider — Ton ueber den Audio-Pfad (§22), host-testbar"
+
+[lib]
+name = "rossspiele"
+path = "src/lib.rs"
+
+[dependencies]
+rosslib = { path = "../rosslib" }
+rossmod = { path = "../rossmod" }
+rossdisplay = { path = "../rossdisplay" }

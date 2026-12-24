@@ -1,0 +1,368 @@
+//! `game.raider` — das erste Ross-Spiel (M7-1): absteigende Steine,
+//! ein Schiff unten, Tastatursteuerung, Ton bei Treffer und Verlust.
+//!
+//! Alles deterministisch: eine eigene xorshift-Folge macht jeden Lauf
+//! mit gleichem Seed wiederholbar (Goldprobe gegen Bildpunkte), und die
+//! Tonerzeugung ist reine Ganzzahl-Rechnung — kein libm, kein `unsafe`.
+//! Die Welt rechnet in Millipixeln, damit kleine Schritte nicht zu
+//! Stillstand verrundet werden; der Launcher deckelt `dt`.
+
+use super::{Spiel, Taste, SCHRITT_KAPPE_MS};
+use alloc::vec::Vec;
+use rossdisplay::{Farbe, Flaeche, DUNKEL, TEXT};
+
+/// Spielfeld-Größe (klein und fest: das Spiel malt in seine eigene
+/// Fläche, der Launcher blendet sie ein).
+pub const BREITE: u32 = 320;
+pub const HOEHE: u32 = 200;
+
+/// Obergrenze der gleichzeitig wandernden Steine — der Deckel gegen
+/// ein volles Feld, nicht gegen den Gast (es gibt keinen Fremdgast).
+pub const STEINE_KAPPE: usize = 32;
+/// Obergrenze der Fliegenden Schüsse.
+pub const SCHUESSE_KAPPE: usize = 8;
+/// PCM-Kappe je `ton`-Aufruf (Samples).
+pub const TON_KAPPE: usize = 4096;
+
+/// Anzeigefarben des Spiels.
+const SCHIFF: Farbe = [120, 220, 255, 255];
+const STEIN: Farbe = [200, 90, 60, 255];
+const SCHUSS: Farbe = [255, 240, 120, 255];
+
+/// Ein Stein: Lage in Millipixeln (1/1000 px), Tempo in Millipixel je ms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stein {
+    pub x: u32,
+    pub y: u32,
+    pub geschwindigkeit: u32,
+}
+
+impl Stein {
+    /// Seitenlänge in Pixeln.
+    pub const SEITE: u32 = 12;
+}
+
+/// Ein Klang: Rechteck-Dreieck-Welle mit Abklinghülle, ganzzahlig.
+#[derive(Debug, Clone, Copy)]
+struct Klang {
+    /// Verbleibende Samples.
+    rest: u32,
+    dauer: u32,
+    /// Phasen-Zähler (Dreieck 0..63 aus den höchsten Bits).
+    phase: u32,
+    /// Phasen-Schritt; Frequenz ≈ schritt · 44100 / 2³².
+    schritt: u32,
+    lautstaerke: i16,
+}
+
+impl Klang {
+    fn neu(frequenz: u32, dauer: u32, lautstaerke: i16) -> Self {
+        // schritt = freq * 2^32 / 44100, in Ganzzahl hinreichend genau.
+        let schritt = ((frequenz as u64) << 32) / 44100;
+        Klang {
+            rest: dauer,
+            dauer,
+            phase: 0,
+            schritt: schritt as u32,
+            lautstaerke,
+        }
+    }
+
+    /// Nächster Sample dieses Klangs (0, wenn verstummt).
+    fn abtast(&mut self) -> i32 {
+        if self.rest == 0 {
+            return 0;
+        }
+        self.phase = self.phase.wrapping_add(self.schritt);
+        self.rest -= 1;
+        let wellenform = self.phase >> 26; // 0..63
+        let dreieck = if wellenform < 32 {
+            wellenform as i32
+        } else {
+            63 - wellenform as i32
+        }; // 0..32
+        let einhuelle = (self.lautstaerke as i32) * (self.rest as i32) / (self.dauer as i32).max(1);
+        ((dreieck - 16) * einhuelle) / 16
+    }
+}
+
+/// Das Spiel selbst.
+pub struct Raider {
+    x: u32,
+    leben: u8,
+    punkte: u32,
+    zeit: u64,
+    spawn_faellig: u64,
+    schuss_frei_ab: u64,
+    steine: Vec<Stein>,
+    schuesse: Vec<u32>,
+    zufall: u64,
+    klange: Vec<Klang>,
+    am_leben: bool,
+}
+
+impl Raider {
+    /// Ein Raider mit festgelegtem Seed — gleicher Seed, gleicher Lauf.
+    pub fn neu(seed: u64) -> Self {
+        Raider {
+            x: BREITE / 2,
+            leben: 3,
+            punkte: 0,
+            zeit: 0,
+            spawn_faellig: 1000,
+            schuss_frei_ab: 0,
+            steine: Vec::new(),
+            schuesse: Vec::new(),
+            zufall: seed | 1,
+            klange: Vec::new(),
+            am_leben: true,
+        }
+    }
+
+    /// Nächster Wert der xorshift-Folge (0 wird nie geboren).
+    fn wurf(&mut self) -> u64 {
+        let mut x = self.zufall;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.zufall = x;
+        x
+    }
+
+    /// Ein Stein fällt vom Himmel: Lage und Tempo aus der Folge.
+    fn stein_laß_fallen(&mut self) {
+        if self.steine.len() >= STEINE_KAPPE {
+            return;
+        }
+        let wurf = self.wurf();
+        let x = (wurf % (BREITE - Stein::SEITE) as u64) as u32 * 1000;
+        let geschwindigkeit = (60 + (wurf >> 32) % 80) as u32; // 60..139 mpx/ms
+        self.steine.push(Stein {
+            x,
+            y: 0,
+            geschwindigkeit,
+        });
+    }
+
+    /// Schiff-Mitte und oberste Schusszeile für Kollisionen.
+    fn schiff_y() -> u32 {
+        HOEHE - 14
+    }
+
+    /// Steine und Schüsse bewegen, Treffer und Verluste zählen.
+    fn bewege(&mut self, dt: u64) {
+        for s in self.steine.iter_mut() {
+            s.y = s.y.saturating_add((s.geschwindigkeit as u64 * dt) as u32);
+        }
+        for s in self.schuesse.iter_mut() {
+            *s = s.saturating_sub((600_u64 * dt / 1000) as u32);
+        }
+        // Treffer und Verluste, von hinten durchgewinkt: `swap_remove`
+        // hält die Indizes der übrigen Steine gültig.
+        let mut i = self.steine.len();
+        while i > 0 {
+            i -= 1;
+            let stein = self.steine[i];
+            let sy = stein.y / 1000;
+            let sx = stein.x / 1000;
+            let treffer = self.schuesse.iter().position(|kugel| {
+                *kugel < sy + Stein::SEITE
+                    && kugel.saturating_add(8) > sy
+                    && self.x + 1 >= sx
+                    && self.x.saturating_sub(1) <= sx + Stein::SEITE
+            });
+            if let Some(k) = treffer {
+                self.steine.swap_remove(i);
+                self.schuesse.swap_remove(k);
+                self.punkte = self.punkte.saturating_add(1);
+                self.klange.push(Klang::neu(880, 1500, 8000));
+                continue;
+            }
+            if sy >= HOEHE {
+                self.steine.swap_remove(i);
+                self.leben = self.leben.saturating_sub(1);
+                self.klange.push(Klang::neu(220, 3000, 9000));
+                if self.leben == 0 {
+                    self.am_leben = false;
+                }
+            }
+        }
+        // Davongeflogene Schüsse abräumen.
+        self.schuesse.retain(|k| *k < HOEHE);
+    }
+}
+
+impl Spiel for Raider {
+    fn name(&self) -> &'static str {
+        "game.raider"
+    }
+
+    fn tastendruck(&mut self, taste: Taste) {
+        if !self.am_leben {
+            return;
+        }
+        match taste {
+            Taste::Links => self.x = self.x.saturating_sub(6),
+            Taste::Rechts => self.x = (self.x + 6).min(BREITE - 1),
+            Taste::Schuss => {
+                if self.zeit >= self.schuss_frei_ab && self.schuesse.len() < SCHUESSE_KAPPE {
+                    self.schuss_frei_ab = self.zeit + 250;
+                    self.schuesse.push(Self::schiff_y());
+                    self.klange.push(Klang::neu(1320, 400, 5000));
+                }
+            }
+            Taste::Ende => self.am_leben = false,
+        }
+    }
+
+    fn schritt(&mut self, dt_ms: u64) {
+        if !self.am_leben {
+            return;
+        }
+        let dt = dt_ms.min(SCHRITT_KAPPE_MS);
+        self.zeit += dt;
+        while self.zeit >= self.spawn_faellig {
+            self.spawn_faellig += 800;
+            self.stein_laß_fallen();
+        }
+        self.bewege(dt);
+        self.klange.retain(|k| k.rest > 0);
+    }
+
+    fn zeichne(&self, flaeche: &mut Flaeche) {
+        flaeche.rechteck(0, 0, BREITE, HOEHE, DUNKEL);
+        // Kopfzeile: Punktzahl und Leben.
+        let zeile = alloc::format!("PUNKTE {}  LEBEN {}", self.punkte, self.leben);
+        flaeche.text(4, 2, &zeile, TEXT);
+        // Schiff (Dreieck aus zwei Rechtecken).
+        flaeche.rechteck(
+            self.x.saturating_sub(8),
+            Self::schiff_y() + 6,
+            17,
+            4,
+            SCHIFF,
+        );
+        flaeche.rechteck(self.x.saturating_sub(3), Self::schiff_y(), 7, 7, SCHIFF);
+        // Steine.
+        for s in &self.steine {
+            flaeche.rechteck(s.x / 1000, s.y / 1000, Stein::SEITE, Stein::SEITE, STEIN);
+        }
+        // Schüsse.
+        for k in &self.schuesse {
+            flaeche.rechteck(self.x, *k, 2, 8, SCHUSS);
+        }
+        if !self.am_leben {
+            flaeche.text(BREITE / 2 - 40, HOEHE / 2, "ENDE", SCHIFF);
+        }
+    }
+
+    fn ton(&mut self, max: usize) -> Vec<i16> {
+        if self.klange.is_empty() {
+            return Vec::new();
+        }
+        let n = max.min(TON_KAPPE);
+        let mut out = Vec::with_capacity(n);
+        for _ in 0..n {
+            let mut summe = 0i32;
+            for k in self.klange.iter_mut() {
+                summe += k.abtast();
+            }
+            out.push(summe.clamp(-32767, 32767) as i16);
+        }
+        out
+    }
+
+    fn lebt(&self) -> bool {
+        self.am_leben
+    }
+
+    fn punkte(&self) -> u32 {
+        self.punkte
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gleicher_seed_gleichtes_spiel() {
+        let zwei = |seed: u64| {
+            let mut r = Raider::neu(seed);
+            for _ in 0..2000 {
+                r.schritt(16);
+            }
+            let mut f = Flaeche::neu(BREITE, HOEHE, DUNKEL);
+            r.zeichne(&mut f);
+            (r.punkte(), f)
+        };
+        let (p1, f1) = zwei(42);
+        let (p2, f2) = zwei(42);
+        assert_eq!(p1, p2, "gleicher Seed, gleiche Punkte");
+        for y in (0..HOEHE).step_by(7) {
+            for x in (0..BREITE).step_by(11) {
+                assert_eq!(f1.pixel(x, y), f2.pixel(x, y));
+            }
+        }
+    }
+
+    #[test]
+    fn steine_fallen_und_verlust_kostet_leben() {
+        let mut r = Raider::neu(7);
+        // 30 s zusehen, nichts tun: Steine müssen fallen und Leben kosten.
+        for _ in 0..1875 {
+            r.schritt(16);
+            if !r.lebt() {
+                break;
+            }
+        }
+        assert!(!r.lebt(), "ohne Gegenwehr endet das Spiel");
+        assert_eq!(r.leben, 0);
+    }
+
+    #[test]
+    fn treffer_zaehlt_und_meldet_ton() {
+        let mut r = Raider::neu(9);
+        // Einen Stein setzen, Schiff darunter, Schuss drauf.
+        r.steine.push(Stein {
+            x: 100_000,
+            y: 90_000,
+            geschwindigkeit: 0,
+        });
+        r.x = 106;
+        r.schritt(16); // Zeit läuft
+        r.tastendruck(Taste::Schuss);
+        // Schussflüge, bis Treffer.
+        for _ in 0..40 {
+            r.schritt(16);
+        }
+        assert_eq!(r.punkte(), 1, "ein Treffer");
+        assert!(r.steine.is_empty());
+        let klang = r.ton(600);
+        assert!(!klang.is_empty(), "Treffer hat Ton");
+        assert!(klang.iter().any(|v| *v != 0));
+    }
+
+    #[test]
+    fn zeiten_und_mengen_sind_gekappe() {
+        let mut r = Raider::neu(3);
+        // Riesiger Schritt: nur die Kappe wirkt (kein Welt-Sprung).
+        r.schritt(1_000_000);
+        assert!(r.zeit <= SCHRITT_KAPPE_MS);
+        // Kappe gegen Stein- und Schusslawine.
+        for _ in 0..200 {
+            r.stein_laß_fallen();
+            r.schuesse.push(50);
+        }
+        assert!(r.steine.len() <= STEINE_KAPPE);
+        assert!(r.ton(1_000_000).len() <= TON_KAPPE);
+    }
+
+    #[test]
+    fn rueckweg_taste_beendet() {
+        let mut r = Raider::neu(1);
+        assert!(r.lebt());
+        r.tastendruck(Taste::Ende);
+        assert!(!r.lebt());
+    }
+}

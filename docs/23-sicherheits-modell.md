@@ -468,9 +468,10 @@ nur den Gast; darum sind F1/F2/F4/F5 kritisch bzw. ernst.
   `riesige_schlangengroesse_wird_abgewiesen`.
 - **F5, behoben (ernst):** rohe `+`/`*` an gastgesetzten Basen
   (`treiber + 2`, `desc + idx·16`, `geraet + 4 + …`, `adr + hier`) —
-  im Debug-Profil wirft der Überlauf ein Panic in der Root, im
-  Release-Profil rechnet er um und tippt stumm an eine andere
-  Fensterstelle. Jetzt: `checked_add`/`checked_mul` an allen diesen
+  in Ross wirft das im **Debug- wie im Release-Bau** ein Panic in der
+  VMX-Root (Release prüft Ganzzahl-Operationen seit dem M4-Gate,
+  `overflow-checks = true`): der Wirt hält mitten im Gast an, statt
+  falsch zu rechnen. Jetzt: `checked_add`/`checked_mul` an allen diesen
   Stellen; Umbruch bedeutet ruhigen Abbruch, nie Fehlzugriff.
   Zähler (`ctrl_anzahl`, `tx_anzahl`) `saturating_add` statt `+=`.
   Goldprobe: `zeiger_am_u64_rahmen_ohne_uberlauf`.

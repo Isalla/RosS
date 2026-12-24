@@ -236,6 +236,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rossspiele"
+version = "0.0.0"
+dependencies = [
+ "rossdisplay",
+ "rosslib",
+ "rossmod",
+]
+
+[[package]]
 name = "rossvideo"
 version = "0.0.0"
 
