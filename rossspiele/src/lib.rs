@@ -19,6 +19,7 @@
 
 extern crate alloc;
 
+pub mod befehle;
 pub mod raider;
 
 use alloc::boxed::Box;
@@ -153,12 +154,13 @@ pub const GAST_MANIFEST: &str = concat!(
 /// Der Katalog: alle Spiele, die Ross mitliefert. Der Launcher stellt
 /// daraus Liste und Start; ein Eintrag ohne gültiges Manifest ist ein
 /// Kodefehler, keine Laufzeitentscheidung — `katalog` prüft beim Bau.
+const EINTRAGE: &[Eintrag] = &[Eintrag {
+    text: RAIDER_MANIFEST,
+    neu: |seed| Box::new(raider::Raider::neu(seed)),
+}];
+
 pub fn katalog() -> Vec<(Manifest, Bau)> {
-    let eintraege = [Eintrag {
-        text: RAIDER_MANIFEST,
-        neu: |seed| Box::new(raider::Raider::neu(seed)),
-    }];
-    eintraege
+    EINTRAGE
         .iter()
         .map(|e| {
             let m = spiel_pruefen(e.text)
@@ -171,15 +173,28 @@ pub fn katalog() -> Vec<(Manifest, Bau)> {
 /// Startet das Spiel `name` (Manifest-prüfend) — `None` bei unbekanntem
 /// Namen; `Some(Err)` nie, denn der Katalog ist bei `katalog` geprüft.
 pub fn starte(name: &str, seed: u64) -> Option<Box<dyn Spiel>> {
-    katalog()
-        .into_iter()
-        .find(|(m, _)| m.name == name)
-        .map(|(_, neu)| neu(seed))
+    EINTRAGE
+        .iter()
+        .find(|e| spiel_pruefen(e.text).is_ok_and(|m| m.name == name))
+        .map(|e| (e.neu)(seed))
 }
 
 /// Die Namen aller Spiele, sortiert wie der Katalog.
 pub fn spiel_namen() -> Vec<String> {
-    katalog().into_iter().map(|(m, _)| m.name).collect()
+    EINTRAGE
+        .iter()
+        .filter_map(|e| spiel_pruefen(e.text).ok().map(|m| m.name))
+        .collect()
+}
+
+/// Der Manifest-Text eines Spiels — der Launcher holt daraus das
+/// Rechtsschild für den Audio-Dienst (Cap `audio`, §22). `None` bei
+/// unbekanntem Namen; nur geprüfte Spiele führen ein Manifest.
+pub fn manifest_fuer(name: &str) -> Option<&'static str> {
+    EINTRAGE
+        .iter()
+        .find(|e| spiel_pruefen(e.text).is_ok_and(|m| m.name == name))
+        .map(|e| e.text)
 }
 
 #[cfg(test)]

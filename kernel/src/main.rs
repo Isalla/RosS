@@ -141,6 +141,14 @@ mod efi {
         // Fund wie Fehlschlag werden benannt; der Boot kippt nicht.
         klang::nachweis(st.boot_services());
 
+        // M7-3: der Launcher dockt an — `spiel liste | starte NAME | ende
+        // | status`. Die Regeln wohnen in `rossspiele::befehle`
+        // (host-geprüft), hier nur die Andockung: Spiel-Ton am
+        // Audio-Dienst (Cap `audio`, §22), GOP als Leinwand, ConIn als
+        // Taste; der Beweis gilt erst mit zurückgelesenen Pixeln.
+        // Fund wie Fehlschlag werden benannt; der Boot kippt nicht.
+        spiel::nachweis(&mut st);
+
         // M3-9b: die Paketverwaltung dockt an — rohe Paket-Bytes von der
         // Scheibe (Depot-Partition, /Pakete) werden durch `rosspaket` zu
         // geprueften Angeboten; die §10-Uebung laeuft durch dieselbe
@@ -3527,6 +3535,12 @@ mod efi {
             true
         }
 
+        /// Stream abdocken — der Platz im Mischer wird frei (Launcher:
+        /// `spiel ende`, Dienst: nach dem Nachweis).
+        pub fn los(id: u32) {
+            mischer().undock(id);
+        }
+
         /// Ein Rechteck-Klang mit Abklinghuelle, ganzzahlig (dieselbe
         /// Mechanik wie `rossspiele::raider::Klang`, hier für den
         /// Dienst-Eigenton): schritt = frequenz · 2³² / taktrate.
@@ -3568,7 +3582,7 @@ mod efi {
         /// dieselbe Naht wie der Gast-Ton (GetProtocol, nie Exclusive).
         /// Der Strom endet nach der Arbeit; `false` heißt ehrlich:
         /// keine Karte, kein Besuch.
-        fn karte(
+        pub fn karte(
             bs: &BootServices,
             mut arbeit: impl FnMut(&mut rosshda::treiber::Steuerwerk<UefiGeraet<'_>>),
         ) -> bool {
@@ -3608,13 +3622,15 @@ mod efi {
 
         /// Ein Strom aus dem Mischer, durch den einen Controller: die
         /// Periode wird je Takt gefüllt (`nachfuellen`), dann mono→stereo
-        /// verbreitert und nachgelegt, bis `budget_bytes` verzehrt ist
-        /// oder die Wanduhr `wand_ms` ruft. Rückgabe: (Verzehr, Underruns).
-        fn durch_mischer(
+        /// verbreitert und nachgelegt, bis `budget_bytes` verzehrt ist,
+        /// die Wanduhr `wand_ms` ruft oder `abbruch` ja sagt (Launcher:
+        /// Taste oder Spiel-Ende). Rückgabe: (Verzehr, Underruns).
+        pub fn durch_mischer(
             steuer: &mut rosshda::treiber::Steuerwerk<UefiGeraet<'_>>,
             budget_bytes: u64,
             wand_ms: u32,
             mut nachfuellen: impl FnMut(),
+            mut abbruch: impl FnMut() -> bool,
         ) -> (u64, u32) {
             let m = mischer();
             let mut randel = [0i16; TAKT];
@@ -3633,6 +3649,9 @@ mod efi {
             let wand_budget = 24_000u32.saturating_mul(wand_ms);
             let mut verzehrt = 0u64;
             for _ in 0..2000u32 {
+                if abbruch() {
+                    break;
+                }
                 match steuer.pumpe(&mut fuellen) {
                     Ok(s) => {
                         verzehrt = u64::from(s.umlaeufe)
@@ -3697,30 +3716,36 @@ mod efi {
                 let mut geschoben = 0u64;
                 let mut zeiger = 0usize;
                 let budget = (gesamt + gast.as_deref().map_or(0, |g| g.len()) as u64) * 4;
-                let (verzehrt, underruns) = durch_mischer(steuer, budget, 6_000, || {
-                    if let Some(id) = dienst_id {
-                        while geschoben < gesamt {
-                            let mut sack = [0i16; TAKT];
-                            ton.fuellen(&mut sack);
-                            let n = usize::try_from((gesamt - geschoben).min(TAKT as u64))
-                                .unwrap_or(TAKT);
-                            if !schiebe(id, &sack[..n]) {
-                                break; // Ring voll: der Takt war schneller
+                let (verzehrt, underruns) = durch_mischer(
+                    steuer,
+                    budget,
+                    6_000,
+                    || {
+                        if let Some(id) = dienst_id {
+                            while geschoben < gesamt {
+                                let mut sack = [0i16; TAKT];
+                                ton.fuellen(&mut sack);
+                                let n = usize::try_from((gesamt - geschoben).min(TAKT as u64))
+                                    .unwrap_or(TAKT);
+                                if !schiebe(id, &sack[..n]) {
+                                    break; // Ring voll: der Takt war schneller
+                                }
+                                geschoben += n as u64;
                             }
-                            geschoben += n as u64;
                         }
-                    }
-                    if let Some(id) = gast_id {
-                        let rahmen = gast.as_deref().unwrap_or_default();
-                        while zeiger < rahmen.len() {
-                            let ende = (zeiger + TAKT).min(rahmen.len());
-                            if !schiebe(id, &rahmen[zeiger..ende]) {
-                                break;
+                        if let Some(id) = gast_id {
+                            let rahmen = gast.as_deref().unwrap_or_default();
+                            while zeiger < rahmen.len() {
+                                let ende = (zeiger + TAKT).min(rahmen.len());
+                                if !schiebe(id, &rahmen[zeiger..ende]) {
+                                    break;
+                                }
+                                zeiger = ende;
                             }
-                            zeiger = ende;
                         }
-                    }
-                });
+                    },
+                    || false,
+                );
                 if dienst_id.is_some() {
                     uefi::println!(
                         "Audio-Dienst: Eigenton 440 Hz — {} B verzehrt, Underruns {}.",
@@ -3742,6 +3767,233 @@ mod efi {
             }
         }
     }
+    // — Ross Spiel-Launcher (M7-3) —
+
+    /// Launcher im Kernel: `spiel liste | starte NAME | ende | status`.
+    /// Die Regeln wohnen in `rossspiele::befehle` (host-geprüft, Konsole
+    /// und Karte in denselben Worten, §18) — hier nur die Andockung:
+    /// ConIn ist die Taste, GOP die Leinwand, der Audio-Dienst
+    /// (`mod klang`) der eine Strom; das Spiel bekommt Ton allein aus
+    /// seinem Manifest-Schild (Cap `audio`, §22). Beweis ist der echte
+    /// Bildtakt mit Rücklese-Guard: ein Blt ist kein Bild, bis die
+    /// Pixel vom Rahmen zurückerkommen. Fund wie Fehlschlag werden
+    /// benannt; der Boot kippt nicht.
+    mod spiel {
+        use super::{klang, vec, BltOp, BltPixel, BltRegion, Boot, GraphicsOutput, SystemTable};
+        use alloc::string::{String, ToString};
+        use alloc::vec::Vec;
+        use core::cell::Cell;
+        use rossaudio::RT_FRAMES;
+        use rossdisplay::{Flaeche, DUNKEL};
+        use rossspiele::befehle::Launcher;
+        use rossspiele::{manifest_fuer, raider, Taste};
+        use uefi::proto::console::text::{Key, ScanCode};
+        use uefi::table::boot::BootServices;
+        use uefi::Handle;
+
+        /// Bildtakt: eine HDA-Periode fasst 512 Frames bei 48 kHz ≈ 11 ms.
+        const TICK_MS: u64 = 11;
+        /// Jeder vierte Takt malt (≈ 22 Bilder/s) — der Ton ist der schnellere Takt.
+        const BILD_JEDEN: u64 = 4;
+        /// Tonbudget eines Laufs: ≈ 10 s (48 000 Frames/s · 4 B je Rahmen).
+        const KLANG_B: u64 = 48_000 * 4 * 10;
+        /// Wanduhr-Obergrenze eines Laufs in ms: ein hängendes Bildwerk
+        /// darf den Boot nicht aufhalten.
+        const WANDBUDGET_MS: u32 = 15_000;
+
+        /// Die UEFI-Taste auf den Spielvertrag gemappt (§21: jeder
+        /// Bedienweg landet bei derselben Aktion). Pfeile lenken,
+        /// Enter/Leertaste schießt, F12 ist der Rückweg.
+        fn tastenbelegung(ev: Key) -> Option<Taste> {
+            match ev {
+                Key::Special(ScanCode(0x004B | 0xE04B)) => Some(Taste::Links),
+                Key::Special(ScanCode(0x004D | 0xE04D)) => Some(Taste::Rechts),
+                Key::Special(ScanCode(0x0016 | 0xE016)) => Some(Taste::Ende),
+                Key::Printable(c) => match u16::from(c) {
+                    0x000D | 0x000A | 0x0020 => Some(Taste::Schuss),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+
+        /// Das Spielfeld auf die Fläche, vergrößert (nearest neighbor,
+        /// M3-6-Muster) mittig auf den Schirm geblitt — und der
+        /// Rücklese-Guard holt die Mittel pixelweise vom echten
+        /// Framebuffer zurück: ein nicht-schwarzes Zentrum zählt als Bild.
+        fn zeichne_rahmen(bs: &BootServices, handle: Handle, l: &mut Launcher, pixel: &Cell<bool>) {
+            let Some(spiel) = l.spiel() else { return };
+            let mut feld = Flaeche::neu(raider::BREITE, raider::HOEHE, DUNKEL);
+            spiel.zeichne(&mut feld);
+            let Ok(mut kopf) = bs.open_protocol_exclusive::<GraphicsOutput>(handle) else {
+                return;
+            };
+            let (sw, sh) = kopf.current_mode_info().resolution();
+            if sw == 0 || sh == 0 {
+                return;
+            }
+            let (Ok(fbw), Ok(fbh)) = (
+                usize::try_from(raider::BREITE),
+                usize::try_from(raider::HOEHE),
+            ) else {
+                return;
+            };
+            let (bw, bh) = (fbw.min(sw), fbh.min(sh));
+            let (x0, y0) = ((sw - bw) / 2, (sh - bh) / 2);
+            let Some(gesamt) = sw.checked_mul(sh) else {
+                return;
+            };
+            let mut puffer = vec![BltPixel::new(0, 0, 0); gesamt];
+            for y in 0..bh {
+                let Ok(fy) = u32::try_from(y) else { continue };
+                for x in 0..bw {
+                    let Ok(fx) = u32::try_from(x) else { continue };
+                    if let Some([r, g, b, _]) = feld.pixel(fx, fy) {
+                        if let Some(p) = (y0 + y)
+                            .checked_mul(sw)
+                            .and_then(|o| o.checked_add(x0 + x))
+                            .and_then(|i| puffer.get_mut(i))
+                        {
+                            *p = BltPixel::new(r, g, b);
+                        }
+                    }
+                }
+            }
+            if kopf
+                .blt(BltOp::BufferToVideo {
+                    buffer: &puffer,
+                    src: BltRegion::Full,
+                    dest: (0, 0),
+                    dims: (sw, sh),
+                })
+                .is_err()
+            {
+                return;
+            }
+            let mut rueck = vec![BltPixel::new(0, 0, 0); gesamt];
+            if kopf
+                .blt(BltOp::VideoToBltBuffer {
+                    buffer: &mut rueck,
+                    src: (0, 0),
+                    dest: BltRegion::Full,
+                    dims: (sw, sh),
+                })
+                .is_ok()
+            {
+                if let Some(p) = (sh / 2)
+                    .checked_mul(sw)
+                    .and_then(|o| o.checked_add(sw / 2))
+                    .and_then(|i| rueck.get(i))
+                {
+                    if p.red != 0 || p.green != 0 || p.blue != 0 {
+                        pixel.set(true);
+                    }
+                }
+            }
+        }
+
+        /// Das aktive Spiel laufen lassen, bis es selbst endigt, die
+        /// Taste ruft (F12) oder ein Budget läuft aus: ein Takt ist eine
+        /// HDA-Periode — Ton schieben, Welt schrittweisen, Bild malt
+        /// jede vierte Periode. Andockung nur über das Manifest-Schild
+        /// (§22); ohne HDA-Karte bleibt der Ton benannt aus. Die Taste
+        /// holt sich jeder Takt aus der Boot-Tabelle (eigener Handle —
+        /// dieselbe Maschine, kein Leihgabe-Streit mit `bs`).
+        fn spiele(bs: &BootServices, l: &mut Launcher) {
+            let Some(name) = l.spiel().map(|s| s.name().to_string()) else {
+                uefi::println!("Spiel: keins läuft — `spiel starte NAME` beginnt eins.");
+                return;
+            };
+            let Some(text) = manifest_fuer(&name) else {
+                uefi::println!("Spiel: {name} führt kein Katalog-Manifest — kein Strom.");
+                return;
+            };
+            let Ok(id) = klang::docke(&klang::recht_schild(text)) else {
+                uefi::println!("Spiel: {name} dockt nicht an — der Audio-Dienst wies ab (§22).");
+                return;
+            };
+            let bildwerk = bs.get_handle_for_protocol::<GraphicsOutput>().ok();
+            if bildwerk.is_none() {
+                uefi::println!("Spiel: kein Bildwerk — die Welt läuft ohne Bild.");
+            }
+            let laufen = Cell::new(true);
+            let pixel = Cell::new(false);
+            let verzehrt = Cell::new(0u64);
+            let underruns = Cell::new(0u32);
+            let karte_da = klang::karte(bs, |steuer| {
+                let (v, u) = klang::durch_mischer(
+                    steuer,
+                    KLANG_B,
+                    WANDBUDGET_MS,
+                    || {
+                        // Ein Takt: Taste, Welt, Ton — und Bild nach Takt.
+                        if let Some(mut st) = uefi::table::system_table_boot() {
+                            if let Ok(Some(ev)) = st.stdin().read_key() {
+                                if let Some(t) = tastenbelegung(ev) {
+                                    l.taste(t);
+                                }
+                            }
+                        }
+                        l.schritt(TICK_MS);
+                        let Some(s) = l.spiel() else {
+                            laufen.set(false);
+                            return;
+                        };
+                        let pcm = s.ton(RT_FRAMES);
+                        klang::schiebe(id, &pcm);
+                        if let Some(handle) = bildwerk {
+                            if l.rahmen().is_multiple_of(BILD_JEDEN) {
+                                zeichne_rahmen(bs, handle, l, &pixel);
+                            }
+                        }
+                    },
+                    || !laufen.get(),
+                );
+                verzehrt.set(v);
+                underruns.set(u);
+            });
+            klang::los(id);
+            uefi::println!(
+                "Spiel: {name} — {} Rahmen, {} B Ton {}, Underruns {}, Bild {}.",
+                l.rahmen(),
+                verzehrt.get(),
+                if karte_da { "verzehrt" } else { "ohne Karte" },
+                underruns.get(),
+                if pixel.get() {
+                    "zurückgelesen"
+                } else {
+                    "unbewiesen"
+                },
+            );
+        }
+
+        /// Der Launcher-Nachweis beim Boot: der scriptede Weg `liste →
+        /// starte game.raider → Lauf mit Ton und Bild → ende → status`.
+        /// Die Antworten liefert `rossspiele::befehle` — dieselben Worte,
+        /// die die Konsole später spricht; der Lauf geht durch den
+        /// Audio-Dienst und GOP. Ohne HDA oder ohne Taste bleibt alles
+        /// benannt; der Boot kippt nicht.
+        pub fn nachweis(st: &mut SystemTable<Boot>) {
+            let mut l = Launcher::neu();
+            l.seed = 7;
+            let protokoll: Vec<String> = ["spiel liste", "spiel starte game.raider"]
+                .into_iter()
+                .filter_map(|zeile| l.geben(zeile))
+                .collect();
+            for antwort in protokoll {
+                uefi::println!("Spiel (Konsole): {antwort}");
+            }
+            if l.hat_spiel() {
+                spiele(st.boot_services(), &mut l);
+            }
+            for zeile in ["spiel ende", "spiel status"] {
+                if let Some(antwort) = l.geben(zeile) {
+                    uefi::println!("Spiel (Konsole): {antwort}");
+                }
+            }
+        }
+    }
+
     mod media {
         use super::hda::UefiGeraet;
         use super::nvme::PciIo;
@@ -7058,6 +7310,9 @@ mod efi {
                 ("speicher.ross", Class::System),
                 ("ton.ross", Class::System),
                 ("netz.ross", Class::System),
+                // M7-3: das Spiel liegt als App im Startmenü — der
+                // Launcher-Weg (`spiel starte game.raider`) startet es.
+                ("spiel.raider", Class::Optional),
             ] {
                 if huelle.installieren(app(name, klasse), Role::Admin).is_err() {
                     uefi::println!("Desktop: App-Aufnahme fehlgeschlagen — Boot kippt nicht.");
