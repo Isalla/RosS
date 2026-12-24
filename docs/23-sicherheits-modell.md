@@ -568,3 +568,45 @@ fmt`/Clippy rein im Workspace und auf der EFI-Seite, EFI-Bau erfolgreich.
   `Underruns 0`. Lehre: **ein Endlichkeits- und ein Pacing-Fehler dürfen
   nie denselben Zähler speisen** — sonst verliert die Underrun-Grenzlinie
   ihre Bedeutung genau dann, wenn ein Client sauber geht.
+
+## Tor M7 — Audit des M7-Zuwachses (2026-12-24)
+
+Prüfumfang: `rossspiele` (Vertrag, Katalog, `game.raider`, Befehle),
+Kernel-`mod klang` (Mischer-Dienst, Pumpe) und `mod spiel` (Launcher-Takt,
+Zeichenpfad), `rossaudio`-Zuwachs. Gegen die §13-Klassen geprüft; die
+Impfungen V1–V7 und S-Pakete aus diesem Dokument stehen als Referenz.
+
+- **Fund F1, behoben (Schwer — Speichersicherheit):** `durch_mischer` hob
+  die Mischer-Ausleihe (`&'static mut` aus `static mut MISCHER`) über den
+  Client-Rückruf `nachfuellen()` hinweg. Der Rückruf leiht sich denselben
+  Mischer über `schiebe` erneut — zwei gleichzeitige `&mut` auf einem
+  Objekt sind UB nach dem gestapelten-Anleihen-Modell: der Compiler darf
+  über den Rückruf hinweg auf alte Felder cachen (z. B. `streams.len()`),
+  und ein wachsender/schrumpfender Strom wäre dann unsichtbar. Beide
+  Ausleihen sind jetzt kurz und folgen dem Client nach (`mischer()` frisch
+  in `fuellen`, `mischer()` frisch am Ende) — nie gehoben über einen
+  Fremdaufruf. Deckt V? Nein — dies ist die Einzeldraht-`static`-Naht wie
+  `mod vmx`; die Grenze ist die Aufrufreihenfolge, jetzt eingehalten.
+- **Fund F2, behoben (Mittel — Ressourcen + Überlauf):** `rossaudio::Mixer`
+  hatte (a) keine Obergrenze für gedockte Ströme — `dock` war ein
+  unbegrenzter Allokationshebel (je Strom ein `buf_frames`-Ring), und (b)
+  summierte die Mischung mit `acc +=`, obwohl das Crate „Sättigung, kein
+  stiller Überlauf" verspricht. Neu: `STREAMS_KAPPE` (32, Prüfung NACH der
+  Rechte-Prüfung, damit „voll" den Füllstand nicht an Unberechtigte verrät)
+  und `saturating_add`/`saturating_mul` in `pull`. Host-Test deckt beides.
+- **Fund F3, behoben (Niedrig — Abwehr in der Tiefe):** `game.raider`'s
+  `klange`-Liste war die einzige wachsende Liste ohne Kappe (Steine und
+  Schüsse haben eine). Das Spiel ist host-geprüfter Kode, aber ein
+  Ereignis-Ton-Stau wäre ein Pfad ohne Grenze. Neu: `KLANG_KAPPE` (32) mit
+  Einfüllwächter `klinge`, und `ton` räumt verstummte Klänge ab — ein totes
+  Spiel läuft so in leeren PCM (Strom-Ende), statt endlose Stille zu
+  pumpen. Zwei Host-Tests (Dauerfeuer-Deckel, Auskling-Nachweis).
+
+- **Geprüft, für gut befunden:** `befehle::parse` arbeitet nur mit
+  `split_whitespace` (kein Byte-Slicing → keine UTF-8-Grenzwert-Panik);
+  `zeichne_rahmen` begrenzt das Blit auf `min(Feldschirm, Auflösung)` mit
+  `checked_mul`/`get_mut` und verlässt sich auf die GOP-`blt`-Ränder;
+  Katalog-Aufnahme verweigert per Default (Manifest unlesbar ⇒ kein Start),
+  `starte` schlägt nur im Katalog nach; `rossspiele` und `rossaudio` tragen
+  `#![forbid(unsafe_code)]`; kein neues Fremd-Crate im Lock; keine
+  Repo-Skripte im Zuwachs.

@@ -29,6 +29,14 @@ use rossmod::policy::AllowList;
 /// Capability-Name, unter dem der Audiodienst im Broker steht (§22).
 pub const AUDIO_CAP: &str = "audio";
 
+/// Obergrenze für die Zahl gleichzeitig gedockter Ströme. Ohne Kappe wäre
+/// `dock` ein unbegrenzter Allokationshebel (ein Strom = ein Ring von
+/// `buf_frames` Samples): wer oft genug andockt, frisst den Speicher des
+/// Dienstes, und die Mischsumme in `pull` wächst über das Messbare hinaus.
+/// 32 ist großzügig über dem, was Ross als Clients kennt (Dienst, Spiel,
+/// Gast, Browser, Sprachausgabe), und hält die Summenrechnung klein.
+pub const STREAMS_KAPPE: usize = 32;
+
 #[derive(PartialEq, Eq, Debug, Clone, Copy)]
 pub enum Latency {
     /// Spiel/Telefonie: kleiner reservierter Ring, kein Sample-Verlust.
@@ -42,7 +50,9 @@ pub enum Latency {
 pub enum AudioError {
     /// Capability fehlt — Begruendung liegt im Broker-Protokoll.
     Denied,
-    /// Realtime-Ring voll: der Client muss selbst pacing halten.
+    /// Realtime-Ring voll: der Client muss selbst pacing halten. Dieselbe
+    /// Antwort bedeutet beim Andocken: der Mischer ist bis zur Stromkappe
+    /// (`STREAMS_KAPPE`) gefüllt — nachreichen, wenn einer geht.
     Full,
     UnknownStream,
     /// Der Client hat den Strom geschlossen (`close`): kein Nachschub mehr.
@@ -115,6 +125,12 @@ impl Mixer {
     ) -> Result<u32, AudioError> {
         if !list.allows(class, AUDIO_CAP) {
             return Err(AudioError::Denied);
+        }
+        if self.streams.len() >= STREAMS_KAPPE {
+            // Kapazitaets-Pruefung NACH der Rechte-Pruefung: ein Client ohne
+            // `audio` soll „verweigert" hoeren, nicht „voll" — sonst verraet
+            // die Antwort ihm den Fuellstand des Dienstes.
+            return Err(AudioError::Full);
         }
         let cap = match latency {
             Latency::Realtime => self.rt_frames,
@@ -227,9 +243,15 @@ impl Mixer {
                     s.filled -= 1;
                     x
                 };
-                acc += (sample as i32 * s.gain_permille as i32 / 1000).clamp(-32768, 32767);
+                acc = acc.saturating_add(
+                    (sample as i32 * s.gain_permille as i32 / 1000).clamp(-32768, 32767),
+                );
             }
-            acc = acc * self.master_permille as i32 / 1000;
+            // Master-Gain ebenfalls sattiert: das Kopfversprechen des Crates
+            // ist „Ganzzahl-Mischung mit Sättigung, kein stiller Überlauf" —
+            // eine Summe, die über i32 hinaus wüchse, wickelte sich sonst
+            // lautlos zurück und machte aus Lärm Stille (Tor M7, Fund F2).
+            acc = acc.saturating_mul(i32::from(self.master_permille)) / 1000;
             *frame = acc.clamp(-32768, 32767) as i16;
         }
     }
@@ -308,6 +330,42 @@ mod tests {
         let mut out2 = [0i16; 1];
         m.pull(&mut out2);
         assert_eq!(out2[0], 1000); // 8000 * 0.5 * 0.25
+    }
+
+    #[test]
+    fn stromkape_grenzt_andock_hebel_und_summe_sattiert() {
+        // Tor M7, Fund F2: dock war ein unbegrenzter Allokationshebel, und
+        // die Mischsumme wickelte sich ueber i32-Grenzen lautlos zurueck.
+        let mut m = Mixer::new();
+        let mut ids = Vec::new();
+        for _ in 0..STREAMS_KAPPE {
+            ids.push(m.dock(Class::System, &liste(), Latency::Realtime).unwrap());
+        }
+        // Kappe erreicht: weiterer Strom abgewiesen, Platz bleibt unveraendert.
+        assert_eq!(
+            m.dock(Class::System, &liste(), Latency::Realtime),
+            Err(AudioError::Full)
+        );
+        // Rechte-Pruefung steht VOR der Kappe: ohne `audio` bleibt die
+        // Antwort „Denied", auch wenn der Mischer voll ist.
+        let taub = AllowList::new();
+        assert_eq!(
+            m.dock(Class::Optional, &taub, Latency::Realtime),
+            Err(AudioError::Denied)
+        );
+        // Volle Kappe, alle auf Maximum: die Summe darf nicht umschlagen,
+        // sondern klemmt bei Vollaussteuerung.
+        for id in &ids {
+            m.submit(*id, &[32_767]).unwrap();
+        }
+        let mut out = [0i16; 1];
+        m.pull(&mut out);
+        assert_eq!(out[0], 32_767);
+        // Master-Gain uebersteuert: ebenfalls sattiert, nie ein Vorzeichenflug.
+        m.set_master(65_535);
+        m.submit(ids[0], &[32_767]).unwrap();
+        m.pull(&mut out);
+        assert!(out[0] > 0);
     }
 
     #[test]

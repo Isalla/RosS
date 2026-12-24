@@ -21,6 +21,12 @@ pub const HOEHE: u32 = 200;
 pub const STEINE_KAPPE: usize = 32;
 /// Obergrenze der Fliegenden Schüsse.
 pub const SCHUESSE_KAPPE: usize = 8;
+/// Obergrenze der gleichzeitig klingenden Ereignis-Töne. Steine und
+/// Schüsse tragen schon eine Kappe; die Klangsliste war die einzige
+/// wachsende Liste ohne Deckel (Tor M7, Abwehr-in-der-Tiefe). Das Spiel
+/// ist host-geprüfter Kode (kein Fremdgast), aber ein hängender Ton-Vorrat
+/// wäre ein Ressourcenpfad ohne Grenze — darum auch hier eine harte Kappe.
+pub const KLANG_KAPPE: usize = 32;
 /// PCM-Kappe je `ton`-Aufruf (Samples).
 pub const TON_KAPPE: usize = 4096;
 
@@ -153,6 +159,15 @@ impl Raider {
         ((dreieck - 16) * i32::from(GRUND_LAUTSTAERKE)) / 16
     }
 
+    /// Einen Ereignis-Ton anstimmen — nur solange die Klangsliste Luft hat
+    /// (`KLANG_KAPPE`); ist sie voll, verrauschen neue Töne ungehört statt
+    /// die Liste ungebremst wachsen zu lassen.
+    fn klinge(&mut self, frequenz: u32, dauer: u32, lautstaerke: i16) {
+        if self.klange.len() < KLANG_KAPPE {
+            self.klange.push(Klang::neu(frequenz, dauer, lautstaerke));
+        }
+    }
+
     /// Ein Stein fällt vom Himmel: Lage und Tempo aus der Folge.
     fn stein_laß_fallen(&mut self) {
         if self.steine.len() >= STEINE_KAPPE {
@@ -199,13 +214,13 @@ impl Raider {
                 self.steine.swap_remove(i);
                 self.schuesse.swap_remove(k);
                 self.punkte = self.punkte.saturating_add(1);
-                self.klange.push(Klang::neu(880, 1500, 8000));
+                self.klinge(880, 1500, 8000);
                 continue;
             }
             if sy >= HOEHE {
                 self.steine.swap_remove(i);
                 self.leben = self.leben.saturating_sub(1);
-                self.klange.push(Klang::neu(220, 3000, 9000));
+                self.klinge(220, 3000, 9000);
                 if self.leben == 0 {
                     self.am_leben = false;
                 }
@@ -232,7 +247,7 @@ impl Spiel for Raider {
                 if self.zeit >= self.schuss_frei_ab && self.schuesse.len() < SCHUESSE_KAPPE {
                     self.schuss_frei_ab = self.zeit + 250;
                     self.schuesse.push(Self::schiff_y());
-                    self.klange.push(Klang::neu(1320, 400, 5000));
+                    self.klinge(1320, 400, 5000);
                 }
             }
             Taste::Ende => self.am_leben = false,
@@ -299,6 +314,11 @@ impl Spiel for Raider {
             }
             out.push(summe.clamp(-32767, 32767) as i16);
         }
+        // Verstummt ist leer: abgeräumte Klänge halten die Liste klein und
+        // lassen ein totes Spiel bei verstummtem Rest in leeren PCM laufen
+        // (Strom-Ende, docs/24) — statt endlose Stille durch den Mischer zu
+        // schieben. `schritt` räumt nur, solange das Spiel lebt.
+        self.klange.retain(|k| k.rest > 0);
         out
     }
 
@@ -314,6 +334,51 @@ impl Spiel for Raider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn klangs_kappe_deckelt_den_ton_vorrat() {
+        // Tor M7, Abwehr-in-der-Tiefe: `klange` war die einzige wachsende
+        // Liste ohne Kappe. Ein langer Lauf (feuernder Spieler) darf sie
+        // nicht über KLANG_KAPPE hinaus treiben — der PCM-Sack bleibt gedeckelt.
+        let mut r = Raider::neu(11);
+        for takt in 0..4000u64 {
+            if takt % 4 == 0 {
+                r.tastendruck(Taste::Schuss); // Dauerfeuer gegen die Kappe
+            }
+            r.schritt(100);
+            if !r.lebt() {
+                r = Raider::neu(takt | 1); // sterben ist erlaubt, Überlauf nicht
+            }
+            let klang = r.ton(512);
+            assert!(klang.len() <= TON_KAPPE);
+        }
+    }
+
+    #[test]
+    fn totes_spiel_verstummt_in_leeren_pcm() {
+        // Nach dem Tod (Ende-Taste) spielt das Spiel den Ton-Rest aus und
+        // liefert dann leeren PCM — der Launcher leitet daraus Strom-Ende ab
+        // (docs/24), statt endlose Stille durch den Mischer zu pumpen.
+        let mut r = Raider::neu(5);
+        r.tastendruck(Taste::Schuss); // ein Ereignis-Klang klingt nach
+        r.tastendruck(Taste::Ende); // tot, aber der Ton Rest läuft aus
+        assert!(!r.lebt());
+        assert!(
+            !r.ton(512).is_empty(),
+            "verstummendes Spiel klingt noch aus"
+        );
+        let mut stumm_bei = None;
+        for ruf in 0..64 {
+            if r.ton(512).is_empty() {
+                stumm_bei = Some(ruf);
+                break;
+            }
+        }
+        assert!(
+            stumm_bei.is_some(),
+            "nach dem Ausklingen liefert das tote Spiel leeren PCM"
+        );
+    }
 
     #[test]
     fn grundton_traegt_ohne_ereignis() {

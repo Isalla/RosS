@@ -3643,18 +3643,23 @@ mod efi {
             mut nachfuellen: impl FnMut(),
             mut abbruch: impl FnMut() -> bool,
         ) -> (u64, u32) {
-            let m = mischer();
             let mut randel = [0i16; TAKT];
             let mut fuellen = |ziel: &mut [u8]| {
+                // Der Client fuellt zuerst — seine Ausleihe endet mit ihm.
+                // Erst DANNA leiht dieser Pfad den Mischer, frisch und kurz:
+                // eine gehobene Ausleihe, die den Client-Rueckruf ueberdauert,
+                // waere die zweite gleichzeitige `&mut` auf dem einen
+                // statischen Mischer (Tor M7, Fund F1: gestapelte Anleihen,
+                // vom Compiler zu lautem Caching erlaubt).
                 nachfuellen();
-                m.pull(&mut randel);
+                mischer().pull(&mut randel);
                 for (rahmen, klang) in ziel.as_chunks_mut::<4>().0.iter_mut().zip(randel) {
                     let b = klang.to_le_bytes();
                     rahmen.copy_from_slice(&[b[0], b[1], b[0], b[1]]);
                 }
             };
             if steuer.wiedergabe_starten(&mut fuellen).is_err() {
-                return (0, m.total_underruns());
+                return (0, mischer().total_underruns());
             }
             let an = steuer.wanduhr();
             let wand_budget = 24_000u32.saturating_mul(wand_ms);
