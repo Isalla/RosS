@@ -83,7 +83,27 @@ impl Ept {
     /// Bildstreifen und Gerätefenster wohnen darüber — der Wirt braucht
     /// beides in der Root), dazu UC-Fenster, die das RAM-Recht überlagern.
     /// `basis` ist die künftige physische Lage der Bildseiten (seitengerein).
-    pub fn baue(basis: u64, ram_bis: u64, raum_bis: u64, fenster: &[u64]) -> Result<Ept, EptGrund> {
+    ///
+    /// M6-3 `umlenkung`: `Some((phys, seiten))` legt die Gast-Seiten
+    /// `[0, seiten·4 KiB)` NICHT auf sich selbst, sondern versetzt auf
+    /// `phys` — das Gast-Blatt wohnt frei vergeben, der Blob aber spricht
+    /// seine Ringe mit absoluten Adressen von Null an (docs/22 §M6-3).
+    /// Die Null-Stufe wird dafür in 4-KiB-Einträgen gespiegelt (WB, RWX),
+    /// der Rest der Stufe bleibt Identität. `None` = reines M6-2b-Verhalten.
+    ///
+    /// M6-3b `loch`: `Some(anfang)` laesst die 2-MiB-Stufe bei `anfang`
+    /// (2 MiB-gerade, ueber dem RAM) ganz unbelegt — kein Eintrag, kein
+    /// Recht. Wer sie anfasst, steigt mit Grund 48 aus: so wird das
+    /// Geraetefenster des Tonmoduls (docs/22 §M6-3) zur MMIO-Falle, ohne
+    /// dass Ross je ein Stueck echten Blech dahinter abbildet.
+    pub fn baue(
+        basis: u64,
+        ram_bis: u64,
+        raum_bis: u64,
+        fenster: &[u64],
+        umlenkung: Option<(u64, usize)>,
+        loch: Option<u64>,
+    ) -> Result<Ept, EptGrund> {
         if !basis.is_multiple_of(SEITE as u64) {
             return Err(EptGrund::BasisFalsch);
         }
@@ -96,6 +116,24 @@ impl Ept {
         if basis >= 1u64 << 48 {
             return Err(EptGrund::PhysikRahmen);
         }
+        if let Some((phys, seiten)) = umlenkung {
+            if !phys.is_multiple_of(SEITE as u64)
+                || seiten == 0
+                || seiten > 512
+                || phys >= 1u64 << 48
+            {
+                // Nur die Null-Stufe ist umlenkbar — die einzige Stufe,
+                // die der Blob mit absoluten Zeilen je braucht (docs/22).
+                return Err(EptGrund::FensterFalsch);
+            }
+        }
+        if let Some(anfang) = loch {
+            if !anfang.is_multiple_of(STUFE) || anfang < ram_bis || anfang >= raum_bis {
+                // Das Loch sitzt in der UC-Stufe ueber dem RAM; ein Fenster
+                // oder gar RAM darf es nicht verdecken koennen.
+                return Err(EptGrund::FensterFalsch);
+            }
+        }
 
         let mut rahmen_anzahl = rahmen_bis(raum_bis.max(ram_bis));
         for &ab in fenster {
@@ -104,9 +142,10 @@ impl Ept {
             }
             rahmen_anzahl = rahmen_anzahl.max((ab >> 30) as usize + 1);
         }
-        // PML4 + eine PDPT-Seite je 512 GiB + eine PD-Seite je GiB-Rahmen.
+        // PML4 + eine PDPT-Seite je 512 GiB + eine PD-Seite je GiB-Rahmen
+        // + eine PT-Seite für die Null-Stufe bei Umlenkung (M6-3).
         let pdpt_seiten = rahmen_anzahl.div_ceil(512);
-        let seiten = 1 + pdpt_seiten + rahmen_anzahl;
+        let seiten = 1 + pdpt_seiten + rahmen_anzahl + usize::from(umlenkung.is_some());
         if seiten > 1024 {
             return Err(EptGrund::ZuViel);
         }
@@ -114,6 +153,7 @@ impl Ept {
         let mut bild = vec![0u64; seiten * 512];
         let pdpt_seite = |p: usize| basis + (1 + p) as u64 * SEITE as u64;
         let pd_seite = |r: usize| basis + (1 + pdpt_seiten + r) as u64 * SEITE as u64;
+        let pt_seite = basis + (1 + pdpt_seiten + rahmen_anzahl) as u64 * SEITE as u64;
 
         // PML4: ein Eintrag je 512-GiB-Bereich, nicht je GiB-Rahmen.
         for (p, eintrag) in bild[..pdpt_seiten].iter_mut().enumerate() {
@@ -128,15 +168,42 @@ impl Ept {
         }
         // PD: erst der Raum als UC, dann das RAM als WB darüber, zuletzt
         // die Fenster als UC über allem — wer zuletzt legt, bestimmt das
-        // Speicher-Recht der Stufe.
+        // Speicher-Recht der Stufe. Das Loch (M6-3b) bleibt unbelegt:
+        // keine Stufe, die antwortet, also jede Berührung ein Ausstieg.
+        let loch_stufe = loch.map(|anfang| anfang / STUFE);
         for stufe in 0..(raum_bis / STUFE) {
+            if Some(stufe) == loch_stufe {
+                continue;
+            }
             lege(bild.as_mut_slice(), pdpt_seiten, stufe * STUFE, FENSTER);
         }
         for stufe in 0..(ram_bis / STUFE) {
             lege(bild.as_mut_slice(), pdpt_seiten, stufe * STUFE, RAM);
         }
         for &ab in fenster {
+            if Some(ab / STUFE) == loch_stufe {
+                // Ein Fenster, das ins Loch will, wuerde die Falle
+                // zupflastern — unvereinbar.
+                return Err(EptGrund::FensterFalsch);
+            }
             lege(bild.as_mut_slice(), pdpt_seiten, ab, FENSTER);
+        }
+        if let Some((phys, seiten)) = umlenkung {
+            // Null-Stufe in 4-KiB-Einträgen: die ersten `seiten` Gast-Seiten
+            // wohnen versetzt auf `phys`, der Rest der Stufe bleibt eigene
+            // Adresse — alles WB wie das RAM umher. Der PD-Eintrag 0 des
+            // Rahmens 0 verliert sein RIESEN-Bit und zeigt auf die PT.
+            let pd_index = (1 + pdpt_seiten) * 512;
+            bild[pd_index] = pt_seite | eintrag::RWX;
+            let pt_anfang = (1 + pdpt_seiten + rahmen_anzahl) * 512;
+            for s in 0..512usize {
+                let stoff = if s < seiten {
+                    phys + (s as u64) * SEITE as u64
+                } else {
+                    (s as u64) * SEITE as u64
+                };
+                bild[pt_anfang + s] = stoff | eintrag::WB | eintrag::RWX;
+            }
         }
         Ok(Ept {
             bild,
@@ -167,8 +234,9 @@ impl Ept {
         }
     }
 
-    /// Der rohe PD-Eintrag (0 = ungenutzt).
-    fn pd_eintrag(&self, phys: u64) -> u64 {
+    /// Der rohe PD-Eintrag (0 = ungenutzt). Bei Umlenkung (M6-3) traegt
+    /// Eintrag 0 keinen RIESEN-Vermerk, sondern eine PT-Seite.
+    pub fn pd_eintrag(&self, phys: u64) -> u64 {
         let pdpt_seiten = self.rahmen_anzahl.div_ceil(512);
         let r = (phys >> 30) as usize;
         let slot = ((phys >> 21) & 511) as usize;

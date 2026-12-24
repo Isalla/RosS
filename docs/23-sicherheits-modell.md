@@ -350,9 +350,41 @@ Der Gast erhält einen **neuen Pfad nach draußen**: Port-Ein- und
   Goldurteil verlangt die Zähler (8 Eingaben, 26 Ausgaben, 24
   Daten-Wörter, 6 unbekannte Lese) — ein Blob, der stumm am Gerät
   vorbeiläuft, fällt durch.
-- **Offene Lücke, benannt:** dasTon-Gerät sammelt PCM ohne Limit pro
+- **Offene Lücke, benannt:** das Ton-Gerät sammelt PCM ohne Limit pro
   Brief über die Ringgröße hinaus — ein bösartiger Gast kann den
   Wirtsspeicher mit Tonschlangen füllen. M6-3 hat einen einzigen
   ehrlichen Brief; die Begrenzung auf eine feste Sammelkappe gehört
   nachgeholt, bevor mehrere Gast-Töne vorgesehen sind (Verfeinerung,
   kein Blocker für den Beweislauf).
+
+### Prüfung M6-3b (2026-12-24) — Umstieg von E/A auf MMIO
+
+- **Fund, behoben (Käfig-Lücke):** der Tonweg hing zuerst am
+  PIO-Ausstieg (Grund 30), dessen Fang die Sekundär-Steuerung
+  `TRIEB_IO_BITMAPS` (Bit 24) verlangt. Die erste Fassung forderte alle
+  drei Steuerbits als Paket und fiel pauschal zurück, als KVM ablehnte —
+  seither war der Fang tot, und **wo die Bitmap verweigert wird, ist der
+  E/A-Käfig durchlässig**: Gerätezugriffe reichten bis an echte Ports.
+  Die Nachstellung (bitgenaues Nachgeben: jede Runde entfernt nur die
+  verweigerten Bits) zeigte, dass Bit 24 auf dieser Plattform erlaubt
+  und Pflicht ist; der frühere Befund „KVM verbietet die Bitmap" war
+  eine Verwechslung von Pflicht- und Erlaubnisseite der VMX-MSRs.
+  Trotz alledem bleibt der Gast-Gerätezugriff auf **MMIO (Grund 48)**
+  umgestellt: eine Fenster-Verletzung kann nur über Ross' eigene EPT
+  laufen — kein Käfigtor hängt an einer Plattform-Gnade. Der Grund-30-
+  Zweig bleibt als Anhalt ohne Portsprechstunde stehen (Fremdgast-
+  Ausreißer fangen).
+- **Fund, benannt (Keine Sicherheit, Qualität):** der Live-Nachpump der
+  HDA-Ringseite schreibt die nächste Periode, während QEMU-TCG den
+  Lesetakt nur in Sprüngen fortschreibt — an Periodengrenzen entstehen
+  Risse im Strom (Hörklicks, im wav-Beweis als ~10-ms-Abstand messbar).
+  Auf echter Hardware mit fortschreitender LPIB-Uhr tritt das nicht auf;
+  der Verzehrsnachweis (LPIB/Position) ist davon unberührt. Die
+  Tonsonde misst deshalb auf den stoerfreien Stuecken.
+- **Fund, behoben (Bildwerkzeug, kein Sicherheitspfad):** `mkbtrfs.py`
+  baute Baumwurzeln als *ein* Blatt; der 32-KiB-Gast-Blob ließ den
+  Block über die Knotengroesse wachsen und verschob das Bild still —
+  der Kernel-Leser konnte nur „unlesbar" melden. Jetzt: Blob als
+  csum-geprueftes REG-Extent, und das Bauwerkzeug bricht bei
+  Blattueberlauf mit Namen ab statt still zu werden. Ein Bild, das
+  Leser-Grenzen ueberschreitet, faellt damit frueh und laut.

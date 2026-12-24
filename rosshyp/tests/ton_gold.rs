@@ -8,8 +8,8 @@
 //! und den im Gerät gesammelten Ton.
 
 use rosshyp::ton::{
-    Speicher, VirtioTon, DEVICE, IO_BASIS, NOTIFY_BASIS, PCM_SET_PARAMS, PORT_CF8, PORT_CFC, SLOT,
-    S_NOT_SUPP, S_OK, VENDOR,
+    Speicher, VirtioTon, DEVICE, GERAET_BASIS, GERAET_LEN, IO_BASIS, NOTIFY_BASIS, PCM_SET_PARAMS,
+    PORT_CF8, PORT_CFC, SLOT, S_NOT_SUPP, S_OK, VENDOR,
 };
 
 const RAM: usize = 0x1_0000;
@@ -297,4 +297,114 @@ fn ungueltiger_kopf_bricht_ohne_panik() {
     // Die Abarbeitung endet kontrolliert und meldet einen Eintrag mit Länge 0.
     assert_eq!(r.g16(C_USED + 2), 1, "Eintrag gemeldet");
     assert_eq!(r.g32(C_USED + 8), 0, "nichts geschrieben");
+}
+
+// ——— MMIO-Pfad (M6-3b, docs/22 §M6-3) —————————————————————————————
+// Der Blob erreicht dieselbe Maschine in 32-Bit-Woertern ueber das
+// Geraetefenster; die 8-Byte-Zeiger zerlegen sich in zwei Haelften. Ein
+// Wort, das nicht ganz im Fenster liegt oder nicht auf einer Wortgrenze
+// steht, antwortet nicht — Ross erraet keinen Zugriff.
+
+/// Lies ein Wort aus dem Geraetefenster bei `versatz`.
+fn mmio_liest(ger: &mut VirtioTon, r: &mut Ram, versatz: u64) -> u64 {
+    ger.mmio(r, GERAET_BASIS + versatz, true, 0)
+        .expect("ganz im Fenster")
+}
+
+/// Schreibt ein Wort ins Geraetefenster bei `versatz`.
+fn mmio_schreibt(ger: &mut VirtioTon, r: &mut Ram, versatz: u64, wert: u32) {
+    ger.mmio(r, GERAET_BASIS + versatz, false, wert);
+}
+
+/// Einen Queue anlegen — nur ueber das MMIO-Fenster, Zeiger in zwei
+/// Haelften, Wahl vor den Ringen (wie der Blob).
+fn queue_eintragen_mmio(
+    ger: &mut VirtioTon,
+    r: &mut Ram,
+    nr: u32,
+    desc: u32,
+    treiber: u32,
+    geraet: u32,
+) {
+    mmio_schreibt(ger, r, 0x16, nr | (8 << 16)); // select + size
+    mmio_schreibt(ger, r, 0x20, desc); // queue_desc untere Haelfte
+    mmio_schreibt(ger, r, 0x24, 0); //   obere Haelfte
+    mmio_schreibt(ger, r, 0x28, treiber); // queue_driver
+    mmio_schreibt(ger, r, 0x2C, 0);
+    mmio_schreibt(ger, r, 0x30, geraet); // queue_device
+    mmio_schreibt(ger, r, 0x34, 0);
+    mmio_schreibt(ger, r, 0x1C, 1 | (nr << 16)); // enable + notify_off
+}
+
+#[test]
+fn mmio_fenster_traegt_dem_port_pfad_nichts_nach() {
+    // Der volle Gastpfad (beide Queues, eine tx-Kette) ueber das Fenster
+    // sammelt denselben Ton wie ueber die E/A-Tore.
+    let mut r = Ram::neu();
+    let mut ger = VirtioTon::neu();
+    mmio_schreibt(&mut ger, &mut r, 0x14, 1 | 2 | 8 | 4); // status
+    queue_eintragen_mmio(
+        &mut ger,
+        &mut r,
+        0,
+        C_DESC as u32,
+        C_AVAIL as u32,
+        C_USED as u32,
+    );
+    queue_eintragen_mmio(
+        &mut ger,
+        &mut r,
+        1,
+        T_DESC as u32,
+        T_AVAIL as u32,
+        T_USED as u32,
+    );
+    assert_eq!(ger.groesste_schlange, 8, "Kappe uebermmio gelesen");
+
+    let n = 256usize;
+    for i in 0..n {
+        let s = ((i as f64 / 48000.0) * 440.0 * std::f64::consts::TAU).sin();
+        r.set16(T_PCM + i * 2, (s * 12000.0) as i16 as u16);
+    }
+    r.set64(T_HDR, 0);
+    desc(&mut r, T_DESC, 0, T_HDR as u32, 12, NEXT, 1);
+    desc(&mut r, T_DESC, 1, T_PCM as u32, (n * 2) as u32, NEXT, 2);
+    desc(&mut r, T_DESC, 2, T_STATUS as u32, 16, SCHREIBBAR, 0);
+    r.set16(T_AVAIL + 4, 0);
+    r.set16(T_AVAIL + 2, 1);
+    r.set32(T_STATUS, 0xDEAD_BEEF);
+    // Notify Queue 1 ueber das Fenster: Notify-Basis liegt auf Port 0x6100,
+    // also Fenster-Versatz 0x100 + 1*4.
+    mmio_schreibt(&mut ger, &mut r, 0x100 + 4, 1);
+
+    assert_eq!(ger.tx_anzahl, 1, "tx ueber MMIO verarbeitet");
+    assert_eq!(r.g16(T_USED + 2), 1, "used.idx");
+    assert_eq!(r.g32(T_STATUS), 0, "latency = 0 geschrieben");
+    assert_eq!(ger.gast_ton().len(), n * 2, "alle Proben ueber MMIO");
+    assert_eq!(&ger.gast_ton()[..4], &r.feld[T_PCM..T_PCM + 4]);
+    // num_queues (0x12..0x13) und Geraete-Cfg (0x200) antworten auch im Fenster.
+    assert_eq!(mmio_liest(&mut ger, &mut r, 0x12) & 0xFFFF, 2, "num_queues");
+    assert_eq!(
+        mmio_liest(&mut ger, &mut r, 0x200) & 0xFFFF_FFFF,
+        1,
+        "jacks=1"
+    );
+}
+
+#[test]
+fn mmio_grenzen_antworten_nicht() {
+    // Ein Wort, das ueber das Fenster hinausragt, auf einer Nicht-Wortgrenze
+    // steht oder ganz ausserhalb liegt: kein Zugriff, Rueckgabe None.
+    let mut r = Ram::neu();
+    let mut ger = VirtioTon::neu();
+    // Vor dem Fenster (eine Wortbreite darunter).
+    assert!(ger.mmio(&mut r, GERAET_BASIS - 4, false, 0).is_none());
+    // Ein Wort, das ueber das Ende (GERAET_LEN) hinausragt.
+    assert!(ger
+        .mmio(&mut r, GERAET_BASIS + GERAET_LEN - 2, false, 0)
+        .is_none());
+    // Der letzte gueltige Wortanfang (GERAET_LEN - 4) antwortet noch.
+    assert!(ger
+        .mmio(&mut r, GERAET_BASIS + GERAET_LEN - 4, true, 0)
+        .is_some());
 }

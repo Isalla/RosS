@@ -45,10 +45,14 @@ fn main() {
             anfang: 0x1000_0000 + BILD_ABSTAND,
             groesse: BILD_GROESSE,
         },
-        // Die eigenen Seiten des M6-3-Gasts: Ringe und Briefe ab 0x5C00.
+        // M6-3: die eigenen Seiten des Gasts — Ringe und Briefe ab 0x5C00.
         daten: Some(Gebiet {
             anfang: 0x5C00,
             groesse: 0x1400,
+        }),
+        geraet: Some(Gebiet {
+            anfang: 0xE000_0000,
+            groesse: 0x240,
         }),
         vorbelegt: &[(40, 0x1000_0000 + BILD_ABSTAND)],
     };

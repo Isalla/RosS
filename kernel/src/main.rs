@@ -182,7 +182,10 @@ mod efi {
     mod vmx {
         use rosshyp::vmcs::vmcs_feld;
         use rosshyp::{fuellplan, Betrieb, Ept, Faehigkeiten, GastTafel, MsrSatz, SteuerSaetze};
-        use uefi::table::boot::{AllocateType, BootServices, MemoryType};
+        use uefi::table::boot::{
+            AllocateType, BootServices, MemoryType, OpenProtocolAttributes, OpenProtocolParams,
+            SearchType,
+        };
 
         /// Ein MSR lesen — die einzige Assembler-Naht dieser Sonde (und
         /// die erste des Kernels ueberhaupt).
@@ -426,6 +429,12 @@ mod efi {
 
             .global ross_trampolin
             ross_trampolin:
+                // M6-3: der Ausstieg antastet die Common-Register nicht —
+                // der Gast-RAX steht noch lebendig in RAX. Ohne Feld im
+                // VMCS sichert ihn Ross in eine Arbeitszelle, damit der
+                // Handler Ausgabewerte liest und Lesewerte legt; vor
+                // VMRESUME geht er unveraendert (oder gemergt) zurueck.
+                mov qword ptr [rip+ROSS_GAST_RAX], rax
                 // Aufrufregel: vor dem `call` ist der Stapel 16-gereiht
                 // (WIRT_STAPEL ist align(16), die Spitze +4096 ebenso) —
                 // die Rueckadresse schiebt ihn auf die verlangte Lage 8.
@@ -437,6 +446,7 @@ mod efi {
                 xor eax, eax
                 jmp ross_vmx_rueckweg
             1:
+                mov rax, qword ptr [rip+ROSS_GAST_RAX]
                 vmresume
                 setc al
                 setz ah
@@ -459,6 +469,8 @@ mod efi {
             .global ROSS_LAUF
             ROSS_LAUF: .zero 16
             lauf_rueck_rsp: .zero 8
+            .global ROSS_GAST_RAX
+            ROSS_GAST_RAX: .zero 8
             "#
         );
 
@@ -466,6 +478,10 @@ mod efi {
             /// Der Laufblock des Trampolins: [0] = VMCS-Adresse,
             /// [1] = Postkasten-Adresse (der Gast-Input als RDI).
             static mut ROSS_LAUF: [u64; 2];
+            /// Die Arbeitszelle fuer den Gast-RAX (M6-3 PIO): das
+            /// Trampolin sichert vor dem Handler-Ruf, stellt vor
+            /// VMRESUME zurueck; der Handler liest und merge`t darin.
+            static mut ROSS_GAST_RAX: u64;
             fn ross_vmwrite(feld: u64, wert: u64) -> u64;
             fn ross_vmread(feld: u64, ausgang: *mut u64) -> u64;
             fn ross_vmclear(adr: u64) -> u64;
@@ -497,6 +513,13 @@ mod efi {
             takt_vorher: u64,
             takt_zuletzt: u64,
             beweis: u64,
+            /// M6-3: die Zaehler der Geraetefaehre — Eingaben, Ausgaben,
+            /// die letzte Portzahl und ein Anhalt-Kennzeichen fuer
+            /// String-/REP-Zugriffe (die Ross nicht nachbaut).
+            io_ein: u64,
+            io_aus: u64,
+            io_port: u64,
+            anhalt_port: u64,
         }
 
         const LAUF_ANFANG: Lauf = Lauf {
@@ -511,6 +534,10 @@ mod efi {
             takt_vorher: u64::MAX,
             takt_zuletzt: 0,
             beweis: 0,
+            io_ein: 0,
+            io_aus: 0,
+            io_port: 0,
+            anhalt_port: 0,
         };
 
         static mut LAUF: Lauf = LAUF_ANFANG;
@@ -524,6 +551,218 @@ mod efi {
         /// diese Funktion — das Blatt selbst bleibt dem VMX-Pfad eigen.
         pub fn gast_bild() -> u64 {
             unsafe { core::ptr::addr_of!(GAST_BILD).read_volatile() }
+        }
+
+        // ---- M6-3: das Gast-Tongerät auf demPIO-Weg ------------------------
+        //
+        // Genau ein Exemplar des Geräts lebt für die Dauer eines Gastlaufs;
+        // der Zeiger und die Blatt-Grundlage werden VOR dem Eintrag gesetzt
+        // und nach VMXOFF ausgelesen. Der Handler in der Root ruft keine
+        // Heap-Funktion — das Gerät samt Ton-Sammlung entsteht vorher.
+
+        /// Das lebende Gerät (Zeiger in einen `Box`-Kasten, nie Null
+        /// waehrend eines Laufs, der Ports beantwortet).
+        static mut ROSS_TON: *mut rosshyp::ton::VirtioTon = core::ptr::null_mut();
+        /// Die physische Grundlage des Gast-Blatts — die ersten
+        /// `TON_KAPPE` linearen Adressen des Gasts wohnen versetzt hier
+        /// (Gast-Tafel M6-3), der Rest ist Identitaet.
+        static mut ROSS_TON_BLATT: u64 = 0;
+
+        /// Der Gastspeicher, wie das Gerät ihn sieht: Zeiger unter die
+        /// 3-GiB-Kappe, Blattachinen versetzt vom Blattanfang. Ein Zugriff
+        /// ueber die Blattkappe hinaus (Zeiger < 0x8000, aber Ziel darueber
+        /// oder Zeiger in der Kappe, aber fremd) Schlaegt fehl — das Gerät
+        /// bricht die Kette ab, nie der Wirt.
+        struct GastSpeicher;
+
+        impl rosshyp::ton::Speicher for GastSpeicher {
+            fn lese(&self, gpa: u64, ziel: &mut [u8]) -> bool {
+                let Some(ort) = ton_ort(gpa, ziel.len() as u64) else {
+                    return false;
+                };
+                unsafe {
+                    core::ptr::copy_nonoverlapping(ort as *const u8, ziel.as_mut_ptr(), ziel.len());
+                }
+                true
+            }
+            fn schreibe(&mut self, gpa: u64, quelle: &[u8]) -> bool {
+                let Some(ort) = ton_ort(gpa, quelle.len() as u64) else {
+                    return false;
+                };
+                unsafe {
+                    core::ptr::copy_nonoverlapping(quelle.as_ptr(), ort as *mut u8, quelle.len());
+                }
+                true
+            }
+        }
+
+        /// Lineale Gast-Adresse → Wirts-Zeiger: ausschließlich die ersten
+        /// acht Seiten, und die wohnen versetzt auf dem Blatt — die
+        /// Blattkappe ist hart. Ein Geraet, das fremde Wirtsseiten lesen
+        /// oder schreiben duerfte (weil ein boser Gast seine Ringe
+        /// dorthin legt), waere ein Weg aus dem Kaefig; darum gibt es
+        /// fuer alles auBerhalb des Blatts nur `None`.
+        fn ton_ort(lineal: u64, laenge: u64) -> Option<u64> {
+            let kappe = rosshyp::ton::TON_KAPPE as u64;
+            if lineal >= kappe || laenge > kappe {
+                return None;
+            }
+            if lineal.checked_add(laenge)? > kappe {
+                return None;
+            }
+            let blatt = unsafe { core::ptr::addr_of!(ROSS_TON_BLATT).read_volatile() };
+            Some(blatt + lineal)
+        }
+
+        /// Die Ton-Belege des letzten Gastlaufs: Geraet-Zaehler und der
+        /// gesammelte PCM-Strom. Vor dem Bericht nach VMXOFF geerntet,
+        /// dann gibt Ross den Kasten zurueck.
+        #[derive(Clone)]
+        pub struct TonBeleg {
+            pub ctrl_anzahl: u32,
+            pub tx_anzahl: u32,
+            pub letzter_ctrl: u32,
+            pub letzter_status: u32,
+            pub io_ein: u64,
+            pub io_aus: u64,
+            /// `i16` mono little endian, so wie der Gast ihn sandte.
+            pub pcm: alloc::vec::Vec<u8>,
+        }
+
+        static mut LETZTER_TON: Option<TonBeleg> = None;
+
+        /// Der Ton-Beleg des letzten Gastlaufs (`None`, bevor je ein Lauf
+        /// mit Geraet endete).
+        pub fn ton_beleg() -> Option<TonBeleg> {
+            unsafe { (*core::ptr::addr_of!(LETZTER_TON)).clone() }
+        }
+
+        /// Gast-Ton als Stereo-Rahmen (i16, 48 kHz): jeder Rahmen zaehlt
+        /// doppelt — Ross' HDA-Weg faehrt Stereo.
+        pub fn gast_klang() -> Option<alloc::vec::Vec<i16>> {
+            ton_beleg().map(|b| {
+                let mut rahmen = alloc::vec::Vec::with_capacity(b.pcm.len());
+                for p in b.pcm.as_chunks::<2>().0 {
+                    let wert = i16::from_le_bytes([p[0], p[1]]);
+                    rahmen.push(wert);
+                    rahmen.push(wert);
+                }
+                rahmen
+            })
+        }
+
+        /// M6-3-Beweis nach VMXOFF: der Gast-Strom geht durch Ross'
+        /// eigenen HDA-Weg — derselbe Treiber, dieselbe DMA-Naht wie in
+        /// M2-14 und M3. LPIB und Positions-Puffer belegen den Verzehr:
+        /// was der Controller verschlungen hat, war Gast-Ton.
+        pub fn ton_wiedergabe(bs: &BootServices) {
+            let Some(rahmen) = gast_klang() else {
+                uefi::println!("Gast-Ton: kein Beleg — der Kaefig hat nie gesprochen.");
+                return;
+            };
+            uefi::println!(
+                "Gast-Ton: {} Rahmen empfangen ({:.1} s bei 48 kHz) — Wiedergabe beginnt.",
+                rahmen.len() / 2,
+                (rahmen.len() / 2) as f64 / 48000.0
+            );
+            // Erster HDA-Controller mit Busmaster — gleiche Naht wie
+            // `mod hda` (GetProtocol, nie Exclusive).
+            let Ok(handles) =
+                bs.locate_handle_buffer(SearchType::from_proto::<super::nvme::PciIo>())
+            else {
+                uefi::println!("Gast-Ton: PciIo nicht auffindbar — keine Wiedergabe.");
+                return;
+            };
+            for &handle in handles.iter() {
+                let Ok(protokoll) = (unsafe {
+                    bs.open_protocol::<super::nvme::PciIo>(
+                        OpenProtocolParams {
+                            handle,
+                            agent: bs.image_handle(),
+                            controller: None,
+                        },
+                        OpenProtocolAttributes::GetProtocol,
+                    )
+                }) else {
+                    continue;
+                };
+                if !protokoll.ist_hda() || !protokoll.einschalten() {
+                    continue;
+                }
+                let mut steuer = match rosshda::treiber::Steuerwerk::anschalten(
+                    super::hda::UefiGeraet::neu(&protokoll, bs),
+                ) {
+                    Ok(s) => s,
+                    Err(f) => {
+                        uefi::println!("Gast-Ton: Treiber gescheitert — {f:?}.");
+                        return;
+                    }
+                };
+                // Fueller: rahmenweise aus dem Gast-Strom, danach Stille —
+                // die Wanduhr setzt die aeusserste Grenze, nicht ein
+                // Iterationszaehler allein. Der Lesezeiger wohnt in einer
+                // Zelle (`Cell`), damit die pumpe-Schleife ihn lesen kann,
+                // waehrend der Verschluss ihn noch haelt.
+                let pos = core::cell::Cell::new(0usize);
+                let mut fuellen = |ziel: &mut [u8]| {
+                    let mut i = 0usize;
+                    for lane in ziel.as_chunks_mut::<2>().0 {
+                        let wert = *rahmen.get(pos.get() + i / 2).unwrap_or(&0);
+                        lane.copy_from_slice(&wert.to_ne_bytes());
+                        i += 2;
+                    }
+                    pos.set(pos.get() + i / 2);
+                };
+                if let Err(f) = steuer.wiedergabe_starten(&mut fuellen) {
+                    uefi::println!("Gast-Ton: Wiedergabe gescheitert — {f:?}.");
+                    return;
+                }
+                let an = steuer.wanduhr();
+                let mut stand = None;
+                // Aeussere Grenzen: Wanduhr 3 s bei 24 MHz (24_000 Ticks
+                // je ms — M2-14-Lehre: unter QEMU vergeht DMA-Verzehr
+                // langsamer als jede Schleifenrate; ein frueherer Entwurf
+                // brach schon nach 9_000 Ticks = 0,375 ms ab, ehe der
+                // Controller auch nur ein Byte kaute) — und eine
+                // Iterationskappe als Sicherheitsnetz. Ausstieg ist der
+                // Verzehr, nicht das Einspeisen: erst wenn der Controller
+                // den ganzen Strom (inhalt Bytes) verschlungen hat, ist
+                // der Beweis komplett.
+                let wand_budget = 24_000u32.saturating_mul(3_000);
+                let inhalt = (rahmen.len() * 2) as u64;
+                let kappe = 6_000u32.saturating_mul(500);
+                for _ in 0..kappe {
+                    match steuer.pumpe(&mut fuellen) {
+                        Ok(s) => {
+                            stand = Some(s);
+                            let verzehrt = u64::from(s.umlaeufe)
+                                .saturating_mul(u64::from(rosshda::regs::PUFFER_B))
+                                + u64::from(s.lpib);
+                            if verzehrt >= inhalt {
+                                break;
+                            }
+                        }
+                        Err(f) => {
+                            uefi::println!("Gast-Ton: Pumpen abgebrochen — {f:?}.");
+                            break;
+                        }
+                    }
+                    if steuer.wanduhr().wrapping_sub(an) >= wand_budget {
+                        break;
+                    }
+                }
+                match stand {
+                    Some(s) if s.lpib > 0 || s.position > 0 => uefi::println!(
+                        "Gast-Ton: Wiedergabe rollt — LPIB {}, Position {}, Umlaeufe {}, {} B verzehrt.",
+                        s.lpib, s.position, s.umlaeufe, s.geschrieben
+                    ),
+                    Some(_) => uefi::println!("Gast-Ton: Wiedergabe rollt NICHT — LPIB 0."),
+                    None => uefi::println!("Gast-Ton: kein Pumpstand erreicht."),
+                }
+                steuer.wiedergabe_stoppen();
+                return;
+            }
+            uefi::println!("Gast-Ton: kein HDA-Controller — keine Wiedergabe.");
         }
 
         /// Der Wirt-Stapel fuer den Uebergang: 4 KiB, 16 gereiht — die
@@ -728,6 +967,84 @@ mod efi {
                     lauf.takt_zuletzt = takt;
                     return 1;
                 }
+                if grund == 30 {
+                    // E/A-Ausstieg (M6-3b): der Demo-Gast beruehrt keine
+                    // Ports mehr — sein Geraet wohnt auf MMIO. Wer dennoch
+                    // `in`/`out` tut (Fremdgast, Ausreisser), bekommt keine
+                    // Antwort und kein Durchwinken: Ross haelt an. Ohne
+                    // gesetzte IO-Bitmap (Wunsch, kein Recht) kommt dieser
+                    // Zweig nie — dann ist der Kaefig fuer E/A durchlaessig,
+                    // und docs/23 nennt es offen.
+                    lauf.anhalt_port = 1;
+                    return 1;
+                }
+                if grund == 48 {
+                    // EPT-Verletzung (M6-3b): der Gast fasst das
+                    // Geraetefenster an (MMIO bei GERAET_BASIS, docs/22
+                    // §M6-3). Ross' Tongeraet antwortet synchron im
+                    // Ausstieg — ohne Interrupt, ohne Warteschlange. Der
+                    // Blob spricht ausschliesslich die 32-Bit-moffs-Form
+                    // (`mov eax,[adr]` / `mov [adr],eax`); EAX ist der
+                    // einzige Gegenpart, darum braucht Ross keinen Befehl
+                    // zu dekodieren. Zugriffe, die nicht ganz im Fenster
+                    // liegen, halten an — nie blind durchwinken.
+                    let mut phys = 0u64;
+                    ross_vmread(rosshyp::vmcs::vmcs_feld::GAST_PHYSIK as u64, &mut phys);
+                    let mut qualifiz = 0u64;
+                    ross_vmread(
+                        rosshyp::vmcs::vmcs_feld::AUSE_QUALIFIK as u64,
+                        &mut qualifiz,
+                    );
+                    let ist_in = qualifiz & 2 == 0; // Bit 1: Schreibzugriff
+                    lauf.io_port = phys.wrapping_sub(rosshyp::ton::GERAET_BASIS);
+                    let ton_zeiger = core::ptr::addr_of!(ROSS_TON).read_volatile();
+                    if ton_zeiger.is_null() {
+                        // Kein lebendes Geraet — niemand beantwortet die
+                        // Zeile; lieber angehalten als falsch weiter.
+                        lauf.anhalt_port = 1;
+                        return 1;
+                    }
+                    let ton = &mut *ton_zeiger;
+                    let rax = core::ptr::addr_of_mut!(ROSS_GAST_RAX);
+                    let antwort = if ist_in {
+                        lauf.io_ein += 1;
+                        ton.mmio(&mut GastSpeicher, phys, true, 0)
+                    } else {
+                        lauf.io_aus += 1;
+                        ton.mmio(&mut GastSpeicher, phys, false, rax.read_volatile() as u32)
+                    };
+                    let Some(antwort) = antwort else {
+                        // Ausserhalb des Geraetefensters — hier wohnt
+                        // nichts, das antworten duerfte.
+                        lauf.anhalt_port = 1;
+                        return 1;
+                    };
+                    if ist_in {
+                        // Ein 32-Bit-Lesen ersetzt das ganze EAX (die
+                        // CPU-Regel: obere Haelft wird geloescht).
+                        rax.write_volatile(antwort & 0xFFFF_FFFF);
+                    }
+                    // Befehl ueberspringen: die Ausstiegs-Befehlslaenge
+                    // ist bei EPT-Verletzung gueltig (2–15 Byte).
+                    let mut laenge = 0u64;
+                    ross_vmread(
+                        rosshyp::vmcs::vmcs_feld::AUSE_BEFEHLESLAENGE as u64,
+                        &mut laenge,
+                    );
+                    if laenge == 0 || laenge > 15 {
+                        return 1;
+                    }
+                    let mut rip = 0u64;
+                    ross_vmread(rosshyp::vmcs::vmcs_feld::GAST_ANWEISUNG as u64, &mut rip);
+                    if ross_vmwrite(
+                        rosshyp::vmcs::vmcs_feld::GAST_ANWEISUNG as u64,
+                        rip + laenge,
+                    ) != 0
+                    {
+                        return 1;
+                    }
+                    return 0;
+                }
                 // Alles andere: benennen, Ausstiegs-Qualifikation lesen
                 // (Grund 33 traegt darin den Folgecode der
                 // Einlasspruefung), anhalten — nie blind weiter.
@@ -744,7 +1061,13 @@ mod efi {
         struct Ruestzeug {
             vmxon: u64,
             vmcs: u64,
+            /// M6-3: das Gast-Blatt — acht Seiten (0x8000), die die
+            /// EPT auf die Gast-Adressen `0..0x8000` umlenkt. Der Blob
+            /// spricht seine Ringe mit absoluten Zeilen von Null an.
             blaetter: u64,
+            /// M6-3: zwei Null-Seiten als IO-Bitmap A/B — jede Portnummer
+            /// wird uberwacht, jedes `in`/`out` steigt aus.
+            io_bitmapa: u64,
             tafel: u64,
             ept_basis: u64,
             bilder: u64,
@@ -763,6 +1086,12 @@ mod efi {
         const BILD_ABSTAND: u64 = 2 * 0x20_0000;
         /// Seiten, die das Gast-Bild belegt (1,25 MiB).
         const BILD_SEITEN: usize = rosshyp::post::BILD_GROESSE / 4096;
+        /// M6-3: die Maße des Gast-Blatts (docs/22 §M6-3, Zweitbau
+        /// `scripts/mkguest.py`): acht Seiten, Palette-Echtheitsblock bei
+        /// 0x800, Einstieg bei Null, Stackspitze bei 0x8000.
+        const BLOB_GROESSE: usize = 0x8000;
+        const BLOB_SEITEN: usize = BLOB_GROESSE / 4096;
+        const PALETTE_AB: usize = 0x800;
         /// RAM-Deckel der EPT: alles darunter WB (Code, Daten, Tafeln).
         const RAM_BIS: u64 = 3 << 30;
         /// Raum-Deckel der EPT: darueber UC (Bildstreifen, Geratefenster,
@@ -771,7 +1100,10 @@ mod efi {
         /// Seiten fuer eine Tafel ueber `RAUM_BIS`: PML4 + eine PDPT-Seite
         /// je 512 GiB + eine PD-Seite je GiB-Rahmen.
         const TAFEL_SEITEN: usize =
-            1 + ((RAUM_BIS / (1 << 30) + 511) / 512) as usize + (RAUM_BIS / (1 << 30)) as usize;
+            1 + (RAUM_BIS / (1 << 30)).div_ceil(512) as usize + (RAUM_BIS / (1 << 30)) as usize;
+        /// M6-3: die EPT braucht eine PT-Seite mehr als die Gast-Tafel —
+        /// die umgelenkte Null-Stufe wird in 4-KiB-Einträgen gespiegelt.
+        const EPT_SEITEN: usize = TAFEL_SEITEN + 1;
 
         /// Ein Herzschlag wert frischen Speicher unter der Kappe — jede
         /// Allokation beim rechten Namen gemeldet, keine still.
@@ -792,9 +1124,10 @@ mod efi {
         /// 2-MiB-Stufe suchen, alles nullen, was der CPU sehen wird.
         fn ruestzeug_holen(bs: &BootServices) -> Result<Ruestzeug, alloc::string::String> {
             let vmxon = seiten_unten(bs, 2, "VMXON-/VMCS-Bereich")?;
-            let blaetter = seiten_unten(bs, 2, "Gast-Blatt")?;
+            let io_bitmapa = seiten_unten(bs, 2, "IO-Bitmap A/B")?;
+            let blaetter = seiten_unten(bs, BLOB_SEITEN, "Gast-Blatt")?;
             let tafel = seiten_unten(bs, TAFEL_SEITEN, "Gast-Seitentafel")?;
-            let ept_basis = seiten_unten(bs, TAFEL_SEITEN, "EPT-Bild")?;
+            let ept_basis = seiten_unten(bs, EPT_SEITEN, "EPT-Bild")?;
             let bilder = seiten_unten(bs, 3, "Bitmap-Seiten")?;
             // Fenster und Bild zusammen suchen: nur wer beide Stufen frei
             // vorfindet, wird genommen — ein halbes Ruestzeug bleibt nicht.
@@ -821,6 +1154,7 @@ mod efi {
                     alloc::string::String::from("Postkasten/Bild: kein freies Fensterpaar")
                 })?;
             unsafe {
+                core::ptr::write_bytes(io_bitmapa as *mut u8, 0, 2 * 4096);
                 core::ptr::write_bytes(bilder as *mut u8, 0, 3 * 4096);
                 // Das Bild startet klar (0 = „kein Pixel gemalt") — die
                 // Malprobe nach VMXOFF zaehlt nur echte Palette-Treffer.
@@ -829,6 +1163,7 @@ mod efi {
             Ok(Ruestzeug {
                 vmxon,
                 vmcs: vmxon + 4096,
+                io_bitmapa,
                 blaetter,
                 tafel,
                 ept_basis,
@@ -850,47 +1185,51 @@ mod efi {
                 );
                 return;
             };
-            // Plausibilitaetspruefung gegen den Wortlaut des Zweitbaus
-            // (scripts/mkguest.py, M6-2): seit M6-2a strukturell statt auf
-            // feste Laenge geprueft — der Zweitbau (Ross-Orakel) meldet
-            // ohnehin jede Semantik-Aenderung. Wortlaut: Einstieg
-            // `mov rsi,rdi` (48 89 FE), Fenster-Lesezug `mov r10,[rsi+40]`
-            // (4C 8B 56 28 — REX.R traegt R10, REX.B haette R15 gezaehlt)
-            // und der echte Bildschreibzug `mov [r10],edx` (41 89 12 —
-            // rm=010 mit REX.B; die Lehre: `mov [rdi],eax` als 89 07 ist
-            // die absolute disp32-Form, NICHT [rdi] — ModRM mod=00 rm=111
-            // ist eine Falle). Dazu das unerreichte hlt (F4) am Codeende.
-            // Die letzten 32 Bytes sind die Palette in BGRA-Wortordnung:
-            // tot Daten, aber der Echtheitsblock, der Blob und Wirt
-            // dieselbe Farbenlehre zwingt. Ein Bild, das nicht so klingt,
-            // landet nie im Gast-RIP.
+            // Plausibilitätsprüfung gegen den Wortlaut des Zweitbaus
+            // (scripts/mkguest.py, M6-3b): das Bild ist jetzt das volle
+            // Gast-Blatt — acht Seiten, Einstieg bei Null. Wortlaut:
+            // Einstieg `mov rsi,rdi` (48 89 FE), Fenster-Lesezug
+            // `mov r10,[rsi+40]` (4C 8B 56 28 — REX.R traegt R10), der
+            // echte Bildschreibzug `mov [r10],edx` (41 89 12 — rm=010 mit
+            // REX.B; `mov [rdi],eax` als 89 07 waere die Register-Form,
+            // und die ist hier nicht gemeint: der Blob malt ueber [r10])
+            // und das unerreichte hlt (F4) im Code. Seit M6-3b wohnt das
+            // Geraet auf MMIO: der Blob erreicht es nur in moffs-Form
+            // (`67 A1`/`67 A3`, 32-Bit-Adresse), die Pruefkette verlangt
+            // mindestens einen Schreibzug `mov [0xE000_0000],eax`
+            // (67 A3 00 00 00 E0) — wer stattdessen noch E/A tut, ist ein
+            // veralteter Blob und landet nie im Gast-RIP. Der Palette-
+            // Echtheitsblock liegt fest bei 0x800; zwischen ihm und der
+            // Ton-Tabelle bei 0x1000 darf nur Null wohnen.
             const PAL_BYTE: usize = rosshyp::post::PALETTE.len() * 4;
             let mut palette_bytes = [0u8; PAL_BYTE];
             for (i, wort) in rosshyp::post::PALETTE.iter().enumerate() {
                 palette_bytes[i * 4..i * 4 + 4].copy_from_slice(&wort.to_le_bytes());
             }
-            let code_ende = gast.len().saturating_sub(PAL_BYTE);
-            if gast.len() < 64
-                // Obergrenze: das Blatt sind zwei Seiten — ein Bild, das
-                // nicht hineinpasst, ueberschriebe die Gast-Tafel daneben.
-                || gast.len() > 0x2000
+            if gast.len() != BLOB_GROESSE
                 || gast.len() % 4 != 0
-                || code_ende < 16
                 // Einstieg `mov rsi, rdi` (48 89 FE) muss im Code stehen.
-                || !gast[..code_ende]
+                || !gast[..PALETTE_AB]
                     .windows(3)
                     .any(|feld| feld == [0x48, 0x89, 0xFE])
-                || !gast[..code_ende]
+                || !gast[..PALETTE_AB]
                     .windows(4)
                     .any(|feld| feld == [0x4C, 0x8B, 0x56, 40])
                 // Der Bildschreibzug muss die echte [r10]-Form tragen
                 // (41 89 12): 89 07 (mod=00, rm=111) waerte die absolute
                 // disp32-Adresse — der Gast malte ins Nichts.
-                || !gast[..code_ende]
+                || !gast[..PALETTE_AB]
                     .windows(3)
                     .any(|feld| feld == [0x41, 0x89, 0x12])
-                || !gast[code_ende.saturating_sub(4)..code_ende].contains(&0xF4)
-                || gast[code_ende..] != palette_bytes
+                // M6-3b: der Geraetesprechzug muss in MMIO-moffs-Form
+                // (67 A3 00 00 00 E0 = mov [0xE000_0000],eax) im Code
+                // stehen — ein Blob ohne diesen Zug spricht kein Geraet.
+                || !gast[..PALETTE_AB]
+                    .windows(6)
+                    .any(|feld| feld == [0x67, 0xA3, 0x00, 0x00, 0x00, 0xE0])
+                || !gast[..PALETTE_AB].contains(&0xF4)
+                || gast[PALETTE_AB..PALETTE_AB + PAL_BYTE] != palette_bytes
+                || gast[PALETTE_AB + PAL_BYTE..0x1000].iter().any(|&b| b != 0)
             {
                 uefi::println!(
                     "Ross meldet Gast-Absage: Bild unplausibel ({} Bytes) — VMLAUNCH vertagt.",
@@ -913,7 +1252,7 @@ mod efi {
                 core::ptr::write_bytes(r.vmcs as *mut u8, 0, 4096);
                 (r.vmxon as *mut u32).write_volatile(f.vmcs_kennung);
                 (r.vmcs as *mut u32).write_volatile(f.vmcs_kennung);
-                core::ptr::write_bytes(r.blaetter as *mut u8, 0, 0x2000);
+                core::ptr::write_bytes(r.blaetter as *mut u8, 0, BLOB_GROESSE);
                 core::ptr::copy_nonoverlapping(gast.as_ptr(), r.blaetter as *mut u8, gast.len());
             }
             let altes_kr4 = kr4_lesen();
@@ -950,14 +1289,27 @@ mod efi {
             let wirt_fs_basis = lies_msr(0xC000_0100);
             let wirt_gs_basis = lies_msr(0xC000_0101);
             let (cs, ss, ds, es, fs, gs, tr) = selektoren_lesen();
-            let ept = match Ept::baue(r.ept_basis, RAM_BIS, RAUM_BIS, &[r.fenster]) {
+            let ept = match Ept::baue(
+                r.ept_basis,
+                RAM_BIS,
+                RAUM_BIS,
+                &[r.fenster],
+                // M6-3: die Null-Stufe umgelenkt — die ersten acht
+                // Gast-Seiten wohnen auf dem Blatt, der Blob braucht
+                // seine absoluten Zeilen von Null an (docs/22 §M6-3).
+                Some((r.blaetter, BLOB_SEITEN)),
+                // M6-3b: das Geraetefenster als Loch — die Stufe bei
+                // GERAET_BIS traegt keinen Eintrag, jede Berührung ist
+                // ein EPT-Ausstieg, den Ross beantwortet (docs/22).
+                Some(rosshyp::ton::GERAET_BASIS),
+            ) {
                 Ok(e) => e,
                 Err(g) => {
                     ausstieg(alloc::format!("EPT-Bau {g:?}"));
                     return;
                 }
             };
-            if ept.seitenanzahl > TAFEL_SEITEN {
+            if ept.seitenanzahl > EPT_SEITEN {
                 ausstieg("EPT-Bild ueberragt die bestellten Seiten".into());
                 return;
             }
@@ -987,9 +1339,10 @@ mod efi {
             let betrieb = Betrieb {
                 saetze: *saetze,
                 eptp: Ept::zeiger(r.ept_basis),
+                io_bitmapa: r.io_bitmapa,
                 gast_kr3: GastTafel::zeiger(r.tafel),
-                gast_rip: r.blaetter,
-                gast_stack_spitze: r.blaetter + 0x2000,
+                gast_rip: 0,
+                gast_stack_spitze: BLOB_GROESSE as u64,
                 gast_pat: gast_pat_rein(wirt_pat),
                 // Diagnose M6-2a: #BP(3), #UD(6), #GP(13), #PF(14) werden
                 // zu Ausstiegen (Grund 0) — sonst baut jeder davon im
@@ -1135,9 +1488,42 @@ mod efi {
                 let zeiger = core::ptr::addr_of_mut!(ROSS_LAUF);
                 (*zeiger)[0] = r.vmcs;
                 (*zeiger)[1] = r.fenster;
+                // M6-3: das lebende Geraet ueber den Lauf legen — der
+                // Handler holt es aus der Zelle und fasst nie selbst den
+                // Heap an; das Blatt ist die Grundlage seiner Zugriffe.
+                let ton_kaestchen = alloc::boxed::Box::new(rosshyp::ton::VirtioTon::neu());
+                core::ptr::addr_of_mut!(ROSS_TON)
+                    .write_volatile(alloc::boxed::Box::into_raw(ton_kaestchen));
+                core::ptr::addr_of_mut!(ROSS_TON_BLATT).write_volatile(r.blaetter);
                 kenn = ross_vmx_durchlauf();
                 lauf = *core::ptr::addr_of!(LAUF);
             }
+            // M6-3: Geraete-Belege ernten — Zahlen und Strom, danach gibt
+            // Ross den Kasten zurueck und die Zelle wird wieder leer: kein
+            // Port findet spaeter je ein lebendes Geraet. Die lokale Ernte
+            // fuehrt keinen Namen, der die gleichnamige Function
+            // (`ton_beleg()`) verdecken koennte.
+            let ton_ernte = unsafe {
+                let zeiger = core::ptr::addr_of!(ROSS_TON).read_volatile();
+                if zeiger.is_null() {
+                    None
+                } else {
+                    let ton = &*zeiger;
+                    let beleg = TonBeleg {
+                        ctrl_anzahl: ton.ctrl_anzahl,
+                        tx_anzahl: ton.tx_anzahl,
+                        letzter_ctrl: ton.letzter_ctrl,
+                        letzter_status: ton.letzter_status,
+                        io_ein: lauf.io_ein,
+                        io_aus: lauf.io_aus,
+                        pcm: ton.gast_ton().to_vec(),
+                    };
+                    core::ptr::addr_of_mut!(ROSS_TON).write_volatile(core::ptr::null_mut());
+                    drop(alloc::boxed::Box::from_raw(zeiger));
+                    Some(beleg)
+                }
+            };
+            unsafe { core::ptr::addr_of_mut!(LETZTER_TON).write(ton_ernte.clone()) };
             uefi::println!(
                 "Ross meldet Anlauf: Kenn {kenn} roh {:#X} Grund {:#X} Folge {:#X} Beweis {}.",
                 lauf.roh,
@@ -1260,6 +1646,30 @@ mod efi {
                 uefi::println!(
                     "Ross meldet Gast-Bild: {treffer}/{gesamt} Probe-Pixel wie die Palette — kein Mal-Beweis."
                 );
+            }
+            // M6-3: Geraete-Belege — was der Kaefig am Tongeraet tat, und
+            // der empfangene Strom durch Ross' eigenen HDA-Weg. Der
+            // Verzehr (LPIB, Position) ist der Beweis, dass der Ton vom
+            // Gast kam und den Controller wirklich durchfloss.
+            match ton_beleg() {
+                Some(beleg) => {
+                    uefi::println!(
+                        "Ross meldet Gast-Audio: Steuer {} TX {} — letzte Steuer {:#X}, Status {:#X}; E/A {} rein, {} raus, {} B PCM.",
+                        beleg.ctrl_anzahl,
+                        beleg.tx_anzahl,
+                        beleg.letzter_ctrl,
+                        beleg.letzter_status,
+                        beleg.io_ein,
+                        beleg.io_aus,
+                        beleg.pcm.len()
+                    );
+                    if !beleg.pcm.is_empty() {
+                        ton_wiedergabe(bs);
+                    }
+                }
+                None => uefi::println!(
+                    "Ross meldet Gast-Audio: kein Geraet erlebt — keine Port-Antwort geflossen."
+                ),
             }
         }
 

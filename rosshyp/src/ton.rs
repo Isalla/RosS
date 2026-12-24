@@ -45,6 +45,17 @@ pub const PORT_CFC: u16 = 0x0CFC;
 pub const IO_BASIS: u16 = 0x6000;
 pub const NOTIFY_BASIS: u16 = 0x6100;
 pub const CFG_BASIS: u16 = 0x6200;
+/// M6-3b: die Grundlage des Geraete-Fensters im Gast-Adressraum. Der
+/// Blob spricht Common/Notify/Geraete-Cfg nicht als E/A an, sondern als
+/// MMIO: `mov` auf `GERAET_BASIS + (port - IO_BASIS)` — die EPT laesst
+/// diese 2-MiB-Stufe unbelegt, jede Berührung ist ein Ausstieg Grund 48,
+/// den der Handler in die Portzahlen dieses Moduls zurueckrechnet
+/// (docs/22 §M6-3). So haengt das Geraet an keiner Gnad der IO-Bitmap:
+/// die ist Wunsch, kein Recht — und wo sie faellt, bleibt der Weg zum
+/// Geraet doch der einzig vorhandene.
+pub const GERAET_BASIS: u64 = 0xE000_0000;
+/// Groesse des MMIO-Fensters: Common 0x100 + Notify 0x100 + Cfg 0x40.
+pub const GERAET_LEN: u64 = 0x240;
 /// Notify-Multiplikator (aus dem Notify-Cap, hier fest `4`).
 pub const NOTIFY_MULT: u16 = 4;
 
@@ -205,6 +216,33 @@ impl VirtioTon {
         let bus = (cf8 >> 16) & 0xFF;
         let slot = (cf8 >> 11) & 0x1F;
         aktiv && bus == 0 && slot == SLOT && fnr(cf8) == 0
+    }
+
+    /// MMIO-Abfertigung des Geraetefensters (M6-3b, docs/22 §M6-3): der
+    /// Kernel ruft dies bei jeder EPT-Verletzung (Grund 48). `adresse` ist
+    /// die ausgestiegene Gast-Adresse eines 32-Bit-Zugriffs; das Fenster
+    /// bildet `GERAET_BASIS + n` auf Port `IO_BASIS + n` — Common, Notify
+    /// und Geraete-Cfg sprechen dieselbe Protokollmaschine wie eh und je.
+    /// Ein Zugriff, der nicht ganz im Fenster liegt oder nicht auf einer
+    /// Wortgrenze steht, wird `None`: Ross erraet keine Zugriffe, er haelt
+    /// an. Rueckgabe ist der Lesewert (bei Ausgaben `0`); der Kernel legt
+    /// ihn ganz in RAX (32-Bit-Regel: obere Haelft weg).
+    pub fn mmio(
+        &mut self,
+        m: &mut impl Speicher,
+        adresse: u64,
+        ist_in: bool,
+        wert: u32,
+    ) -> Option<u64> {
+        let ort = adresse.checked_sub(GERAET_BASIS)?;
+        // Nur die Wortbreite des Blob-Zugriffs (4 Byte) zaehlt; ein voll-
+        // staendiges Wort im Fenster ist erlaubt, auch schief (die Common-
+        // Cfg-Felder liegen nicht auf 4-Byte-Grenzen — der Blob packt z. B.
+        // queue_select und queue_size in EINEN Schrieb bei Versatz 0x16).
+        if ort + 4 > GERAET_LEN {
+            return None;
+        }
+        Some(self.pio(m, IO_BASIS + ort as u16, 4, ist_in, u64::from(wert)))
     }
 
     /// Ein/Aus-Abfertigung: der Kernel ruft dies für jeden Port, den die

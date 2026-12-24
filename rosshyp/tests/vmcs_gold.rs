@@ -207,6 +207,7 @@ fn fuellplan_aus_den_kvm_messwerten_besteht_die_vorpruefung() {
     let b = Betrieb {
         saetze,
         eptp: Ept::zeiger(0x9_0000),
+        io_bitmapa: 0x9_2000,
         gast_kr3: 0x9_1000,
         gast_rip: 0x8_0000,
         gast_stack_spitze: 0x8_1000,
@@ -235,7 +236,7 @@ fn fuellplan_aus_den_kvm_messwerten_besteht_die_vorpruefung() {
     let p = fuellplan(&b, &f).expect("der Füllplan steht");
     // Steuerungen = genau die gemessene Ross-Setzung.
     assert_eq!(p.wert(vmcs_feld::NADEL_STEUER), Some(0x56));
-    assert_eq!(p.wert(vmcs_feld::TRIEB_STEUER), Some(0x8400_61F2));
+    assert_eq!(p.wert(vmcs_feld::TRIEB_STEUER), Some(0x8500_61F2));
     assert_eq!(p.wert(vmcs_feld::TRIEB_ZWEIT), Some(0x82));
     assert_eq!(p.wert(vmcs_feld::AUSE_STEUER), Some(0x2B_6FFB));
     assert_eq!(p.wert(vmcs_feld::EIN_STEUER), Some(0x13FB));
@@ -260,8 +261,9 @@ fn fuellplan_aus_den_kvm_messwerten_besteht_die_vorpruefung() {
     // Der Gast-TR ist ein echter TSS (KVMs tr_valid), nicht unbenutzbar.
     assert_eq!(p.wert(vmcs_feld::GAST_TR), Some(0x28));
     assert_eq!(p.wert(vmcs_feld::GAST_TR_AR), Some(0x8B));
-    // Der Gast ist ein Vollbild: 101 Schlitze, und die Vorprüfung nickt.
+    // Der Gast ist ein Vollbild: 103 Schlitze (die zwei IO-Bitmap-Zeiger
+    // seit M6-3 mitgezählt), und die Vorprüfung nickt.
     assert!(p.eintraege().len() <= PLAN_MAX, "Plan passt");
-    assert_eq!(p.eintraege().len(), 101);
+    assert_eq!(p.eintraege().len(), 103);
     assert_eq!(p.pruefe_eingang(), Ok(()));
 }

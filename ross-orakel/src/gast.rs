@@ -83,6 +83,11 @@ pub struct Gebiete {
     /// beschriebbares Gebiet innerhalb des Gast-Blatts. `None` bei Gästen
     /// ohne eigene Daten (der M6-2-Blob braucht keines).
     pub daten: Option<Gebiet>,
+    /// Das Geraetefenster (M6-3b, MMIO): die EPT laesst diese Stufe frei,
+    /// jeder Zugriff ist ein Ausstieg Grund 48, den Ross dem Gerät
+    /// vorlegt. Zuege hierzaehlen als Geraeteverkehr — ohne jede
+    /// Speichermulation. `None` bei Gaesten ohne Geraet.
+    pub geraet: Option<Gebiet>,
     /// Vorbelegung des Fensters durch Ross: (Abstand im Fenster, Wert).
     /// Der Wirt legt vor dem Einlass Wörter ab (z. B. Schacht 5 mit der
     /// Bild-GPA); nur was hier steht, kann der Gast als Lesung kennen.
@@ -197,6 +202,10 @@ pub struct Bericht {
     pub io_ein: u64,
     /// Ausgaben (`out`) an das Gerät.
     pub io_aus: u64,
+    /// Lesezüge ins Geraetefenster (M6-3b, MMIO statt E/A).
+    pub geraet_ein: u64,
+    /// Schreibzüge ins Geraetefenster (M6-3b, MMIO statt E/A).
+    pub geraet_aus: u64,
     /// Lesezugriffe durch unbekannte Zeiger (M6-3: used-Listen) —
     /// beobachtet, aber kein Ereignis: das EPT begrenzt den Gast.
     pub unbekannte_lese: u64,
@@ -226,7 +235,7 @@ impl Bericht {
                 Some(Ereignis::AusserhalbDerGebiete { .. }) => "Gast greift ins Nichts",
                 Some(Ereignis::SchrittGrenze { .. }) => "Gast schleift endlos",
                 Some(Ereignis::Herzschleife { .. }) if self.gemalte_woerter > 0 => {
-                    if self.io_aus > 0 {
+                    if self.io_aus > 0 || self.geraet_aus > 0 {
                         "Gast malt, spricht zum Geraet und heartbeatet"
                     } else {
                         "Gast malt zu Ende und heartbeatet"
@@ -300,6 +309,8 @@ impl<'a> Laufer<'a> {
                 daten_woerter: 0,
                 io_ein: 0,
                 io_aus: 0,
+                geraet_ein: 0,
+                geraet_aus: 0,
                 unbekannte_lese: 0,
                 letzte_bild_addresse: None,
                 lueckenlos: true,
@@ -366,6 +377,9 @@ impl<'a> Laufer<'a> {
     /// Die Adresse eines Zugriffs; rip-relative Formen rechnen gegen die
     /// aktuelle Stelle (der Code beginnt bei 0 — die Palette liegt drin).
     fn zugriffs_adresse(&self, b: &Befehl) -> Option<u64> {
+        if let Some(a) = b.moffs {
+            return Some(a); // absolutes Immediate-Operand (M6-3b)
+        }
         let m = b.modrm?;
         let modfeld = m >> 6;
         if modfeld == 3 {
@@ -453,6 +467,17 @@ impl<'a> Laufer<'a> {
                     // Die eigenen Seiten des Gasts (Ringe, Ton, M6-3).
                     if schreibt {
                         self.bericht.daten_woerter += 1;
+                    }
+                } else if self.gebiete.geraet.is_some_and(|g| g.traegt_wort(adresse)) {
+                    // Das Geraetefenster (M6-3b, MMIO): kein Speicher,
+                    // den der Analysierer malen oder verfolgen koennte —
+                    // der Ausstieg Grund 48 legt ihn Ross vor. Zaehlt als
+                    // Geraeteverkehr; der Lesewert bleibt unbekannt und
+                    // wird beim Ausfuehren gesetzt.
+                    if schreibt {
+                        self.bericht.geraet_aus += 1;
+                    } else {
+                        self.bericht.geraet_ein += 1;
                     }
                 } else if adresse < self.code.len() as u64 {
                     if schreibt {
@@ -627,6 +652,24 @@ impl<'a> Laufer<'a> {
                     }
                 }
             }
+            // moffs-Laden (M6-3b, `67 A1`): eax bekommt den Wert aus dem
+            // absoluten Wort — aus dem Fenster nur, was Ross vorbelegt
+            // hat, aus dem Geraetefenster nie (der Ton kommt vom Geraet,
+            // und der Analysierer kennt ihn nicht).
+            (false, 0xA1) => {
+                let adr = self.zugriffs_adresse(&b);
+                match adr {
+                    Some(a) => {
+                        let v = self.gebiete.vorlegewert(a);
+                        self.setze(decoder::reg_nr::RAX, Wert(v));
+                    }
+                    None => self.setze(decoder::reg_nr::RAX, Wert::unw()),
+                }
+            }
+            // moffs-Speichern (`67 A3`): eax wandrt ins Absolute — der
+            // Zugriff wurde oben gegen die Gebiete geprueft; kein
+            // Register aendert sich.
+            (false, 0xA3) => {}
             // lea reg, [adr] — die Adresse selbst wird der Wert.
             (false, 0x8D) => {
                 let adr = self.zugriffs_adresse(&b);

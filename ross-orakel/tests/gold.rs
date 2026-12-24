@@ -28,6 +28,11 @@ fn gebiete() -> Gebiete {
             anfang: 0x5C00,
             groesse: 0x1400,
         }),
+        // M6-3b: das Geraetefenster (MMIO statt E/A) bei GERAET_BASIS.
+        geraet: Some(Gebiet {
+            anfang: 0xE000_0000,
+            groesse: 0x240,
+        }),
     }
 }
 
@@ -146,6 +151,40 @@ fn ein_und_aus_kennen_ihre_formen() {
 }
 
 #[test]
+fn moffs_traegt_die_mmio_adresse() {
+    // Die einzige erlaubte Form (M6-3b): `67 A1 <adr32>` — mov eax,[adr].
+    let b = decoder::dekode(&[0x67, 0xA1, 0x00, 0x00, 0x00, 0xE0]).unwrap();
+    assert_eq!(b.laenge, 6);
+    assert_eq!(b.moffs, Some(0xE000_0000));
+    assert!(b.ist_speicherzugriff());
+    assert!(b.ist_lesezugriff());
+    // `67 A3 <adr32>` — mov [adr],eax: dasselbe Feld, aber schreibend.
+    let b = decoder::dekode(&[0x67, 0xA3, 0x04, 0x00, 0x00, 0xE0]).unwrap();
+    assert_eq!(b.moffs, Some(0xE000_0004));
+    assert!(b.schreibt_speicher());
+    // Ohne 0x67 waere es movabs mit 8-Bit-Adresse — kein Gegenstueck im
+    // Kernel (er beantwortet nur 4-Byte-Woerter): der Untersatz verwirft's.
+    let b = decoder::dekode(&[0x48, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]).unwrap();
+    assert!(
+        matches!(b.semantik, Semantik::Ungueltig(_)),
+        "movabs erlaubt?"
+    );
+    // Die Byteform (A0/A2) kennt Ross nicht.
+    let b = decoder::dekode(&[0x67, 0xA2, 0x00, 0x00, 0x00, 0xE0]).unwrap();
+    assert!(
+        matches!(b.semantik, Semantik::Ungueltig(_)),
+        "Byte-moffs erlaubt?"
+    );
+    // Und 0x67 vor einem ModRM-Befehl verschwaigt der Decoder nicht:
+    // seine Adresse rechnet 64-Bit, die Form haette 32-Bit-Sinn.
+    let b = decoder::dekode(&[0x67, 0x8B, 0x07]).unwrap();
+    assert!(
+        matches!(b.semantik, Semantik::Ungueltig(_)),
+        "67 vor 8B erlaubt?"
+    );
+}
+
+#[test]
 fn kanonische_adressen() {
     assert!(decoder::kanonisch(0));
     assert!(decoder::kanonisch(0x0000_7FFF_FFFF_FFFF));
@@ -182,6 +221,7 @@ fn kleiner_blob_malt_und_haelt() {
         },
         vorbelegt: &[],
         daten: None,
+        geraet: None,
     };
     let bericht = gast::analysiere(&code, geb);
     assert_eq!(bericht.gemalte_woerter, 4, "vier Wörter gemalt");
@@ -222,6 +262,7 @@ fn gestorbener_blob_wird_vorhergesagt() {
         },
         vorbelegt: &[],
         daten: None,
+        geraet: None,
     };
     let bericht = gast::analysiere(&code, geb);
     let erster = bericht.ereignisse.als_slice().next().unwrap();
@@ -269,11 +310,18 @@ fn echter_blob_malt_das_ganze_bild() {
     );
     // Der Postkasten wurde bedient (Zauber und Takt, mehr als M6-2).
     assert!(bericht.fenster_woerter >= 14);
-    // M6-3: der Ton-Abschnitt — 8 Eingaben (1 Kennung, 6 used-Herolen,
-    // 1 Status-Rücklesung), 26 Ausgaben, 24 Wörter in die eigenen Seiten
-    // (Ringe und Briefe) und 6 Lesezüge durch unbekannte used-Zeiger.
-    assert_eq!(bericht.io_ein, 8, "falsche Zahl der Geräte-Eingaben");
-    assert_eq!(bericht.io_aus, 26, "falsche Zahl der Geräte-Ausgaben");
+    // M6-3b: der Ton-Abschnitt haengt auf MMIO — 8 Lesezuege (1 Gerate-
+    // merkmal, 6 used-Herolen, 1 Status-Ruecklesung), 26 Schreibzuege
+    // (Handschlag, Ringe, Steuer, Tuer), 24 Woerter in die eigenen Seiten
+    // (Ringe und Briefe) und 6 Lesezuege durch unbekannte used-Zeiger.
+    // E/A tut der Blob keine mehr: die Ports sind leer.
+    assert_eq!(bericht.io_ein, 0, "Blob tut noch E/A-Eingaben");
+    assert_eq!(bericht.io_aus, 0, "Blob tut noch E/A-Ausgaben");
+    assert_eq!(bericht.geraet_ein, 8, "falsche Zahl der Geraete-Lesungen");
+    assert_eq!(
+        bericht.geraet_aus, 26,
+        "falsche Zahl der Geraete-Schreibungen"
+    );
     assert_eq!(bericht.daten_woerter, 24, "Ringe/Briefe falsch geschrieben");
     assert_eq!(bericht.unbekannte_lese, 6, "used-Ablesungen fehlen");
 }

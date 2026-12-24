@@ -55,11 +55,14 @@ Daraus die fünf Ersatzungen, jeder Punkt eine Grenze, keine Ausrede:
    ein fremder Gast-Kernel auf diesem Rechner liegen darf; die
    VMCS-Eintrag-Maschine des `rosshyp` ist dafür schon gebaut.
 4. **Gast-Audio: virtio-sound-Nachbau, Ton auf dem `audio`-Port.** Ross
-   emuliert dem Gast ein virtio-Sound-Gerät (PCI, Common/Notify-
-   Kapabilities, Split-Ring) und schiebt jedes Play-PCM auf das
-   `audio`-Port — Beweis: LPIB-Verzehr an echtem HDA-DMA, genau wie der
-   Medienpfad seit M2. Das ist die schwerste Geräte-Nachbauarbeit seit
-   e1000; sie steht darum nach Vollbild und Postkasten.
+   emuliert dem Gast ein virtio-Sound-Gerät (Common/Notify-Kapabilities,
+   Split-Ring) und schiebt jedes Play-PCM auf das `audio`-Port — Beweis:
+   LPIB-Verzehr an echtem HDA-DMA, genau wie der Medienpfad seit M2. Das
+   Gerät wohnt auf einem **MMIO-Fenster**, nicht auf E/A-Ports
+   (Festlegung M6-3b unten): die IO-Bitmap ist Wunsch, kein Recht — ein
+   Fenster, das der Hypervisor selbst beantwortet, hängt nicht an ihrer
+   Gnade. Das ist die schwerste Geräte-Nachbauarbeit seit e1000; sie
+   steht darum nach Vollbild und Postkasten.
 5. **Cloud-Modul: HTTP-Mount im Explorer über den eigenen Stapel.**
    Kein NFS/SMB-Monteur (kein Fremdwerkzeug, kein fremder Daemon): der
    Mount ist ein **WebDAV-achtiger HTTP-Ordner** gegen Ross' eigenen
@@ -82,7 +85,7 @@ Antrag (M7/V2). Der Volltrieb nennt die Maschine ehrlich beim Namen.
 | M6-1 ✅ | **Hypervisor-Kern** (`rosshyp`, no_std): Capability-MSR-Leser (Fixtures aus der ersten Beweisboot-Serienausgabe), VMXON/VMCS-Layout, EPT-Bau, Exit-Grund-Tabelle, Postkasten-Protokoll; Kernel-Andock M6-1a ✅ (Beweislauf unter KVM, 2026-12-20); M6-1b ✅ (VMXON/VMXOFF 2026-12-20; VMCS gefüllt, VMLAUNCH + Gast-Schlag 2026-12-23) | Host-Goldproben gegen MSR-Fixtures; Volltrieb (KVM-Lauf): Ross meldet VMXON geglückt und Gast schlägt |
 | M6-2a ✅ | **Gast malt** (Serienbeweis): Postkasten-Schacht 5, Bild-Fenster als WB-RAM, Demo-Gast malt 8 Streifen, 72/72 Stichproben (2026-12-23) | Beweiszeile `Gast-Bild: 72/72 — der Gast malt` |
 | M6-2b ✅ | **Compositor-Vollbildkarte** mit Hotkey zurück (§102): F12 (2026-12-23, Beweisstation bestanden) | Gast-Streifen am Screenshot-Pixel (Blau (10,10), Gelb (10,300)), Rückweg am Desktop-Gold (40,40) |
-| M6-3 ⏳ | **Gast-Audio**: virtio-sound-Nachbau für den Gast, Treiber im Demo-Gast, PCM → `audio`-Port → HDA | LPIB-Verzehr eines Gast-Tons |
+| M6-3 ✅ | **Gast-Audio**: virtio-sound-Nachbau (MMIO-Fenster bei `0xE000_0000`, EPT-Loch, Exit-Grund 48), Treiber im Demo-Gast, PCM → `audio`-Port → HDA (M6-3b: Umstieg von E/A auf MMIO, s. u.; Beweisstation 2026-12-24 bestanden) | Beweiszeile `Gast-Ton: Wiedergabe rollt — LPIB …, Umlaeufe 9, 43008 B verzehrt` plus externe Sonde: 440-Hz-Restanteil 0.022 in `probe.wav` |
 | M6-4 ⏳ | **Cloud-Modul**: HTTP-Ordnermount im Explorer über rossnet | Liste + Bildbytes vom Wirts-Server, Pixel bewiesen |
 | M6-5 ⏳ | **Tor M6** (§13) | Audit, README, Docs |
 
@@ -324,28 +327,33 @@ Erst die Festlegung, dann der Code (§13, Muster M6-1/M6-2). Ross baut
 dem Gast ein **virtio-Sound-Gerät** — Nachbau nach der virtio-1.0-Norm
 (modern, kein Legacy), kein QEMU-Halten: der Gast sieht exakt das Gerät,
 das `rosshyp` beschreibt. Kein Interrupt, kein MSI: **Ross arbeitet jede
-Queue synchron im PIO-Ausstieg ab**, ehe die `out`-Anweisung des Gastes
+Queue synchron im Ausstieg ab**, ehe die Gast-Zugriffsanweisung
 zurückkehrt; der Gast treibt die benutzte Liste durch Lesen an (gleicher
-Kern, gleiche Kernebene — Kohärenz ohne Fintel).
+Kern, gleiche Kernebene — Kohärenz ohne Fintel). Seit M6-3b ist der
+Ausstieg eine **EPT-Verletzung (Grund 48)**, kein E/A-Ausstieg (Grund
+30) mehr — der Grund steht im Abschnitt „M6-3b — Umstieg von E/A auf
+MMIO".
 
-**Gerät und Adressen (Vertrag zwischen Ross, Gerät und Gast-Treiber):**
+**Gerät und Adressen (Vertrag zwischen Ross, Gerät und Gast-Treiber,
+Fassung M6-3b):**
 
-- PCI: Slot **11**, Funktion 0, Bus 0. Vendor `0x1AF4`, Device `0x1059`
-  (virtio-sound, non-transitional), Header-Typ 0, Capability-Zeiger 0x34.
-- Ross fängt **`0xCF8`/`0xCFC`–`0xCFF`** ab (IO-Bitmap-Bit) und
-  beantwortet Konfigurationslesungen nur für Slot 11; jedes andere Ziel
-  liest `0xFF`, Schreibungen (BAR) werden gemerkt, wirken nicht.
-- Capability-Kette bei 0x40 (alle auf **BAR 4**, Typ IO): Common
-  (`cfg_type 1`) Offset `0x0000` Länge `0x100`, Notify (`cfg_type 2`)
-  Offset `0x0100` Länge `0x100` Multiplikator `4`, Device (`cfg_type 4`)
-  Offset `0x0200` Länge `0x40`; kein ISR-Cap (keine Interrupte). Der
-  Gast läuft die Kette und entnimmt ihr Basis und Multiplikator — er
-  rät keine einzige Lage.
-- IO-Basis: Ross legt die BAR-IO-Welt auf **`0x6000`** — Common
-  `0x6000`, Notify `0x6100`, Device-Cfg `0x6200`. Ross fängt das ganze
-  Tor `0x6000`–`0x623F` ab; Basis und Slot kennt der Gast aus dieser
-  Festlegung, alles Weitere aus der Cap-Kette (Schacht 5 nennt wie beim
-  Bild nichts Neues).
+- MMIO-Fenster: Ross legt das Gerät auf **`0xE000_0000`**
+  (`GERAET_BASIS`), Länge `0x240` (`GERAET_LEN`). Die EPT lässt die
+  2-MiB-Stufe an dieser Lage **unbelegt** (Loch über `RAM_BIS` = 3 GiB,
+  unter `RAUM_BIS` = 64 GiB); jede Berührung ist eine EPT-Verletzung,
+  die Ross beantwortet. Die Lage braucht der Gast nicht zu raten — sie
+  ist Festlegung, wie die Bildbasis (Schacht 5 nennt nichts Neues).
+- Das Fenster bildet `GERAET_BASIS + n` auf den inneren Port
+  `IO_BASIS + n` (**`0x6000`** + n) ab — die Protokollmaschine `pio()`
+  ist unverändert, nur der Zugang ist ein anderer: Common bei `+0x000`,
+  Notify bei `+0x100`, Device-Cfg bei `+0x200`. Zugriff nur als
+  32-Bit-Wort (`mov eax,[adr]` / `mov [adr],eax`); kein
+  Alignment-Zwang (der Blob packt `queue_select` + `queue_size` in
+  **ein** Wort bei Versatz `0x16`), und alles außerhalb des Fensters
+  (`ort + 4 > GERAET_LEN`) antwortet nicht.
+- Gerätelage-Grenze: 32-Bit-moffs tragen eine `adr32` — das Fenster
+  muss unter 4 GiB wohnen. `0xE000_0000` erfüllt das; zusammen mit dem
+  2-MiB-Loch bleibt jeder Gastzugriff in einer unbelegten Stufe.
 - Device-Config (3×`u32` little endian): `jacks=1`, `streams=1`,
   `chmaps=1`. Common-Cfg im Norm-Layout (§4.1.4.3 virtio 1.x):
   `device_feature_select`(0x00), `device_feature`(0x04, read-only, Wert
@@ -371,58 +379,78 @@ und trägt `status.code`: `VIRTIO_SND_S_OK` (`0`) im Regelfall,
 `VIRTIO_SND_S_BAD_MSG` (`1`) für unlesbare Ringe — nichts versinkt
 still.
 
-**Gast-Seite (`scripts/mkguest.py`):** nach dem Malen (M6-2 bleibt
-unberührt) läuft der Ton-Takt — **geradlinig, ohne Schleife** (ein
-bedingter Zweig auf einen ungelesenen `in`-Wert wäre ein
+**Gast-Seite (`scripts/mkguest.py`, Fassung M6-3b):** nach dem Malen
+(M6-2 bleibt unberührt) läuft der Ton-Takt — **geradlinig, ohne
+Schleife** (ein bedingter Zweig auf einen ungelesenen Wert wäre ein
 UnbestimmterZweig im Orakel; das Gerät arbeitet synchron, ein Warten
-wäre leeres Pollen): PCI-Identität über CF8/CFC prüfen, Cap-Kette
-laufen (Common-/Notify-Basis aus den Capabilities lesen, Wortfürung per
-`bswap`), Geräte-Status-Handschalter (0 → ACK → DRIVER →
-Features lesen/schreiben → FEATURES_OK → DRIVER_OK), beide Queues
-eintragen und aktivieren, `SET_PARAMS` (Normzahlen: Format `5`=S16,
-Rate `8`=48000, 1 Kanal), `START`, dann **ein**
-TX-Brief: Kopf + **9600 Proben** (440 Hz Sinus, 48 kHz, 16 Bit, mono =
-200 ms, als Worttabelle im Blob) + Status; die benutzte Liste wird
-**einmal** dreifach abgelesen (`in` von `queue_device` liefert die
-niedere Adresse-Hälfte, dann `mov edi,[rsi+24]`; `mov eax,[rdi+2]` =
-`used.idx`, `[rdi+4]` = `id`, `[rdi+8]` = `len`), jede Beobachtung legt
-Ross in einen **Postkasten-Schacht** (6: Ton-Kennung, 7: Steuer-Antwort,
-8: TX-Antwort, 9: Status-Wort der letzten Antwort, 10: used-Finger —
-Wort = `idx | id<<16 | len<<48`), Herzschlag weiterschlagen, `hlt`.
-Beobachtungen sind Nebenbefund, kein Kontrollfluss.
+wäre leeres Pollen). Alle Gerätezugriffe sind **32-Bit-moffs**
+(`67 A1 adr32` liest nach EAX, `67 A3 adr32` schreibt EAX — keine
+ModRM-Form, kein PCI-Enum, kein CF8/CFC): zuerst das Geräte-Merkmal
+(`device_feature`-Bank 0 — Schacht 6 trägt, was das Gerät wirklich
+meldet), Status-Handschalter (reset → ACK → DRIVER → FEATURES_OK →
+DRIVER_OK), dann je Queue **erst die Wahl (`queue_select` mit Kappe),
+dann die Ringzeiger, dann `queue_enable`** — die Reihenfolge ist Pflicht:
+der Handler legt jeden Zeiger auf die letzte Wahl, wer zuerst schreibt,
+füllt die falsche Queue. `SET_PARAMS` (Format `5`=S16, Rate `8`=48000,
+1 Kanal), `START`, dann **ein** TX-Brief: Kopf + **9600 Proben**
+(440 Hz Sinus, 48 kHz, 16 Bit, mono = 200 ms, als Worttabelle im Blob) +
+Status; die benutzte Liste wird **einmal** dreifach abgelesen (Lesen von
+`queue_device` liefert die niedere Adresse-Hälfte ins Fenster, dann
+`mov eax,[rdi+2]` = `used.idx`, `[rdi+4]` = `id`, `[rdi+8]` = `len`),
+jede Beobachtung legt Ross in einen **Postkasten-Schacht** (6:
+Gerätemerkmal, 7: Steuer-Antwort, 8: TX-Antwort, 9: Status-Wort der
+letzten Antwort, 10: used-Finger — Wort = `idx | id<<16 | len<<48`),
+Herzschlag weiterschlagen, `hlt`. Beobachtungen sind Nebenbefund, kein
+Kontrollfluss.
 Die Tontabelle allein misst 19200 Byte (200 ms × 48000 × 2 B), Code und
 Ringe kommen dazu — der Blob ist eine volle **32-KiB-Datei** (8 Seiten,
-Kappontergrenze `0x8000`; vier Seiten mit `0x4000` fassten den 200-ms-
-Ton nicht). Layout: Code bis `0x800`, Palette bei `0x800`, Tontabelle
-bei `0x1000` (endet `0x5B00`), Ringe und Briefpuffer `0x5C00`–`0x6243`,
-Rest Nullen. **Kein `call 0`/`pop` mehr** — der Blob wird nicht mehr
-identitätsgemappt ausgeführt, sondern über den Fenster-Zeiger im
-RSI-Zustellreg adressiert (`mov edi, [rsi+ab]`; Schacht 3 = Offset 24
-dient als flüchtiger Kratzraum). Der Orakel-Decoder gilt `0x66`-Präfixe
-nicht an, darum fasst der Gast je zwei 16-Bit-Ringfelder zu **einem**
-32-Bit-Schrieb zusammen; alle Speicherformen sind ebenerdige
-ModRM-Formen mit Disp8 (`8B 7E ab` / `89 07`), ohne `0x66`/`0x67`.
+Kappontergrenze `0x8000`). Layout: Code bis `0x800`, Palette bei `0x800`,
+Tontabelle bei `0x1000` (endet `0x5B00`), Ringe und Briefpuffer
+`0x5C00`–`0x6243`, Rest Nullen. **Kein `call 0`/`pop` mehr** — der Blob
+wird nicht mehr identitätsgemappt ausgeführt, sondern über den
+Fenster-Zeiger im RSI-Zustellreg adressiert (`mov edi, [rsi+ab]`;
+Schacht 3 = Offset 24 dient als flüchtiger Kratzraum). Der
+Orakel-Decoder gilt `0x66`-Präfixe nicht an, darum fasst der Gast je
+zwei 16-Bit-Ringfelder zu **einem** 32-Bit-Schrieb zusammen; alle
+**Speicher**-Formen sind ebenerdige ModRM-Formen mit Disp8
+(`8B 7E ab` / `89 07`) — nur die **Geräte**-Formen sind moffs. Das
+Gerätefenster misst 8 Lese- und 26 Schreibzüge; E/A tut der Blob
+keinen mehr.
 
-**Ross-Seite:** `ross_vm_ausstieg` behandelt Grund **30 (Instruction
-I/O)** neu: Port = Qualifikation Bits 31:16, Größe = Bits 2:0 `+1`,
-Richtung = Bit 3 (Wortplan nach Linux `handle_io`, verifiziert gegen
-`arch/x86/kvm/vmx/vmx.c`). **Lehre der Nachprüfung:** es gibt *kein*
-VMCS-Feld für das Gast-RAX — die 64-Bit-Gast-Felder enden mit RSP/RIP/
-RFLAGS (vollständiges `enum vmcs_field` in `asm/vmx.h`); beim Ausstieg
-steht der Gast-RAX noch im **physischen** Register, weil der Ausstieg
-die Common Registers nicht antastet. Darum sichert das Trampolin RAX
-vor dem Handler-Ruf in eine Arbeitszelle und stellt sie nach dem
-Rückweg zurück — der Handler liest das Ausgabewort dort und schreibt
-das Lesewort dort hin (Größen-merge: 8/16-Bit-Zugriffe lassen die
-höheren Bits stehen). Weiter: `GAST_ANWEISUNG` += neues Feld
-`AUSE_BEFEHLESLAENGE` 0x0000_440c (`VM_EXIT_INSTRUCTION_LEN`); das
-bisherige `EIN_BEFEHLESLAENGE` (0x401a) ist die *Einlass*-länge und
-hier die falsche Hand. Kein Decoder, weil der Gast selbstgeschrieben
-ist; String-/REP-Zugriffe (Bit 4 der Qualifikation): anhalten,
-benennen. Das Geräte-Modell wohnt in `rosshyp` (no_std, `forbid`
-unsafe — Speicherzugriffe über ein `Speicher`-Merkmal; der Wirt legt eine
-1:1-Zeiger-Implementierung bei, die Host-Tests einen `Vec`-RAM).
-Unbekannte Ports: Anhalt mit Portzahl im Laufblock.
+**Ross-Seite (Fassung M6-3b):** `ross_vm_ausstieg` behandelt Grund
+**48 (EPT-Verletzung)** für das Gerätefenster: die verletzende
+Gast-Physik liefert das neue VMCS-Feld `GAST_PHYSIK`
+(`VM_EXIT_QUALIFICATION_EPT_GPA`, Kodierung 0x0000_2400), die Richtung
+trägt Bit 1 der Exit-Qualifikation (gesetzt = Schreibzugriff). Ross
+zieht `GERAET_BASIS` ab und legt das Wort dem Gerät per `mmio()` vor —
+die Protokollmaschine `pio()` bleibt unverändert. **Lehre der
+Nachprüfung (bleibt gültig):** es gibt *kein* VMCS-Feld für das
+Gast-RAX — die 64-Bit-Gast-Felder enden mit RSP/RIP/RFLAGS
+(vollständiges `enum vmcs_field` in `asm/vmx.h`); beim Ausstieg steht
+der Gast-RAX noch im **physischen** Register, weil der Ausstieg die
+Common Registers nicht antastet. Darum sichert das Trampolin RAX vor
+dem Handler-Ruf in eine Arbeitszelle und stellt sie nach dem Rückweg
+zurück — bei einem Lesezug ersetzt der Antwortwert das ganze RAX (die
+32-Bit-Regel: die obere Hälfte löscht die CPU mit), bei einem
+Schreibzug liest Ross das Ausgabewort dort. Weiter: `GAST_ANWEISUNG` +=
+Feld `AUSE_BEFEHLESLAENGE` 0x0000_440c (`VM_EXIT_INSTRUCTION_LEN`) —
+auch bei EPT-Verletzung gültig; der RIP-Vorschub kennt keinen Decoder,
+weil der Blob nur die moffs-Form (6 Byte) tut. Kein lebendes Gerät,
+ein Ziel außerhalb des Fensters oder eine Befehlslänge jenseits 2–15:
+**Anhalt mit Portzahl im Laufblock** — nie blind durchwinken.
+Grund **30 (Instruction I/O)** bleibt als Käfig: der Demo-Gast berührt
+keine Ports mehr; wer dennoch `in`/`out` tut (Fremdgast, Ausreißer),
+bekommt keine Antwort und kein Durchwinken — Ross hält an. Die
+IO-Bitmap ist **Wunsch, kein Recht**: `steuerungen.rs` verlangt
+`TRIEB_IO_BITMAPS` (Bit 24) gemeinsam mit Preemption-Timer und HLT und
+gibt pro Versuch **bitgenau** nach (`trieb_wunsch &= !verbot`), statt
+pauschal zurückzurudern; auf dem gemessenen KVM-Gast (`trieb
+0xFFF9FFFE04006172`) ist Bit 24 erlaubt und gesetzt. Wo eine Plattform
+die Bitmap verweigert, kommt der Grund-30-Zweig nie — der Käfig ist für
+E/A durchlässig, und docs/23 legt es offen. Das Geräte-Modell wohnt in
+`rosshyp` (no_std, `forbid` unsafe — Speicherzugriffe über ein
+`Speicher`-Merkmal; der Wirt legt eine 1:1-Zeiger-Implementierung bei,
+die Host-Tests einen `Vec`-RAM).
 
 **Wiedergabe und Beweis:** der empfangene PCM-Strom liegt nach dem
 Gastlauf im Wirt-Puffer. Ross dockt eine Spur an den Mischer
@@ -430,11 +458,90 @@ Gastlauf im Wirt-Puffer. Ross dockt eine Spur an den Mischer
 füttert die Proben mono→stereo ein und pumpt bis zum Verzehrsnachweis:
 Beweiszeile `Ross meldet Gast-Ton: … verzehrt, LPIB …`. Zweiter,
 externer Beweis: QEMU läuft mit `-device intel-hda
--device hda-duplex,audiodev=w0 -audiodev
-wav,id=w0,out.filename=probe.wav`; eine Python-Lesonnde zählt im wav
+-device hda-output,audiodev=w0 -audiodev
+wav,id=w0,path=probe.wav` (das wav-Backend kennt keinen Aufnahmezweig —
+`hda-duplex` verlangte einen und scheiterte); eine Python-Lesonnde zählt im wav
 die Nulldurchgänge und verlangt einen 440-Hz-Anteil (Periode ~109
 Samples bei 48 kHz) über mindestens 100 ms — der Gast-Ton ist dann
 nachweislich durch den HDA-DMA geflossen. (Kette: `boot-m63.sh`.)
+## M6-3b — Umstieg von E/A auf MMIO (2026-12-24)
+
+Erste Stunde unter echtem KVM, erste Lehre: **der PIO-Ausstieg (Grund
+30) hing an einem Bit, das niemand garantiert.** Ihn zu fangen verlangt
+die Sekundär-Steuerung `TRIEB_IO_BITMAPS` (Bit 24). Die erste Fassung
+verlangte alle drei Wünsche (Preemption-Timer, HLT, IO-Bitmaps) als
+Paket und ruderte pauschal zurück, als KVM `Verboten` meldete — seither
+war der Tonweg tot. Die Nachprüfung mit bitgenauem Nachgeben
+(`trieb_wunsch &= !verbot`, jede Schleife entfernt nur die verweigerten
+Bits) zeigte auf dem Mess-Gast: Bit 24 **ist** erlaubt (`trieb
+0xFFF9FFFE04006172` auf der Erlaubnisseite). Der frühere Befund „KVM
+verbietet die IO-Bitmap" war ein Lesefehler — er verwechselte die
+**Pflichtseite** (MSR `…_FIXED_0`, Bit gesetzt = *muss* rein) mit der
+Erlaubnisseite. Pflicht heißt hier: KVM *will* die Bitmap sogar.
+
+Und trotzdem bleibt der Umstieg auf MMIO — aus Käfig-Logik, nicht aus
+Bequemlichkeit: **die IO-Bitmap ist Wunsch, kein Recht.** Wo eine
+Plattform Bit 24 wirklich verweigert, fällt der E/A-Fang lautlos weg —
+derselbe Gerätezugriff, den Ross hier beantworten will, liefe dann
+gegen Hardware-Ports durch. Ein MMIO-Fenster dagegen kann nur durch
+eine Verletzung seiner EPT-Stufe entstehen; die Antwort liegt in Ross'
+eigener Hand, an keiner Gnade.
+
+**Der Mechanismus (die Seite oben ist jetzt gültige Festlegung):**
+
+- `Ept::baue(…, loch: Option<u64>)` lässt eine 2-MiB-Stufe **unbelegt**;
+  die Validierung verlangt: 2 MiB-gerade, `≥ RAM_BIS` (3 GiB), `<
+  RAUM_BIS` (64 GiB). Das Fenster `0xE000_0000` (unter 4 GiB — die
+  moffs-Form trägt nur `adr32`) wohnt in so einem Loch.
+- `ross_vm_ausstieg` behandelt Grund **48** für das Fenster: Adresse
+  aus dem neuen Feld `GAST_PHYSIK` (`VM_EXIT_QUALIFICATION_EPT_GPA`,
+  Kodierung `0x2400`), Richtung aus Bit 1 der Exit-Qualifikation
+  (gesetzt = Schreibzugriff); `ist_in = !(qualifiz & 2)`. Leseantwort
+  ersetzt **ganz RAX** (32-Bit-Regel: die CPU löscht die obere Hälfte
+  mit). RIP-Vorschub über `AUSE_BEFEHLESLAENGE`; Länge außerhalb 2–15
+  → Anhalt, nie blind.
+- Grund **30 bleibt als Käfig** stehen, aber ohne Antwort: wer (als
+  Gast) dennoch `in`/`out` tut, bekommt keine Portsprechstunde — Ross
+  hält an mit der Portzahl im Laufblock (`anhalt_port`). Der Demo-Gast
+  berührt keine Ports mehr; der Zweig fängt Ausreißer und Fremdgäste.
+- Die MMIO-Züge zählen in dieselben Laufzellen `lauf.io_ein/io_aus` —
+  die Belegmeldung nennt sie weiter „E/A" (Namensüberrest, bewusst
+  nicht umgetauft: sie meint *Gerätezüge*, nicht deren Transport).
+
+**Orakel-Seite:** der Decoder erkennt `0x67` nur noch **vor moffs**
+(`A1`/`A2`/`A3`) — `67` vor einem ModRM-Befehl ist `Ungueltig` (die
+Effektivadresse würde 64 Bit rechnen und damit aus dem Fenster laufen);
+`A0`/`A2` in der Byteform und `movabs` ohne `0x67` ebenfalls. Neues
+Feld `Befehl.moffs: Option<u64>`; `gast.rs` bekommt das Gebiet
+`Gerät` (`Gebiete.geraet`), die Berichtszellen `geraet_ein/geraet_aus`
+und die `zugriff`-Zweig-Ausführung; `urteil` verlangt den Tonbeweis
+über `io_aus > 0 || geraet_aus > 0`. Gold nachgezogen: der Blob tut
+`geraet_ein = 8`, `geraet_aus = 26`, kein E/A-Zug mehr.
+
+**Kernel-Prüfkette:** der pauschale `EF`/`ED`-Byte-Bann im Gastcode
+fiel — er traf harmlose Farb-Immediates und war zu fragil. Er ersetzt
+durch die **positive** Forderung: die Bytefolge `67 A3 00 00 00 E0`
+(moffs-Schreibzug auf die Fensterbasis) muss im Code stehen. Wer das
+Fenster nicht benutzt, ist nicht der Festlegungs-Blob.
+
+**Bau- und Boot-Nebenfunde (dieser Umstieg hat sie gefördert):**
+
+- QEMU 10 schreibt das wav-Backend mit `path=` an, nicht
+  `out.filename=`; und es kennt **keinen Aufnahmezweig** —
+  `hda-duplex` verlangte einen (`adc`) und scheiterte; `hda-output`
+  ist die Wiedergabe-only-Karte.
+- `q35` baut eingebautes `e1000e` — dessen ROM (`efi-e1000e.rom`) fehlt
+  im Werkzeugkasten; die Vorlage fuhr bereits `-device e1000,romfile=`,
+  welches das eingebaute Gerät verdrängt. Nicht eigenmächtig ändern.
+- `ross-orakel`-Goldtests laufen nur mit `TMPDIR`/`CARGO_TARGET_DIR` in
+  `.tmp/ross/m6` (Home-Schreibsperre).
+- **Bilder ertrinken still:** `mkbtrfs.py` baute jede Baumwurzel als
+  *ein* Blatt — der 32-KiB-Blob ließ den Python-`bytearray` über die
+  Knotengröße hinauswachsen, das Bild verschob sich selbst, und der
+  Kernel meldete nur „Wurzelverzeichnis unlesbar". Jetzt: `guest.bin`
+  wohnt als **REG-Extent** bei `W2 + 512 KiB` (csum-geprüfter Weg wie
+  `login.wav`), und `baum_bauen` **bricht mit Namen ab**, wenn ein
+  Blatt die Knotengröße überschreitet — niemals wieder still.
 
 ## M6-4 — Festlegung der Update-Zustellung (2026-12-20, vom Autor genehmigt)
 

@@ -162,13 +162,16 @@ fn echte_kvm_werte_deuten_und_setzen() {
     // Die Setzung nach der Bit-31-Korrektur: nadel 0x56 trieb 0x840061F2
     // zweit 0x82 (EPT+UG) aus 0x2B6FFB ein 0x13FB. Die alte Erwartung
     // (trieb 0x060061F2, zweit 0x2) zementierte den Blindgänger: Bit 25
-    // ist TSC-Offsetting, nicht die Sekundär-Freigabe.
+    // ist TSC-Offsetting, nicht die Sekundär-Freigabe. Seit M6-3b trägt
+    // trieb zusätzlich Bit 24 (IO-Bitmap): die Erlaubnisseite des
+    // gemessenen MSR 0x48E (0xFFF9_FFFE) erlaubt sie — der KVM-Gast
+    // fängt jedes `in`/`out` des Gasts ab, der Käfig ist auch hier dicht.
     let s = SteuerSaetze::demo(&m).expect("der KVM-Gast traegt den Ross-Demo-Gast");
     assert_eq!(
         s,
         SteuerSaetze {
             nadel: 0x0000_0056,
-            trieb: 0x8400_61F2,
+            trieb: 0x8500_61F2,
             trieb_zweitens: 0x0000_0082,
             ause: 0x002B_6FFB,
             ein: 0x0000_13FB,

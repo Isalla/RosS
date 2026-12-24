@@ -79,14 +79,22 @@ pub struct Befehl {
     pub rm: u8,
     /// Die Reg-Feld-Nummer *unerweitert* (die /0-../7-Gruppendeutung).
     pub gruppe: u8,
+    /// Absolute Speicher operands-Adresse (moffs, M6-3b): gesetzt bei
+    /// `67 A1/A3 <adr32>` — ein `mov` ohne ModRM, dessen Adresse das
+    /// Immediate ist. Kein Feld vor ihr ist dann belegt.
+    pub moffs: Option<u64>,
     /// Die Bedeutung in einer Zeile — der Kern der Diagnose.
     pub semantik: Semantik,
 }
 
 impl Befehl {
     /// `true`, wenn der ModRM-Teil eine Speicheradresse adressiert
-    /// (also `mod != 3`), nicht bloß ein Register.
+    /// (also `mod != 3`), nicht bloß ein Register — oder wenn überhaupt
+    /// ein absolutes moffs-Operand steht (M6-3b).
     pub fn ist_speicherzugriff(&self) -> bool {
+        if self.moffs.is_some() {
+            return true;
+        }
         match self.modrm {
             Some(m) => (m >> 6) != 3,
             None => false,
@@ -108,6 +116,9 @@ impl Befehl {
             return matches!(self.opcode, 0x88 | 0x89 | 0xA3 | 0xAB | 0xAD);
         }
         match self.opcode {
+            // moffs (M6-3b): `67 A3` speichert eax ins Absolute, `67 A1`
+            // liest daraus (die Byte-Formen A0/A2 kennt der Untersatz nicht).
+            0xA0..=0xA3 => matches!(self.opcode, 0xA2 | 0xA3),
             // mov r/m, r | r/m, imm | pop r/m | xchg-Ältere | push liest nur
             0x88..=0x8B => {
                 // 8A/8B laden in ein Register (r, r/m) — Lesen;
@@ -249,6 +260,11 @@ pub fn dekode(bytes: &[u8]) -> Option<Befehl> {
     let mut i = 0usize;
     let mut rex = 0u8;
     let mut zweibyte = false;
+    // Das Adressgrößen-Präfix 0x67 (M6-3b): es macht das moffs-Operand
+    // zur 32-Bit-Adresse — die einzige Form, die der Kernel auf dem
+    // Geraetefenster beantwortet. Das Operandgroessen-Praefix 0x66
+    // bleibt fremd: 16-Bit-Geraetezugriffe hat Ross nicht.
+    let mut adr32 = false;
     loop {
         let b = *bytes.get(i)?;
         match b {
@@ -258,6 +274,10 @@ pub fn dekode(bytes: &[u8]) -> Option<Befehl> {
             }
             // Segment- und Zustandspräfixe, die Ross gelten lässt.
             0x26 | 0x2E | 0x36 | 0x3E | 0x64 | 0x65 | 0xF0 | 0xF2 | 0xF3 => {
+                i += 1;
+            }
+            0x67 => {
+                adr32 = true;
                 i += 1;
             }
             0x0F => {
@@ -278,6 +298,7 @@ pub fn dekode(bytes: &[u8]) -> Option<Befehl> {
                         reg: 0,
                         rm: 0,
                         gruppe: 0,
+                        moffs: None,
                         semantik: Semantik::Ungueltig("0F 3E/3F reserviert — nie gueltig"),
                     });
                 }
@@ -403,6 +424,30 @@ pub fn dekode(bytes: &[u8]) -> Option<Befehl> {
         (false, 0xFF, 7) => Semantik::Ungueltig("FF /7 ohne Befehl"),
         _ => grund_semantik,
     };
+    // moffs (M6-3b): `mov` zwischen Register und absolutem Speicher —
+    // kein ModRM, die Adresse ist das Immediate selbst. Der Ross-
+    // Untersatz kennt nur die Wortform mit 32-Bit-Adresse (`67 A1/A3`):
+    // der Kernel beantwortet das Geraetefenster in 4-Byte-Woertern,
+    // `movabs` ohne 0x67 und die Byteform haben dort kein Gegenstueck.
+    let mut moffs = None;
+    let grund_semantik = if !zweibyte && matches!(opcode, 0xA0..=0xA3) {
+        if !adr32 {
+            Semantik::Ungueltig("moffs nur in 32-Bit-Adressform (0x67) erlaubt")
+        } else if matches!(opcode, 0xA0 | 0xA2) {
+            Semantik::Ungueltig("moffs-Byteform kennt Ross nicht")
+        } else {
+            moffs = Some((sofort.unwrap_or(0) as u64) & 0xFFFF_FFFF);
+            grund_semantik
+        }
+    } else if adr32 {
+        // 0x67 vor einem Nicht-moffs-Befehl waere zwar echt (32-Bit-
+        // Adressberechnung), aber der Ross-Untersatz traegt sie nicht —
+        // verschwaiegen darf der Decoder sie nicht, denn seine Adresse
+        // rechnet 64-Bit.
+        Semantik::Ungueltig("0x67 traegt Ross nur vor moffs (A1/A3)")
+    } else {
+        grund_semantik
+    };
     Some(Befehl {
         laenge: i,
         rex,
@@ -415,6 +460,7 @@ pub fn dekode(bytes: &[u8]) -> Option<Befehl> {
         reg,
         rm,
         gruppe,
+        moffs,
         semantik: grund_semantik,
     })
 }
@@ -457,6 +503,9 @@ pub mod reg_nr {
 /// bei unbekanntem Wert. RIP-relative Formen ergeben `None` (die Adresse
 /// hängt vom Ort im Code ab und wird hier nicht verfolgt).
 pub fn ziel_adresse(b: &Befehl, register: impl Fn(u8) -> Option<u64>) -> Option<u64> {
+    if let Some(a) = b.moffs {
+        return Some(a); // absolutes Immediate-Operand (M6-3b)
+    }
     let m = b.modrm?;
     let modfeld = m >> 6;
     if modfeld == 3 {

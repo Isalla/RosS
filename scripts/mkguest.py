@@ -13,15 +13,18 @@ empfängt die Fensterbasis des Postkastens in RDI und tut drei Dinge:
    640×512 px in acht Querstreifen à 64 Zeilen; jede Streifenfarbe steht
    als Immediate im Code (8 BGRA-Worte, fest wie `rosshyp::post::PALETTE`
    und im Blob bei Offset 0x800 als Echtheitsblock wiederholt).
-2. **Er tönt** (M6-3, docs/22 §M6-3): er findet das virtio-Sound-Gerät
-   über `0xCF8/0xCFC` (Slot 11), fährt den Common-Cfg-Handschlag, trägt
-   beide Split-Ringe ein, schickt einen `SET_PARAMS` über die controlq
-   und **einen** txq-Brief mit der fest eingebauten Ton-Tabelle
+2. **Er tönt** (M6-3, docs/22 §M6-3): sein Geraet wohnt auf MMIO bei
+   `GERAET_BASIS` (0xE000_0000) — die EPT laesst diese Stufe frei, jede
+   Beruehrung steigt mit Grund 48 aus; Ross antwortet. Kein Geraet
+   haengt an der Gnad der IO-Bitmap (die ist Wunsch, kein Recht).
+   Er faehrt den Common-Cfg-Handschlag, traegt beide Split-Ringe ein,
+   schickt einen `SET_PARAMS` ueber die controlq und **einen** txq-Brief
+   mit der fest eingebauten Ton-Tabelle
    (9600 Proben à i16: 440 Hz Sinus bei 48 kHz = 200 ms). Ross
    verarbeitet jede Queue synchron im Ausstieg — der Gast liest die
    benutzte Liste danach durch Nachschlagen an und legt seine Belege in
-   die Schächte 6–10 (Kennung, ctrl-Wort, tx-Wort, Steuer-Antwort,
-   Status-Rücklesung). Kein einziges bedingtes Verzweigen: der
+   die Schächte 6–10 (Geraetemerkmal, ctrl-Wort, tx-Wort, Steuer-Antwort,
+   Status-Ruecklesung). Kein einziges bedingtes Verzweigen: der
    Ton-Abschnitt ist gerade-linig, jede Beobachtung wird abgelegt statt
    verzweigt — was echt ist, beweist der Boot (LPIB im HDA).
 3. **Er schlägt** (M6-1b): danach legt er den Herzschlag-Brief nieder
@@ -35,8 +38,10 @@ Das Gast-Blatt hat acht Seiten (0x8000, die Kappe des Kernels):
     0x5C00  controlq-Ringe, 0x5E00 Steuer-Brief/Antwort
     0x6000  txq-Ringe, 0x6200 Ton-Kopf/Status, Nullen bis 0x8000
 
-Alle Ein/Aus-Zugriffe sind 32-Bit-Formen (`out dx,eax` EF, `in eax,dx`
-ED): der Geräte-Handler im Hypervisor ist byte-genau, darum fassen wir
+Alle Geraet-Zugriffe sind 32-Bit-MMIO in moffs-Form: `67 A1 adr32`
+liest nach EAX, `67 A3 adr32` schreibt EAX — Adresse ist die absolute
+Zeile im Geraetefenster (`GERAET_BASIS + port - 0x6000`). Der Handler
+im Hypervisor beantwortet jede Zeile groessengenau; darum fassen wir
 je zwei 16-Bit-Felder zu EINEM Zugriff zusammen (queue_select+queue_size
 bei 0x16, queue_enable+notify_off bei 0x1C). notify_off ist bei Ross die
 Queue-Kennung (docs/22 §M6-3): controlq → 0, txq → 1.
@@ -87,9 +92,11 @@ T_DESC, T_AVAIL, T_USED = 0x6000, 0x6100, 0x6180
 T_HDR, T_STATUS = 0x6200, 0x6240
 
 # ——— Die Tore des virtio-Sound-Geräts (docs/22 §M6-3) ————————
-PORT_CF8, PORT_CFC = 0x0CF8, 0x0CFC
-COMMON, NOTIFY = 0x6000, 0x6100
-SLOT_PCI = 11
+# MMIO-Fenster statt E/A: das Geraet soll nicht an der Gnad der
+# IO-Bitmap haengen (Wunsch, kein Recht) — die EPT laesst dieses
+# Fenster frei, jede Beruehrung ist ein Ausstieg Grund 48.
+GERAET_BASIS = 0xE000_0000
+COMMON, NOTIFY = GERAET_BASIS, GERAET_BASIS + 0x100
 PCM_SET_PARAMS = 0x0101
 # Common-Cfg-Versatz (Norm §4.1.4.3).
 CFG_FEATURE_SELECT, CFG_FEATURE = 0x00, 0x04
@@ -106,11 +113,6 @@ F_READ, F_WRITE, F_NAECHST = 1, 2, 8
 AB_KRATZ = 24              # Schacht 3 (FELD2): flüchtiger Kratzraum
 AB_KENNUNG, AB_CTRL = 48, 56      # Schächte 6 und 7
 AB_TX, AB_ANTWORT, AB_STATUS = 64, 72, 80  # Schächte 8, 9, 10
-
-
-def cf8_index(register: int) -> int:
-    """Der CF8-Index: Zugriff aktiv, Bus 0, Slot 11, Funktion 0, Register."""
-    return (1 << 31) | (SLOT_PCI << 11) | (register & 0xFC)
 
 
 class Blob:
@@ -135,12 +137,16 @@ class Blob:
     def mov_edi(self, wert: int) -> None:  # BF imm32 — 5 Byte
         self.b += bytes([0xBF]) + struct.pack("<I", wert)
 
-    def out_dx_eax(self) -> None:  # EF — Ausgabe an den Port in DX
-        self.b += bytes([0xEF])
+    def mov_moffs_aus(self, adr: int) -> None:  # 67 A3 adr32 — 6 Byte
+        # `mov [adr], eax`: Adresse groessenseitig 32 Bit (67-Praefix),
+        # Operand 32 Bit — EAX ist die einzige Quelle, kein Decodieren.
+        self.b += bytes([0x67, 0xA3]) + struct.pack("<I", adr)
         self.io_aus += 1
 
-    def in_eax_dx(self) -> None:  # ED — Eingabe vom Port in DX
-        self.b += bytes([0xED])
+    def mov_moffs_ein(self, adr: int) -> None:  # 67 A1 adr32 — 6 Byte
+        # `mov eax, [adr]`: die Gegenseite; die CPU loescht die oberen
+        # 32 Bit von RAX selbst (Leseregeln).
+        self.b += bytes([0x67, 0xA1]) + struct.pack("<I", adr)
         self.io_ein += 1
 
     def store(self, ab: int) -> None:  # mov [rsi+ab], eax — 3/6 Byte
@@ -177,27 +183,21 @@ class Blob:
 
     # ——— Ein/Aus-Makros —————————————————————————————————————————————
 
-    def pio_aus(self, port: int, wert: int) -> None:
-        """Ein einzelner Ausgang: Port in DX, Wert in EAX."""
-        self.mov_edx(port)
+    def pio_aus(self, adr: int, wert: int) -> None:
+        """Ein einzelner MMIO-Schrieb: Wert in EAX, Zeile fest in der Instruktion."""
         self.mov_eax(wert)
-        self.out_dx_eax()
+        self.mov_moffs_aus(adr)
 
     def common_aus(self, versatz: int, wert: int) -> None:
         self.pio_aus(COMMON + versatz, wert)
 
-    def pci_lesen(self, register: int) -> None:
-        """CF8-Index schreiben, von CFC lesen — das Ergebnis liegt in EAX."""
-        self.mov_eax(cf8_index(register))
-        self.mov_edx(PORT_CF8)
-        self.out_dx_eax()
-        self.mov_edx(PORT_CFC)
-        self.in_eax_dx()
+    def common_ein(self, versatz: int) -> None:
+        """Eine MMIO-Lesung aus Common-Cfg — das Ergebnis liegt in EAX."""
+        self.mov_moffs_ein(COMMON + versatz)
 
     def common_ein_in_feld(self, versatz: int, ab: int) -> None:
         """Eine Common-Cfg-Eingabe, unmittelbar in ein Fensterfeld gelegt."""
-        self.mov_edx(COMMON + versatz)
-        self.in_eax_dx()
+        self.common_ein(versatz)
         self.store(ab)
 
     # ——— Die benutzte Liste ablesen und zum Schacht-Wort fassen ——————
@@ -209,25 +209,22 @@ class Blob:
     # wandert in den angegebenen Schacht.
 
     def used_wort(self, ab: int) -> None:
-        used_port = COMMON + CFG_QUSED  # 0x6030: niedere Adresse-Hälfte
+        used_adr = COMMON + CFG_QUSED  # niedere Adresse-Hälfte des used-Rings
         # 1) used.idx (untere 16 Bit vom Wort bei +2).
-        self.mov_edx(used_port)
-        self.in_eax_dx()
+        self.mov_moffs_ein(used_adr)
         self.store(AB_KRATZ)
         self.b += bytes([0x8B, 0x7E, AB_KRATZ])       # mov edi, [rsi+24]
         self.b += bytes([0x8B, 0x4F, 0x02])           # mov ecx, [rdi+2]
         self.b += bytes([0x81, 0xE4]) + struct.pack("<I", 0xFFFF)  # and ecx,0xFFFF
         # 2) id des benutzten Eintrags (+4) → Bits 16..47.
-        self.mov_edx(used_port)
-        self.in_eax_dx()
+        self.mov_moffs_ein(used_adr)
         self.store(AB_KRATZ)
         self.b += bytes([0x8B, 0x7E, AB_KRATZ])       # mov edi, [rsi+24]
         self.b += bytes([0x8B, 0x47, 0x04])           # mov eax, [rdi+4]
         self.shl_eax(16)
         self.or_ecx_eax()
         # 3) len (+8) → Bits 48..63 (niederes Wort; < 65536 hier).
-        self.mov_edx(used_port)
-        self.in_eax_dx()
+        self.mov_moffs_ein(used_adr)
         self.store(AB_KRATZ)
         self.b += bytes([0x8B, 0x7E, AB_KRATZ])       # mov edi, [rsi+24]
         self.b += bytes([0x8B, 0x47, 0x08])           # mov eax, [rdi+8]
@@ -239,8 +236,11 @@ class Blob:
     # ——— Der Ton-Abschnitt (M6-3) ————————————————————————————————————
 
     def ton(self) -> None:
-        # 1) Kennung: was der Gast wirklich über 0xCF8/0xCFC liest.
-        self.pci_lesen(0x00)               # vendor | device << 16
+        # 1) Geraetemerkmal: die erste echte Antwort des Geraets —
+        #    device_feature-Bank 0. Schacht 6 traegt, was das Geraet
+        #    wirklich meldet (kein Selbstbekenntnis des Blobs).
+        self.common_aus(CFG_FEATURE_SELECT, 0)
+        self.common_ein(CFG_FEATURE)
         self.store(AB_KENNUNG)
 
         # 2) Reset und der Common-Cfg-Handschlag — gerade-linig.
@@ -253,12 +253,16 @@ class Blob:
         self.common_aus(CFG_STATUS, ST_ACK_DRIVER | ST_ACK_FEATURES | ST_DRIVER
                         | ST_DRIVER_OK)
 
-        # 3) controlq: Ringe eintragen, Kappe 8, scharf (notify_off = 0).
+        # 3) controlq: erst die Wahl (Kappe 8), dann die Ringe, dann
+        #    scharf (notify_off = 0). Die Reihenfolge ist Pflicht: der
+        #    Handler legt jeden Zeiger auf die WAHL, nicht auf eine
+        #    selbsterklaerte Schlange — wer zuerst schreibt, fuellt die
+        #    falsche Queue.
+        self.common_aus(CFG_QSELECT, 0 | (8 << 16))   # Queue 0, Kappe 8
         self.common_aus(CFG_QDESC + 0, C_DESC)
         self.common_aus(CFG_QDESC + 4, 0)
         self.common_aus(CFG_QAVAIL + 0, C_AVAIL)
         self.common_aus(CFG_QAVAIL + 4, 0)
-        self.common_aus(CFG_QSELECT, 0 | (8 << 16))   # Queue 0, Kappe 8
         self.common_aus(CFG_QUSED + 0, C_USED)
         self.common_aus(CFG_QUSED + 4, 0)
         self.common_aus(CFG_QENABLE, 1 | (0 << 16))   # enable, notify 0
@@ -287,12 +291,13 @@ class Blob:
         self.pio_aus(NOTIFY + 0, 0)                   # controlq benachrichtigen
         self.used_wort(AB_CTRL)                       # ctrl-Wort ins Fenster
 
-        # 5) txq: Ringe eintragen, Kappe 8, scharf (notify_off = 1).
+        # 5) txq: erst die Wahl (Queue 1, Kappe 8), dann die Ringe,
+        #    dann scharf (notify_off = 1) — dieselbe Pflicht wie bei 3).
+        self.common_aus(CFG_QSELECT, 1 | (8 << 16))   # Queue 1, Kappe 8
         self.common_aus(CFG_QDESC + 0, T_DESC)
         self.common_aus(CFG_QDESC + 4, 0)
         self.common_aus(CFG_QAVAIL + 0, T_AVAIL)
         self.common_aus(CFG_QAVAIL + 4, 0)
-        self.common_aus(CFG_QSELECT, 1 | (8 << 16))   # Queue 1, Kappe 8
         self.common_aus(CFG_QUSED + 0, T_USED)
         self.common_aus(CFG_QUSED + 4, 0)
         self.common_aus(CFG_QENABLE, 1 | (1 << 16))   # enable, notify 1

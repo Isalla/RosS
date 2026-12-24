@@ -459,6 +459,14 @@ pub mod vmcs_feld {
     /// waehrend der Auslieferung eines anderen Events eintraf.
     pub const AUSE_IDT_INFO: u32 = 0x0000_4408;
     pub const AUSE_QUALIFIK: u32 = 0x0000_6400;
+    /// Exit-GAST-PHYSIK — die bei EPT-Verletzung (Grund 48) und
+    /// EPT-Fehlanpassung (Grund 49) ausgelöste Gast-Adresse; der
+    /// MMIO-Zweig des Halters liest sie (M6-3b, docs/22 §M6-3).
+    pub const GAST_PHYSIK: u32 = 0x0000_2400;
+    /// Länge des ausgeloesten Befehls (M6-3 PIO): nur bei manchen
+    /// Ausstiegsgruenden gueltig — bei Grund 30 immer (2, 3 oder 7 Byte
+    /// fuer `in/out` mit Immediate- oder DX-Port).
+    pub const AUSE_BEFEHLESLAENGE: u32 = 0x0000_440c;
     // 32-Bit-Gast: Limits, Zugriffsbytes, Blockierung, Takt
     pub const GAST_ES_LIMIT: u32 = 0x0000_4800;
     pub const GAST_CS_LIMIT: u32 = 0x0000_4802;
@@ -535,6 +543,10 @@ pub struct Betrieb {
     pub saetze: crate::steuerungen::SteuerSaetze,
     /// EPT-Zeiger (`Ept::zeiger`).
     pub eptp: u64,
+    /// M6-3: die IO-Bitmap A — zwei Null-Seiten (B liegt auf A + 4096),
+    /// damit jedes `in`/`out` des Gasts zum Ausstieg Grund 30 wird und
+    /// Ross' Tongeraet es selbst beantwortet (docs/22 §M6-3).
+    pub io_bitmapa: u64,
     /// Gast-CR3 (`GastTafel::zeiger`), Eintritts-RIP und Stackspitze.
     pub gast_kr3: u64,
     pub gast_rip: u64,
@@ -633,6 +645,10 @@ pub fn fuellplan(
     p.schreibe(vmcs_feld::PREEMPTION_TAKT, b.preemption_wert as u64);
     // 64-Bit-Steuerung.
     p.schreibe(vmcs_feld::EPT_POINTER, b.eptp);
+    // M6-3: beide Bitmap-Seiten sind null — ueberwachte Ports sind alle
+    // Ports. Ohne gesetztes TRIEB-Bit ignoriert der Prozessor die Felder.
+    p.schreibe(vmcs_feld::IO_BITMAP_A, b.io_bitmapa);
+    p.schreibe(vmcs_feld::IO_BITMAP_B, b.io_bitmapa + 4096);
     p.schreibe(vmcs_feld::VMCS_LINK, u64::MAX);
     p.schreibe(vmcs_feld::GAST_PAT, b.gast_pat);
     p.schreibe(vmcs_feld::GAST_EFER, GAST_EFER_WERT);

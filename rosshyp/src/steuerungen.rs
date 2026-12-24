@@ -94,6 +94,13 @@ mod muster {
     pub const ZWEIT_UG: u32 = 1 << 7;
     /// VM-exit: host address-space size (64-Bit-Wirt, Bit 9).
     pub const AUSE_WIRT_GROESSE: u32 = 1 << 9;
+    /// Use I/O bitmaps (processor-based, Bit 24 — vmx.h
+    /// `CPU_BASED_USE_IO_BITMAPS` = 0x0100_0000): mit zwei Null-Seiten
+    /// als Bitmap A/B wird jedes `in`/`out` der Gast-CPU zum Ausstieg
+    /// Grund 30 — Ross beantwortet die Ports seines Tongeräts selbst,
+    /// kein Gast-Zugriff erreicht je die virtualisierte Chipgruppe
+    /// (M6-3, docs/22 §M6-3).
+    pub const TRIEB_IO_BITMAPS: u32 = 1 << 24;
     /// VM-exit: IA32_PAT und IA32_EFER laden (Bits 19/21).
     pub const AUSE_PAT_LADEN: u32 = 1 << 19;
     pub const AUSE_EFER_LADEN: u32 = 1 << 21;
@@ -145,13 +152,29 @@ impl SteuerSaetze {
             }
             Err(f) => return Err(f),
         };
-        let wunsch = muster::TRIEB_ZWEIT_AKTIV | muster::TRIEB_HLT;
-        let trieb = match trieb_ziel.setze(wunsch) {
-            Ok(v) => v,
-            Err(SteuerGrund::Verboten(verbot)) if verbot & muster::TRIEB_HLT != 0 => {
-                trieb_ziel.setze(muster::TRIEB_ZWEIT_AKTIV)?
+        // M6-3b: HLT-Ausstieg und IO-Bitmap als Wünsche, bitgenau. Wo der
+        // Wirt sie erlaubt (natives Blech, und auch der verschachtelte
+        // Nachweis-Rechner — gemessene Erlaubnisseite 0xFFF9_FFFE von
+        // 0x48E traegt beide Bits), wird jedes `in`/`out` zum Ausstieg:
+        // der Kaefig ist dicht und der Herzschlag gastfreundlich. Was der
+        // Wirt verweigert, darf Ross nicht erzwingen — es faellt einzeln
+        // weg, nicht der ganze Wunschzettel. Der Tonblob haengt seit
+        // M6-3b an keiner E/A mehr: sein Geraet wohnt auf MMIO (GPA-Loch
+        // in der EPT, EPT-Verletzung Grund 48, docs/22 §M6-3) — wo die
+        // Bitmap faellt, antwortet Ross still, aber der Kaefig bleibt
+        // fur den Blob doch geschlossen: ohne EPT-Pfad fuehrt kein Weg
+        // zum Geraet.
+        const WUNSCH: u32 =
+            muster::TRIEB_ZWEIT_AKTIV | muster::TRIEB_HLT | muster::TRIEB_IO_BITMAPS;
+        let mut trieb_wunsch = WUNSCH;
+        let trieb = loop {
+            match trieb_ziel.setze(trieb_wunsch) {
+                Ok(v) => break v,
+                Err(SteuerGrund::Verboten(verbot)) if verbot & trieb_wunsch != 0 => {
+                    trieb_wunsch &= !verbot;
+                }
+                Err(f) => return Err(f),
             }
-            Err(f) => return Err(f),
         };
 
         let ause = SteuerZiel::zerlege(ause_msr)

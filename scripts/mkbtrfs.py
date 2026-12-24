@@ -100,6 +100,12 @@ else:
     DISK_GROESSE = 3 * 1024 * 1024
 W1 = 1 << 20
 W2 = 2 << 20
+# Der Gast-Blob wohnt als REG-Extent im DATA-Chunk bei W2 — hinter der
+# MODELLE-Flaeche, frei von allen andern. Inline kann ein 32-KiB-Blob
+# nicht: Ein Blatt fasst nur nodesize Bytes, und ein wachsender Block
+# verschobaefe das ganze Bild (der csum-Test wuerde es verraten — darum
+# prueft baum_bauen die Kapazitaet jetzt hart).
+GAST_AB = W2 + 128 * SEKTOREN
 
 # Feste, aber ehrliche Kennungen.
 FSID = bytes(range(16))
@@ -242,6 +248,11 @@ def baum_bauen(eintraege, ebene: int) -> bytearray:
         struct.pack_into("<I", block, wo + 21, len(daten))
         block[daten_an + versatz : daten_an + versatz + len(daten)] = daten
         versatz += len(daten)
+    if len(block) != KNOTEN:
+        sys.exit(
+            f"Blatt-Ueberlauf: {n} Eintraege brauchen {len(block)} Byte "
+            f"(Knoten {KNOTEN}) — ein Baum braucht jetzt mehrere Blaetter"
+        )
     return block
 
 
@@ -283,12 +294,21 @@ TON = ton_wav()
 import mkmjpeg  # noqa: E402
 
 # M6-1b: der Ross-Demo-Gast (scripts/mkguest.py) — ein flaches
-# 64-Bit-Langmode-Binärbild, das der Zweitbau hier als Inline-Datei
-# /guest.bin (Inode 272) ins Bild webt. Der Kernel liest es ueber den
-# geprüften rossbtrfs-Weg und schlägt es auf ein eigenes Blatt.
+# 64-Bit-Langmode-Binärbild, das der Zweitbau hier als REG-Extent
+# /guest.bin (Inode 272) bei GAST_AB ins Bild webt. Der Kernel liest es
+# ueber den geprüften rossbtrfs-Weg (csum-geprüft wie login.wav) und
+# schlägt es auf ein eigenes Blatt.
 import mkguest  # noqa: E402
 
 GAST = mkguest.bau()
+GAST_LEN = (len(GAST) + SEKTOREN - 1) // SEKTOREN * SEKTOREN
+GAST_GEPOLSTERT = GAST + bytes(GAST_LEN - len(GAST))
+GAST_CSUMS = b"".join(
+    struct.pack("<I", crc32c(GAST_GEPOLSTERT[s : s + SEKTOREN]))
+    for s in range(0, GAST_LEN, SEKTOREN)
+)
+if GAST_AB + GAST_LEN > W2 + (1 << 20):
+    sys.exit("guest.bin: Extent reicht ueber den DATA-Chunk bei W2")
 
 FILM = [mkmjpeg.jpeg(64, 48, mkmjpeg.balken(i * 8, 64, 48)) for i in range(3)]
 
@@ -363,7 +383,7 @@ fs_eintraege = [
     ((260, T_EXTENT_DATA, 0), file_extent_inline(TIEF)),
     ((272, T_INODE, 0), inode(S_IFREG | 0o644, len(GAST), 1)),
     ((272, T_INODE_REF, 256), inode_ref(13, b"guest.bin")),
-    ((272, T_EXTENT_DATA, 0), file_extent_inline(GAST)),
+    ((272, T_EXTENT_DATA, 0), file_extent_reg(GAST_AB, len(GAST))),
 ]
 
 chunk_eintraege = [
@@ -373,6 +393,9 @@ chunk_eintraege = [
 
 csum_eintraege = [
     ((7, T_EXTENT_CSUM, W2), struct.pack("<I", crc32c(DATEN_MUSTER))),
+    # guest.bin: ein Csum-Stein, eine Pruefsumme je Sektor — derselbe
+    # gepruefte Weg wie bei login.wav.
+    ((7, T_EXTENT_CSUM, GAST_AB), GAST_CSUMS),
 ]
 
 if LOGIN is not None:
@@ -590,8 +613,8 @@ if MODELLE:
     MINIGGUF = mini_bild()
     MODELLE_LEN = (len(MINIGGUF) + SEKTOREN - 1) // SEKTOREN * SEKTOREN
     MODELLE_DATEN = MINIGGUF + bytes(MODELLE_LEN - len(MINIGGUF))
-    if W4 + MODELLE_LEN > (W3 if LOGIN is not None else DISK_GROESSE):
-        sys.exit("--modelle: Modell-Extent reicht ueber die Bildgrenze")
+    if W4 + MODELLE_LEN > min(GAST_AB, W3 if LOGIN is not None else DISK_GROESSE):
+        sys.exit("--modelle: Modell-Extent reicht ueber die Bild- oder die guest.bin-Grenze")
     # Ein Csum-Stein wie bei login.wav: eine Pruefsumme je Sektor.
     MODELLE_CSUMS = b"".join(
         struct.pack("<I", crc32c(MODELLE_DATEN[s : s + SEKTOREN]))
@@ -628,6 +651,7 @@ root_eintraege = [
 # -------------------------------------------------------------------- Bild
 bild = bytearray(DISK_GROESSE)
 bild[W2 : W2 + SEKTOREN] = DATEN_MUSTER
+bild[GAST_AB : GAST_AB + GAST_LEN] = GAST_GEPOLSTERT
 if LOGIN is not None:
     bild[W3 : W3 + LOGIN_LEN] = LOGIN_GEPOLSTERT
 if MODELLE:
@@ -659,7 +683,7 @@ struct.pack_into("<Q", sb, 72, 1)  # generation
 struct.pack_into("<Q", sb, 80, W1 + 1 * KNOTEN)  # root (Root-Baum)
 struct.pack_into("<Q", sb, 88, W1 + 0 * KNOTEN)  # chunk_root
 struct.pack_into("<Q", sb, 112, DISK_GROESSE)  # total_bytes
-struct.pack_into("<Q", sb, 120, SB_SIZE + 4 * KNOTEN + SEKTOREN + LOGIN_LEN + (MODELLE_LEN if MODELLE else 0))  # bytes_used
+struct.pack_into("<Q", sb, 120, SB_SIZE + 4 * KNOTEN + SEKTOREN + GAST_LEN + LOGIN_LEN + (MODELLE_LEN if MODELLE else 0))  # bytes_used
 struct.pack_into("<Q", sb, 128, 6)  # root_dir_objectid
 struct.pack_into("<Q", sb, 136, 1)  # num_devices
 struct.pack_into("<I", sb, 144, SEKTOREN)  # sectorsize
