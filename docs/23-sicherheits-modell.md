@@ -355,7 +355,7 @@ Der Gast erhält einen **neuen Pfad nach draußen**: Port-Ein- und
   Wirtsspeicher mit Tonschlangen füllen. M6-3 hat einen einzigen
   ehrlichen Brief; die Begrenzung auf eine feste Sammelkappe gehört
   nachgeholt, bevor mehrere Gast-Töne vorgesehen sind (Verfeinerung,
-  kein Blocker für den Beweislauf).
+  kein Blocker für den Beweislauf). → **in M6-5 geschlossen** (F2).
 
 ### Prüfung M6-3b (2026-12-24) — Umstieg von E/A auf MMIO
 
@@ -431,4 +431,81 @@ HTTP-Antwort-Leser (`rossnet::http`), der Wolke-Härter
 - **Offene, benannte Lücke (Erbe, kein Rückfall):** wie in M6-3
   notiert sammelt der Ton-Pfad PCM ohne Sammelkappe; die
   Cloud-Pfade haben ihre Kappen. Die Ton-Verfeinerung bleibt
-  ausstehend.
+  ausstehend. → **in M6-5 geschlossen** (F2).
+
+### Prüfung M6-5 (2026-12-24) — Tor M6: Audit des ganzen M6-Zuwachses
+
+Umfang: das Ton-Gerät, `vmcs`/`gasttafel`, die Kernel-M6-Pfade
+(`ept.rs`, `post.rs`, `gast_versuch`, `ton_ernte`, Trampolin) und die
+Bau-Skripte (`mkguest.py`, `mkbtrfs.py`, `cloudserver.py`). Leitfrage
+wie im Drohmodell: **der Gast ist der Angreifer** — jede gastgesetzte
+Länge, Adresse und jeder Index braucht Kappe oder nachprüfende
+Arithmetik. Die Funde tragen hier die Nummern F1–F9 (nicht die der
+Impfungen V1–V9). Der Notify-Pfad läuft in VMX-Root aus der Root
+heraus — was dort looppt oder panics, **blockiert den Wirt**, nicht
+nur den Gast; darum sind F1/F2/F4/F5 kritisch bzw. ernst.
+
+- **F1, behoben (kritisch):** `verarbeite` folgte blind dem
+  gastgesetzten `avail.idx` — `while einlass != avail_idx` ohne
+  Iterationskappe. Ein Gast, der `avail.idx` auf 0xFFFF stellt, trieb
+  den Wirt 65 535 Runden je Notify. Jetzt: harte Kappe — eine Runde
+  pro Platz, den der Ring hat (`groesse` ≤ `SCHLANGEN_KAPPE`); die
+  nächste Notify nimmt die folgenden Abgaben ab. Goldprobe:
+  `avail_zaehler_auf_max_laeuft_an_der_ringkappe`.
+- **F2, behoben (kritisch):** `ton_sammle` scannte bis zur
+  gastangesagten Länge (u32, bis 4 GiB) — die `TON_KAPPE` begrenzte
+  nur das **Kopieren**, nicht das **Scannen**; jeder Block kostete
+  einen Gastspeicher-Lesezugriff durchs VM. Jetzt: der Scan endet am
+  Pufferbudget (Restkappe + Kopf), ein voller Puffer nimmt nichts mehr
+  auf. Damit ist auch die seit M6-3 als „offen, benannt" mitgeführte
+  Sammelkappen-Lücke **geschlossen**. Goldprobe:
+  `riesige_descriptorlaenge_brennt_nicht`.
+- **F4, behoben (Grenze → Pflicht):** das Gerät zusagte „Schlangen-
+  größe ≤ 8" (Kommentar), erzwungen wurde nirgends nichts — ein Gast
+  schrieb 60 000 und machte die Kettenkappe (`idx < groesse`) zum
+  Schmuck. Jetzt: `SCHLANGEN_KAPPE = 8` wird beim `queue_size`-Schreiben
+  durchgesetzt, größere Angaben behalten die alte Größe. Goldprobe:
+  `riesige_schlangengroesse_wird_abgewiesen`.
+- **F5, behoben (ernst):** rohe `+`/`*` an gastgesetzten Basen
+  (`treiber + 2`, `desc + idx·16`, `geraet + 4 + …`, `adr + hier`) —
+  im Debug-Profil wirft der Überlauf ein Panic in der Root, im
+  Release-Profil rechnet er um und tippt stumm an eine andere
+  Fensterstelle. Jetzt: `checked_add`/`checked_mul` an allen diesen
+  Stellen; Umbruch bedeutet ruhigen Abbruch, nie Fehlzugriff.
+  Zähler (`ctrl_anzahl`, `tx_anzahl`) `saturating_add` statt `+=`.
+  Goldprobe: `zeiger_am_u64_rahmen_ohne_uberlauf`.
+- **F3, benannt (theoretisch, kein Pflichtfix):** die Descriptor-Kette
+  folgt dem gastgesetzten `next`-Zeiger; Zyklen sind durch die doppelte
+  Kappe (`schritte ≤ 64`, `idx < groesse`) gefangen und kosten nur
+  Wiederhol-Lesungen, keine Schreibungen über die Kappen hinaus.
+- **F6, benannt (theoretisch, Protokoll-Ebene):** der Gast kann
+  `avail.idx` zurückdrehen; der Einlass-Stand des Geräts und die
+  Gast-Ansicht laufen dann auseinander. Betroffen ist ausschließlich der eigene Ring des
+  Gastes — der Wirt bleibt durch F1-Kappe und Fensterbegrenzung
+  beherrschbar.
+- **F7, gehärtet (vmcs, theoretisch):** `Plan::schreibe` verwarf bei
+  Überlauf (`PLAN_MAX`) still Felder — die Vorprüfung meldete danach
+  nur das Fehlen einzelner Pflichtfelder, nicht den Grund. Jetzt setzt
+  die Verwerfung einen Merker und die Vorprüfung nennt `PlanZuGross`.
+- **F8, gehärtet (vmcs, theoretisch):** `io_bitmapa + 4096` (zweite
+  Bitmap-Seite) konnte am Rahmen des Adressraums umbrechen — jetzt
+  `checked_add` mit Eigenmeldung `BitmapRahmen`.
+- **F9, geprüft gut (gasttafel):** die Randarithmetik von
+  `baue`/`stufe_fuer` ist rahmen- und seitenfest (Indexgrenzen gegen
+  `rahmen_anzahl`/`pdpt_seiten` nachgerechnet, Rücklesepfad guarded);
+  kein Fund.
+- **Kernel-Seite, geprüft gut:** `ept.rs` (Grenzchecks vor Indizes,
+  `ZuViel`-Deckel), `post.rs` (Kapseln mit `get`/`get_mut`),
+  `gast_versuch` (Blob-Plausibilität, Seitenanzahl-Checks vor
+  `copy_nonoverlapping`, feste Stichprobenindizes), `datei_lesen`
+  mit 16-MiB-Kappe; die Skripte sind reine Dateischreiber ohne
+ Traversal- oder Exec-Pfad.
+- **Benannt, hingenommen (Qualität, kein Sicherheitspfad):** die
+  `ROSS_TON`-Ernte schreibt über `LETZTER_TON.write(...)` ohne das alte
+  `Vec` zu droppen — ein Leak je Wiederholung; tritt einmal pro Boot
+  auf.
+  Würde ein Nachholen mehrerer Töne kommen, gehört dort ein `replace`
+  hin.
+
+Tor-Stand nachher: 558 Tests grün (4 neue Audit-Goldproben), `cargo
+fmt`/Clippy rein im Workspace und auf der EFI-Seite, EFI-Bau erfolgreich.

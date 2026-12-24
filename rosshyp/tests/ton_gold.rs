@@ -408,3 +408,110 @@ fn mmio_grenzen_antworten_nicht() {
         .mmio(&mut r, GERAET_BASIS + GERAET_LEN - 4, true, 0)
         .is_some());
 }
+
+// ——— M6-5-Audit: der Gast als Angreifer (Funde F1/F2/F4/F5, docs/23) ———
+
+/// Geraet hochfahren und beide Queues scharf machen (Handschlag wie oben).
+fn gast_an_gang(r: &mut Ram, ger: &mut VirtioTon) {
+    aus(ger, r, IO_BASIS + 0x14, 1, 1 | 2 | 8 | 4);
+    queue_eintragen(ger, r, 0, C_DESC as u32, C_AVAIL as u32, C_USED as u32);
+    queue_eintragen(ger, r, 1, T_DESC as u32, T_AVAIL as u32, T_USED as u32);
+}
+
+#[test]
+fn avail_zaehler_auf_max_laeuft_an_der_ringkappe() {
+    // Fund F1 (behooben): ein Gast, der `avail.idx` auf 0xFFFF setzt, darf
+    // die Abarbeitung nicht 65535 Runden treiben — sie endet nach
+    // `groesse` Eintraegen (der Ring hat nicht mehr Plaetze).
+    let mut r = Ram::neu();
+    let mut ger = VirtioTon::neu();
+    gast_an_gang(&mut r, &mut ger);
+    // Ein gueltiger Kopf (Descriptor 0, unlesbare Kette bricht schnell ab).
+    desc(&mut r, C_DESC, 0, 0xFFFF_FFFF, 0, 0, 0);
+    r.set16(C_AVAIL + 2, 0xFFFF); // avail.idx = 65535 — der Freilauf-Wunsch
+    aus(&mut ger, &mut r, NOTIFY_BASIS, 2, 0); // Notify auf controlq
+                                               // Hoechstens `groesse` (8) Runden — die Anzahl bleibt im Rahmen.
+    assert!(
+        ger.ctrl_anzahl <= 8,
+        " Avail-Kappe greift nicht: {}",
+        ger.ctrl_anzahl
+    );
+}
+
+#[test]
+fn riesige_descriptorlaenge_brennt_nicht() {
+    // Fund F2 (behooben): ein Descriptor mit Laenge u32::MAX — der Scan
+    // endet am Pufferbudget, nicht an der angesagten Laenge; der gesammelte
+    // Strom bleibt unter der Kappe.
+    let mut r = Ram::neu();
+    let mut ger = VirtioTon::neu();
+    gast_an_gang(&mut r, &mut ger);
+    // txq-Kopf: ein Descriptor, lesbar, Laenge u32::MAX, Adresse im Feld.
+    desc(&mut r, T_DESC, 0, T_HDR as u32, u32::MAX, NEXT, 1);
+    desc(&mut r, T_DESC, 1, T_STATUS as u32, 4, SCHREIBBAR, 0);
+    for i in 0..0x9000 - T_HDR {
+        r.feld[T_HDR + i] = 0x41;
+    }
+    r.set16(T_AVAIL + 2, 1);
+    aus(&mut ger, &mut r, NOTIFY_BASIS + NOTIFY_MULT_PORT, 2, 1); // Notify auf txq (Queue 1)
+    assert!(
+        ger.gast_ton().len() <= 0x8000,
+        "Ton ueber der Kappe: {}",
+        ger.gast_ton().len()
+    );
+    assert_eq!(ger.tx_anzahl, 1);
+}
+
+#[test]
+fn riesige_schlangengroesse_wird_abgewiesen() {
+    // Fund F4 (behooben): die Zusage „Groesse ≤ 8" ist jetzt Pflicht —
+    // wer 9 oder 60000 anschreibt, bekommt die alte Groesse zurueck und
+    // die Kappe der Kettenpruefung bleibt Zahn, nicht Schmuck.
+    let mut r = Ram::neu();
+    let mut ger = VirtioTon::neu();
+    aus(&mut ger, &mut r, IO_BASIS + 0x14, 1, 1 | 2 | 8 | 4);
+    // Queue 0: erst die erlaubte 8, dann der Versuch mit 9 — bleibt bei 8.
+    queue_eintragen(
+        &mut ger,
+        &mut r,
+        0,
+        C_DESC as u32,
+        C_AVAIL as u32,
+        C_USED as u32,
+    );
+    aus(&mut ger, &mut r, IO_BASIS + 0x18, 2, 9);
+    assert_eq!(
+        ein(&mut ger, &mut r, IO_BASIS + 0x18, 2),
+        8,
+        "Kappe 8 haelt"
+    );
+    // Und 0x10000 als u16-angeschnittene 0: 0 ist erlaubt (Queue zu).
+    aus(&mut ger, &mut r, IO_BASIS + 0x16, 2, 1); // Queue 1 waehlen
+    aus(&mut ger, &mut r, IO_BASIS + 0x18, 2, 60_000);
+    assert_eq!(
+        ein(&mut ger, &mut r, IO_BASIS + 0x18, 2),
+        0,
+        "unbeschrieben bleibt 0"
+    );
+    assert!(ger.groesste_schlange <= 8);
+}
+
+#[test]
+fn zeiger_am_u64_rahmen_ohne_uberlauf() {
+    // Fund F5 (behooben): Queue-Zeiger nahe u64::MAX — die Additionen an
+    // gastgesetzten Basen stoessen nicht um (Debug-Profil: kein Panic),
+    // sie schlagen als Lesefehl fehl und die Abarbeitung endet ruhig.
+    let mut r = Ram::neu();
+    let mut ger = VirtioTon::neu();
+    aus(&mut ger, &mut r, IO_BASIS + 0x14, 1, 1 | 2 | 8 | 4);
+    // controlq an den Rahmen gestellt: treiber = MAX-1, damit +2 ueberlaeuft.
+    aus(&mut ger, &mut r, IO_BASIS + 0x16, 2, 0);
+    aus(&mut ger, &mut r, IO_BASIS + 0x18, 2, 8);
+    aus(&mut ger, &mut r, IO_BASIS + 0x20, 8, u64::MAX); // desc
+    aus(&mut ger, &mut r, IO_BASIS + 0x28, 8, u64::MAX - 1); // treiber
+    aus(&mut ger, &mut r, IO_BASIS + 0x30, 8, u64::MAX - 3); // geraet
+    aus(&mut ger, &mut r, IO_BASIS + 0x1C, 2, 1);
+    // Kein Panic, keine Antwort — der Zugriff liegt jenseits des Rahmens.
+    aus(&mut ger, &mut r, NOTIFY_BASIS, 2, 0);
+    assert_eq!(ger.ctrl_anzahl, 0);
+}

@@ -196,6 +196,10 @@ pub const PLAN_MAX: usize = 128;
 pub struct Plan {
     schlitze: [(u32, u64); PLAN_MAX],
     anzahl: usize,
+    /// Setzt sich, wenn eine Schreibung wegen Plan-Überlauf verworfen
+    /// wurde. Die Vorprüfung meldet es als `PlanZuGross` — kein Feld
+    /// darf verschwinden, ohne dass der Einlass sich benennt (M6-5).
+    ueberlauf: bool,
 }
 
 /// Vorprüfung des geplanten VM-Eintrags: findet jeden Verstoß gegen die
@@ -245,6 +249,12 @@ pub enum EingangsGrund {
     GastK0Unmoeglich,
     /// Kein CR4-Wert erfüllt die Rastung und den Gast-Wunsch zugleich.
     GastK4Unmoeglich,
+    /// Der Füllplan hätte `PLAN_MAX` Schlitze überragt — Schreibungen
+    /// wurden verworfen, der Einlass ist unvollständig (M6-5).
+    PlanZuGross,
+    /// Die zweite Bitmap-Seite (`io_bitmapa + 4096`) überragt den
+    /// Zahlenrahmen — die Allokation liegt am Ende des Adressraums.
+    BitmapRahmen,
 }
 
 impl Plan {
@@ -252,10 +262,12 @@ impl Plan {
         Plan {
             schlitze: [(0, 0); PLAN_MAX],
             anzahl: 0,
+            ueberlauf: false,
         }
     }
 
     /// Feld schreiben (überschreibt den früheren Wert, wenn vorhanden).
+    /// Bei Überlauf wird die Schreibung verworfen und der Merker gesetzt.
     pub fn schreibe(&mut self, kodierung: u32, wert: u64) -> bool {
         for (k, v) in self.schlitze[..self.anzahl].iter_mut() {
             if *k == kodierung {
@@ -264,6 +276,7 @@ impl Plan {
             }
         }
         if self.anzahl >= PLAN_MAX {
+            self.ueberlauf = true;
             return false;
         }
         self.schlitze[self.anzahl] = (kodierung, wert);
@@ -284,6 +297,9 @@ impl Plan {
 
     /// Die Einrittspflichten des Ross-Gastes (IA-32e mit EPT).
     pub fn pruefe_eingang(&self) -> Result<(), EingangsGrund> {
+        if self.ueberlauf {
+            return Err(EingangsGrund::PlanZuGross);
+        }
         for pflicht in [
             vmcs_feld::NADEL_STEUER,
             vmcs_feld::TRIEB_STEUER,
@@ -648,7 +664,11 @@ pub fn fuellplan(
     // M6-3: beide Bitmap-Seiten sind null — ueberwachte Ports sind alle
     // Ports. Ohne gesetztes TRIEB-Bit ignoriert der Prozessor die Felder.
     p.schreibe(vmcs_feld::IO_BITMAP_A, b.io_bitmapa);
-    p.schreibe(vmcs_feld::IO_BITMAP_B, b.io_bitmapa + 4096);
+    let io_bitmap_b = b
+        .io_bitmapa
+        .checked_add(4096)
+        .ok_or(EingangsGrund::BitmapRahmen)?;
+    p.schreibe(vmcs_feld::IO_BITMAP_B, io_bitmap_b);
     p.schreibe(vmcs_feld::VMCS_LINK, u64::MAX);
     p.schreibe(vmcs_feld::GAST_PAT, b.gast_pat);
     p.schreibe(vmcs_feld::GAST_EFER, GAST_EFER_WERT);

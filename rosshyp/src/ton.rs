@@ -91,6 +91,10 @@ const CTRL_ANTWORT: u32 = 12;
 
 /// Obergrenze des gesammelten Gast-PCMs (2 × 9600 Proben à 2 B mit Raum).
 pub const TON_KAPPE: usize = 0x8000;
+/// Gerätezusage (Modulvertrag): eine Schlange hat höchstens diese Größe.
+/// Ein Gast, der mehr anschreibt, bekommt die Abweisung — die Ring- und
+/// Kettenkappen des Geräts rechnen mit diesem Deckel (M6-5-Audit).
+pub const SCHLANGEN_KAPPE: u16 = 8;
 
 /// Der Gastspeicher, wie der Wirt ihn sieht: 1:1, Gast-Physik = Wirt-Physik.
 /// Ein Zugriff außerhalb des zugänglichen Bereichs schlägt fehl (`false`) und
@@ -406,9 +410,13 @@ impl VirtioTon {
                     let neu =
                         (alt & !(0xFFFF << (8 * (ab - 0x18)))) | ((b as u32) << (8 * (ab - 0x18)));
                     let groesse = (neu & 0xFFFF) as u16;
-                    self.schlangen[q].groesse = groesse;
-                    if groesse > self.groesste_schlange {
-                        self.groesste_schlange = groesse;
+                    // Gerätezusage: Größe ≤ 8 — wer mehr anschreibt,
+                    // behält die alte Größe (Ross haelt an, M6-5).
+                    if groesse <= SCHLANGEN_KAPPE {
+                        self.schlangen[q].groesse = groesse;
+                        if groesse > self.groesste_schlange {
+                            self.groesste_schlange = groesse;
+                        }
                     }
                 }
             }
@@ -474,20 +482,35 @@ impl VirtioTon {
 
     // --- Ring-Abarbeitung ----------------------------------------------------
 
-    /// Verarbeitet alle bereitliegenden Avail-Einträge der Schlange `nr`.
+    /// Verarbeitet bereitliegende Avail-Einträge der Schlange `nr` — höchstens
+    /// so viele, wie der Ring fassen kann (M6-5-Audit: kein Freilauf bis
+    /// `avail.idx`, kein Überlauf an gastgesetzten Zeigern).
     fn verarbeite(&mut self, m: &mut impl Speicher, nr: usize) {
         let s = self.schlangen[nr];
         if !s.scharf || s.groesse == 0 {
             return;
         }
-        let avail_idx = match r_u16(m, s.treiber + 2) {
+        let avail_idx = match s.treiber.checked_add(2).and_then(|ort| r_u16(m, ort)) {
             Some(v) => v,
             None => return,
         };
-        // Kein Interrupt: wir schieben used.idx selbst hoch.
-        while s_einlass(self, nr) != avail_idx {
+        // Kein Interrupt: wir schieben used.idx selbst hoch. Der Avail-Ring
+        // hat genau `groesse` Plätze — mehr neue Einträge kann der Gast je
+        // Notify nicht legen, ohne Unverbrauchttes zu überschreiben. Darum
+        // läuft diese Schleife höchstens `groesse` Runden (≤ SCHLANGEN_KAPPE);
+        // die nächste Notify nimmt die folgenden ab.
+        for _ in 0..s.groesse {
+            if s_einlass(self, nr) == avail_idx {
+                break;
+            }
             let einlass = self.schlangen[nr].einlass;
-            let ring = s.treiber + 4 + (einlass % s.groesse) as u64 * 2;
+            let Some(ring) = s
+                .treiber
+                .checked_add(4)
+                .and_then(|g| g.checked_add((einlass % s.groesse) as u64 * 2))
+            else {
+                break;
+            };
             let kopf = match r_u16(m, ring) {
                 Some(v) => v,
                 None => break,
@@ -499,12 +522,22 @@ impl VirtioTon {
             };
             // Used-Eintrag: {id: u32, len: u32}; dann used.idx++.
             let benutzt = self.schlangen[nr].benutzt;
-            let e = s.geraet + 4 + (benutzt % s.groesse) as u64 * 8;
+            let Some(e) = s
+                .geraet
+                .checked_add(4)
+                .and_then(|g| g.checked_add((benutzt % s.groesse) as u64 * 8))
+            else {
+                break;
+            };
             if w_u32(m, e, kopf as u32) {
-                let _ = w_u32(m, e + 4, geschrieben);
+                if let Some(ort) = e.checked_add(4) {
+                    let _ = w_u32(m, ort, geschrieben);
+                }
             }
             self.schlangen[nr].benutzt = benutzt.wrapping_add(1);
-            let _ = w_u16(m, s.geraet + 2, self.schlangen[nr].benutzt);
+            if let Some(ort) = s.geraet.checked_add(2) {
+                let _ = w_u16(m, ort, self.schlangen[nr].benutzt);
+            }
             self.schlangen[nr].einlass = einlass.wrapping_add(1);
         }
     }
@@ -513,7 +546,7 @@ impl VirtioTon {
     /// in den ersten schreibbaren Descriptor. Rückgabe = geschriebene Bytes.
     fn control_kette(&mut self, m: &mut impl Speicher, s: Schlange, kopf: u16) -> u32 {
         let (code, antwort) = self.kette_lesbar(m, s, kopf, true);
-        self.ctrl_anzahl += 1;
+        self.ctrl_anzahl = self.ctrl_anzahl.saturating_add(1);
         self.letzter_ctrl = code;
         let status = if (PCM_INFO..=PCM_OBER).contains(&code) {
             S_OK
@@ -544,7 +577,7 @@ impl VirtioTon {
     /// Status (4 B) in den ersten schreibbaren Descriptor schreiben.
     fn tx_kette(&mut self, m: &mut impl Speicher, s: Schlange, kopf: u16) -> u32 {
         let (_, antwort) = self.kette_lesbar(m, s, kopf, false);
-        self.tx_anzahl += 1;
+        self.tx_anzahl = self.tx_anzahl.saturating_add(1);
         let Some(adr) = antwort else {
             return 0;
         };
@@ -581,11 +614,17 @@ impl VirtioTon {
             if schritt > 64 || idx >= s.groesse {
                 break;
             }
-            let d = s.desc + idx as u64 * 16;
+            let Some(d) = s.desc.checked_add(idx as u64 * 16) else {
+                break;
+            };
             let Some(adr) = r_u64(m, d) else { break };
-            let Some(len) = r_u32(m, d + 8) else { break };
-            let Some(flags) = r_u16(m, d + 12) else { break };
-            let naechst = r_u16(m, d + 14).unwrap_or(0);
+            let Some(len) = d.checked_add(8).and_then(|ort| r_u32(m, ort)) else {
+                break;
+            };
+            let Some(flags) = d.checked_add(12).and_then(|ort| r_u16(m, ort)) else {
+                break;
+            };
+            let naechst = d.checked_add(14).and_then(|ort| r_u16(m, ort)).unwrap_or(0);
             if flags & F_SCHREIBBAR != 0 {
                 if antwort.is_none() {
                     antwort = Some((adr, len));
@@ -612,12 +651,24 @@ impl VirtioTon {
     /// Überträgt die lesbaren Bytes eines Descriptors in den Ton-Puffer,
     /// wobei die ersten `TX_KOPF` Byte des Briefs als Kopf gelten und
     /// übersprungen werden. `pos` ist der fortlaufende Stand der Köpfe.
+    /// M6-5-Audit: abgescannt wird höchstens so viel, wie der Puffer noch
+    /// fassen kann — eine vom Gast angesagte Länge darüber hinaus würde nie
+    /// in den Ton passen und costet nur VM-Ausstiege. Voller Puffer nimmt
+    /// nichts mehr auf.
     fn ton_sammle(&mut self, m: &impl Speicher, adr: u64, len: u32, pos: &mut u32) {
+        if self.ton.len() == TON_KAPPE {
+            return;
+        }
+        let budget = (TON_KAPPE - self.ton.len()) as u32 + TX_KOPF;
+        let len = len.min(budget);
         let mut hier = 0u32;
         while hier < len {
             let brocken = (len - hier).min(256) as usize;
             let mut p = [0u8; 256];
-            if !m.lese(adr + hier as u64, &mut p[..brocken]) {
+            let Some(ort) = adr.checked_add(hier as u64) else {
+                break;
+            };
+            if !m.lese(ort, &mut p[..brocken]) {
                 break;
             }
             let von = if *pos < TX_KOPF {

@@ -87,7 +87,7 @@ Antrag (M7/V2). Der Volltrieb nennt die Maschine ehrlich beim Namen.
 | M6-2b ✅ | **Compositor-Vollbildkarte** mit Hotkey zurück (§102): F12 (2026-12-23, Beweisstation bestanden) | Gast-Streifen am Screenshot-Pixel (Blau (10,10), Gelb (10,300)), Rückweg am Desktop-Gold (40,40) |
 | M6-3 ✅ | **Gast-Audio**: virtio-sound-Nachbau (MMIO-Fenster bei `0xE000_0000`, EPT-Loch, Exit-Grund 48), Treiber im Demo-Gast, PCM → `audio`-Port → HDA (M6-3b: Umstieg von E/A auf MMIO, s. u.; Beweisstation 2026-12-24 bestanden) | Beweiszeile `Gast-Ton: Wiedergabe rollt — LPIB …, Umlaeufe 9, 43008 B verzehrt` plus externe Sonde: 440-Hz-Restanteil 0.022 in `probe.wav` |
 | M6-4 ✅ | **Cloud-Modul**: HTTP-Ordnermount im Explorer über rossnet (TCP-Kläger + HTTP-Antwort-Leser, Beweislauf 2026-12-24 bestanden) | Beweiszeilen `/Wolke gemontert — 2 Eintraege …`, `/probe.jpg — 1281 Bytes … dekodiert zu 160x120`, Pixel-Wiederkunft 25/25; rotes Wirtsbild am Screenshot |
-| M6-5 ⏳ | **Tor M6** (§13) | Audit, README, Docs |
+| M6-5 ✅ | **Tor M6** (§13): Sicherheits-/Bug-Audit des ganzen M6-Zuwachses (2026-12-24) — 9 Funde in docs/23, davon 4 gast-reichbare (F1 Avail-Freilauf, F2 Riesen-Scan, F4 Schlangengrößen-Zusage, F5 Umbruch-Rechnerei) behoben und je mit Goldprobe belegt; `vmcs` gehärtet (`PlanZuGross`, `BitmapRahmen`); 558 Tests grün, fmt/Clippy/EFI rein | Funde F1–F9 in docs/23 „Prüfung M6-5"; Goldproben in `rosshyp/tests/ton_gold.rs`/`vmcs_gold.rs` |
 
 ## M6-1a — Beweis und Lehren des Sonde-Laufs (2026-12-20)
 

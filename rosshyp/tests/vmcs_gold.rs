@@ -62,6 +62,8 @@ fn plan_ueberschreibt_und_zaehlt() {
     }
     assert!(!q.schreibe(0x6FFF_FFFF, 1), "kein Platz mehr");
     assert_eq!(q.eintraege().len(), PLAN_MAX);
+    // M6-5: die verworfene Schreibung meldet sich in der Vorpruefung.
+    assert_eq!(q.pruefe_eingang(), Err(EingangsGrund::PlanZuGross));
 }
 
 #[test]
