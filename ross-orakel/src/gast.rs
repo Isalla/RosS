@@ -79,6 +79,10 @@ pub struct Gebiete {
     pub fenster: Gebiet,
     /// Das Bild, in das der Gast malen darf.
     pub bild: Gebiet,
+    /// Die eigenen Seiten des Gasts (M6-3): Codes, Ringe, Ton-Puffer —
+    /// beschriebbares Gebiet innerhalb des Gast-Blatts. `None` bei Gästen
+    /// ohne eigene Daten (der M6-2-Blob braucht keines).
+    pub daten: Option<Gebiet>,
     /// Vorbelegung des Fensters durch Ross: (Abstand im Fenster, Wert).
     /// Der Wirt legt vor dem Einlass Wörter ab (z. B. Schacht 5 mit der
     /// Bild-GPA); nur was hier steht, kann der Gast als Lesung kennen.
@@ -187,6 +191,15 @@ pub struct Bericht {
     pub gemalte_woerter: u64,
     /// Wörter, die ins Fenster (Postkasten/Brotkrumen) geschrieben wurden.
     pub fenster_woerter: u64,
+    /// Wörter, die in die eigenen Seiten (Ringe/Ton, M6-3) geschrieben wurden.
+    pub daten_woerter: u64,
+    /// Eingaben (`in`) vom Gerät.
+    pub io_ein: u64,
+    /// Ausgaben (`out`) an das Gerät.
+    pub io_aus: u64,
+    /// Lesezugriffe durch unbekannte Zeiger (M6-3: used-Listen) —
+    /// beobachtet, aber kein Ereignis: das EPT begrenzt den Gast.
+    pub unbekannte_lese: u64,
     /// Das letzte bekannte Schreibziel im Bild.
     pub letzte_bild_addresse: Option<u64>,
     /// `true`, wenn das Bild vom ersten Wort an lückenlos gemalt wurde.
@@ -213,7 +226,11 @@ impl Bericht {
                 Some(Ereignis::AusserhalbDerGebiete { .. }) => "Gast greift ins Nichts",
                 Some(Ereignis::SchrittGrenze { .. }) => "Gast schleift endlos",
                 Some(Ereignis::Herzschleife { .. }) if self.gemalte_woerter > 0 => {
-                    "Gast malt zu Ende und heartbeatet"
+                    if self.io_aus > 0 {
+                        "Gast malt, spricht zum Geraet und heartbeatet"
+                    } else {
+                        "Gast malt zu Ende und heartbeatet"
+                    }
                 }
                 _ => "Gast endet unentschieden",
             }
@@ -280,6 +297,10 @@ impl<'a> Laufer<'a> {
                 schritte: 0,
                 gemalte_woerter: 0,
                 fenster_woerter: 0,
+                daten_woerter: 0,
+                io_ein: 0,
+                io_aus: 0,
+                unbekannte_lese: 0,
                 letzte_bild_addresse: None,
                 lueckenlos: true,
                 palette_gelesen: false,
@@ -396,7 +417,19 @@ impl<'a> Laufer<'a> {
         let ip = self.ip;
         let schreibt = self.schreibt_wort(b);
         match self.zugriffs_adresse(b) {
-            None => self.ereignis(Ereignis::UnbekannterZugriff { ip }),
+            None => {
+                if schreibt {
+                    // Ein Schreibzugriff durch einen unbekannten Zeiger ist
+                    // nicht vorhersagbar — das muss gemeldet werden.
+                    self.ereignis(Ereignis::UnbekannterZugriff { ip });
+                } else {
+                    // Lesen durch einen unbekannten Zeiger (M6-3: der
+                    // used-Zeiger kommt per `in` vom Gerät) ist harmlos:
+                    // das EPT lässt den Gast ohnehin nur auf sein Blatt
+                    // und das Fenster. Wir zählen es nur.
+                    self.bericht.unbekannte_lese += 1;
+                }
+            }
             Some(adresse) => {
                 if !decoder::kanonisch(adresse) {
                     self.ereignis(Ereignis::NichtKanonisch { ip, adresse });
@@ -415,6 +448,11 @@ impl<'a> Laufer<'a> {
                 } else if self.gebiete.fenster.traegt_wort(adresse) {
                     if schreibt {
                         self.bericht.fenster_woerter += 1;
+                    }
+                } else if self.gebiete.daten.is_some_and(|d| d.traegt_wort(adresse)) {
+                    // Die eigenen Seiten des Gasts (Ringe, Ton, M6-3).
+                    if schreibt {
+                        self.bericht.daten_woerter += 1;
                     }
                 } else if adresse < self.code.len() as u64 {
                     if schreibt {
@@ -459,6 +497,17 @@ impl<'a> Laufer<'a> {
             }
             Semantik::System(name) => {
                 self.ereignis(Ereignis::Systemereignis { ip, name });
+                return true;
+            }
+            Semantik::EinAus(ist_in) => {
+                // Ein/Aus zum Gerät (M6-3): kein Speicherzugriff; der Wert
+                // eines `in` kommt vom Gerät und bleibt unbekannt.
+                if ist_in {
+                    self.setze(decoder::reg_nr::RAX, Wert::unw());
+                    self.bericht.io_ein += 1;
+                } else {
+                    self.bericht.io_aus += 1;
+                }
                 return true;
             }
             Semantik::Nichtdeterministisch => {

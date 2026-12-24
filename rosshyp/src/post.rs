@@ -27,6 +27,18 @@ pub mod schacht {
     /// Bild-Fensters ab; der Gast liest sie als einzige Kunde davon,
     /// wohin er malt (§22 M6-2, §23 V7: nur Fenster, die Ross zeigt).
     pub const GASTBILD: usize = 5;
+    /// 6: Ton-Kennung — der Gast legt hier `vendor | device << 16` aus
+    /// dem PCI-Kopf ab, wie er es über `0xCF8/0xCFC` selbst las (M6-3).
+    pub const TON_KENNUNG: usize = 6;
+    /// 7: Steuerqueue — das gepackte benutzte Wort der controlq:
+    /// Bit 0..15 `used.idx`, 16..47 `id`, 48..63 niedriges `len`.
+    pub const TON_CTRL: usize = 7;
+    /// 8: Tonqueue — dieselbe Packung für die txq.
+    pub const TON_TX: usize = 8;
+    /// 9: Steuer-Antwort — `code | status << 32` aus dem Antwortspeicher.
+    pub const TON_ANTWORT: usize = 9;
+    /// 10: Geräte-Status-Rücklesung nach `FEATURES_OK`.
+    pub const TON_STATUS: usize = 10;
 }
 
 /// Das Gast-Bild (M6-2): 640×512 px in 32 Bit BGRA — 1,25 MiB, Platz
@@ -98,8 +110,10 @@ pub struct Postkasten {
     schlitze: [u64; POST_SCHLITZE],
 }
 
-/// Schlitze eines Postkastens (56 Byte — gut kleiner als eine Seite).
-pub const POST_SCHLITZE: usize = 6;
+/// Schlitze eines Postkastens (96 Byte — gut kleiner als eine Seite).
+/// Sechs für den Briefverkehr (M6-1), einer fürs Gast-Bild (M6-2),
+/// fünf für die Ton-Belege des Gastes (M6-3).
+pub const POST_SCHLITZE: usize = 11;
 
 impl Default for Postkasten {
     fn default() -> Self {

@@ -307,3 +307,52 @@ dem laufenden Meilenstein an der Reihe sind — kein S-Paket überholt die
 Meilensteintafel). Das Meilenstein-Gate (§13) prüft von nun an zusätzlich
 gegen dieses Modell: jeder neue Pfad nennt, welche Impfungen ihn
 decken — oder benennt die Lücke ehrlich.
+
+## Prüfung Meilensteinarbeit (M6)
+
+### Prüfung M6-2b (2026-12-24) — Poll-Einheitenbug, Hotkey-Fund
+
+- **Einheitenbug behoben:** `POLL` ging von 100-ns-Schritten aus, `stall`
+  nimmt Mikrosekunden — drei Warteloops liefen ~10× zu lang. `POLL`
+  auf 10 000 gestellt; Beweislauf erneut bestanden. (Reine
+  Qualitätsprüfung, kein Angriffspfad: zu langes Warten ist kein Fehler,
+  der Sicherheit kostet.)
+- **Fund, benannt:** `ReadKeyStroke` liefert Modifikatoren nicht —
+  Sonde-Lauf benennt die Zustelltabelle; Hotkey auf F12 festgelegt.
+- Tor-Einlass und Blattgrenzen bleiben unverändert geprüft.
+
+### Prüfung M6-3 (2026-12-24) — der Gast spricht zum Gerät
+
+Der Gast erhält einen **neuen Pfad nach draußen**: Port-Ein- und
+-aus-Ausstiege (PIO). Abwehr, ehrlich nach §13-Muster:
+
+- **Port-Tor per IO-Bitmap:** der Gast darf nur `0xCF8`/`0xCFC`–`0xCFF`
+  und `0x6000`–`0x623F` berühren; jede andere Portzahl ist ein
+  Anhalt mit Portzahl im Laufbericht, kein Durchreichen an echte
+  Hardware. Ross fängt die PCI-Zugriffe selbst ab — es gibt keinen
+  Weg zu einem echten PCI-Gerät aus dem Gast.
+- **Fremdes PCI-Ziel liest `0xFF`:** Slot 11 ist das einzige Gerät,
+  das antwortet; der Gast kann weder Nachbargeräte sehen noch schreiben.
+- **Geräte-Modell no_std, `forbid(unsafe)`:** alle Gastspeicher-Zugriffe
+  laufen über das `Speicher`-Merkmal mit Bereichsprüfung; Beschreibungs-
+  Ketten haben eine Obergrenze (16 Sprünge), fremde Nummern lassen den
+  Brief höflich untergehen, unlesbare Ringe antworten `BAD_MSG`.
+  nichts versinkt still.
+- **Größen-Merge am Leseweg:** 1/2/4-Byte-Eingaben lassen die höheren
+  Bits von RAX stehen (Norm-treu, wie Linux `handle_io`).
+- **String-/REP-Zugriffe:** Anhalt, kein Nachbau — der selbstgeschriebene
+  Gast benutzt keine, und ein Angreifer-Gast bekommt keinen
+  unendlichen Pufferweg.
+- **Gast-RAX im Trampolin:** der Handler läuft in VMX-Root bei
+  ausgangenen Interrupten — keine Konsolenausgabe im Ausstieg, nur
+  Laufprotokoll-Sammeln; RAX wird in einer Arbeitszelle gesichert.
+- **Orakel-Deckung:** der Analysierer kennt jetzt `in`/`out`; das
+  Goldurteil verlangt die Zähler (8 Eingaben, 26 Ausgaben, 24
+  Daten-Wörter, 6 unbekannte Lese) — ein Blob, der stumm am Gerät
+  vorbeiläuft, fällt durch.
+- **Offene Lücke, benannt:** dasTon-Gerät sammelt PCM ohne Limit pro
+  Brief über die Ringgröße hinaus — ein bösartiger Gast kann den
+  Wirtsspeicher mit Tonschlangen füllen. M6-3 hat einen einzigen
+  ehrlichen Brief; die Begrenzung auf eine feste Sammelkappe gehört
+  nachgeholt, bevor mehrere Gast-Töne vorgesehen sind (Verfeinerung,
+  kein Blocker für den Beweislauf).

@@ -24,6 +24,9 @@ fn main() {
                     b.semantik
                 );
                 i += b.laenge;
+                if matches!(b.semantik, decoder::Semantik::Halt) {
+                    break; // hinter dem Halt liegt nur noch Ton-Stoff.
+                }
             }
             None => {
                 println!("{i:5}: {:02X}  (unvollständig/unbekannt)", code[i]);
@@ -42,6 +45,11 @@ fn main() {
             anfang: 0x1000_0000 + BILD_ABSTAND,
             groesse: BILD_GROESSE,
         },
+        // Die eigenen Seiten des M6-3-Gasts: Ringe und Briefe ab 0x5C00.
+        daten: Some(Gebiet {
+            anfang: 0x5C00,
+            groesse: 0x1400,
+        }),
         vorbelegt: &[(40, 0x1000_0000 + BILD_ABSTAND)],
     };
     if args().any(|a| a == "--verfolge") {
@@ -67,10 +75,14 @@ fn main() {
     }
     let bericht = gast::analysiere(&code, geb);
     println!(
-        "— Bericht —\nSchritte: {}\ngemalte Wörter: {}\nFenster-Wörter: {}\nlückenlos: {}\nPalette gelesen: {}\nhält: {}\nUrteil: {}",
+        "— Bericht —\nSchritte: {}\ngemalte Wörter: {}\nFenster-Wörter: {}\nDaten-Wörter: {}\nio ein/aus: {}/{}\nunbekannte Lese: {}\nlückenlos: {}\nPalette gelesen: {}\nhält: {}\nUrteil: {}",
         bericht.schritte,
         bericht.gemalte_woerter,
         bericht.fenster_woerter,
+        bericht.daten_woerter,
+        bericht.io_ein,
+        bericht.io_aus,
+        bericht.unbekannte_lese,
         bericht.lueckenlos,
         bericht.palette_gelesen,
         bericht.endet_mit_halt,

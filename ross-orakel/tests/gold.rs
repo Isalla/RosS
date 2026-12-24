@@ -23,6 +23,11 @@ fn gebiete() -> Gebiete {
         },
         // Ross legt die Bild-GPA in Schacht 5 (Offset 40) ab.
         vorbelegt: &[(40, 0x1000_0000 + BILD_ABSTAND)],
+        // M6-3: die eigenen Seiten des Gasts — Ringe und Briefpuffer.
+        daten: Some(Gebiet {
+            anfang: 0x5C00,
+            groesse: 0x1400,
+        }),
     }
 }
 
@@ -111,6 +116,36 @@ fn ungueltiges_wird_erkannt() {
 }
 
 #[test]
+fn ein_und_aus_kennen_ihre_formen() {
+    // `out dx, eax` (EF) und `in eax, dx` (ED): ein Byte, kein ModRM,
+    // kein Speicherzugriff (M6-3 — der Ton-Abschnitt lebt davon).
+    let b = decoder::dekode(&[0xEF]).unwrap();
+    assert_eq!(b.laenge, 1);
+    assert!(matches!(b.semantik, Semantik::EinAus(false)));
+    assert!(!b.ist_speicherzugriff());
+    let b = decoder::dekode(&[0xED]).unwrap();
+    assert_eq!(b.laenge, 1);
+    assert!(matches!(b.semantik, Semantik::EinAus(true)));
+    // Immediate-Port-Formen: 0xE4/0xE5 lesen, 0xE6/0xE7 schreiben, je
+    // mit einem Byte Ports — die Länge muss stimmen, sonst entgleist die Folge.
+    let b = decoder::dekode(&[0xE6, 0x61]).unwrap();
+    assert_eq!(b.laenge, 2);
+    assert_eq!(b.sofort, Some(0x61));
+    assert!(matches!(b.semantik, Semantik::EinAus(false)));
+    let b = decoder::dekode(&[0xE4, 0x99]).unwrap();
+    assert_eq!(b.laenge, 2);
+    assert!(matches!(b.semantik, Semantik::EinAus(true)));
+    // String-Formen 0x6C–0x6F bleiben verboten — Ross hält REP nicht.
+    for op in [0x6Cu8, 0x6D, 0x6E, 0x6F] {
+        let b = decoder::dekode(&[op]).unwrap();
+        assert!(
+            matches!(b.semantik, Semantik::Ungueltig(_)),
+            "{op:02X} erlaubt?"
+        );
+    }
+}
+
+#[test]
 fn kanonische_adressen() {
     assert!(decoder::kanonisch(0));
     assert!(decoder::kanonisch(0x0000_7FFF_FFFF_FFFF));
@@ -146,6 +181,7 @@ fn kleiner_blob_malt_und_haelt() {
             groesse: 0x1000,
         },
         vorbelegt: &[],
+        daten: None,
     };
     let bericht = gast::analysiere(&code, geb);
     assert_eq!(bericht.gemalte_woerter, 4, "vier Wörter gemalt");
@@ -185,6 +221,7 @@ fn gestorbener_blob_wird_vorhergesagt() {
             groesse: 0x1000,
         },
         vorbelegt: &[],
+        daten: None,
     };
     let bericht = gast::analysiere(&code, geb);
     let erster = bericht.ereignisse.als_slice().next().unwrap();
@@ -226,9 +263,19 @@ fn echter_blob_malt_das_ganze_bild() {
         "mehr als der Herzschlag: {:?}",
         bericht.ereignisse
     );
-    assert_eq!(bericht.urteil(), "Gast malt zu Ende und heartbeatet");
-    // Der Postkasten wurde bedient (Zauber und Takt).
-    assert!(bericht.fenster_woerter >= 4);
+    assert_eq!(
+        bericht.urteil(),
+        "Gast malt, spricht zum Geraet und heartbeatet"
+    );
+    // Der Postkasten wurde bedient (Zauber und Takt, mehr als M6-2).
+    assert!(bericht.fenster_woerter >= 14);
+    // M6-3: der Ton-Abschnitt — 8 Eingaben (1 Kennung, 6 used-Herolen,
+    // 1 Status-Rücklesung), 26 Ausgaben, 24 Wörter in die eigenen Seiten
+    // (Ringe und Briefe) und 6 Lesezüge durch unbekannte used-Zeiger.
+    assert_eq!(bericht.io_ein, 8, "falsche Zahl der Geräte-Eingaben");
+    assert_eq!(bericht.io_aus, 26, "falsche Zahl der Geräte-Ausgaben");
+    assert_eq!(bericht.daten_woerter, 24, "Ringe/Briefe falsch geschrieben");
+    assert_eq!(bericht.unbekannte_lese, 6, "used-Ablesungen fehlen");
 }
 
 // ———————————————————————— Einlass-Regeln ————————————————————————

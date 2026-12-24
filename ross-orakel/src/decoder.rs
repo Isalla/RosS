@@ -44,6 +44,10 @@ pub enum Semantik {
     Halt,
     /// Ein Systemereignis (`syscall`, `int n`, `iret`).
     System(&'static str),
+    /// `in`/`out` — Ein/Aus zum Gerät (M6-3): kein Speicherzugriff, der
+    /// Wert aus `RAX` kommt vom Gerät und ist dem Analysierer unbekannt.
+    /// `true` = Eingabe (`in`), `false` = Ausgabe (`out`).
+    EinAus(bool),
     /// Sprung oder Aufruf über Speicher/Register — Ziel nicht bekannt.
     Indirekt(&'static str),
     /// Zeitstempel und Verwandtes — die Folge ist nicht vorhersagbar.
@@ -186,6 +190,13 @@ fn einbyte_tabelle(op: u8) -> (Semantik, bool, Immart) {
         0xCC => (System("int3"), false, Kein),
         0xCD => (System("int n"), false, Zeichen),
         0xCF => (System("iret"), false, Kein),
+        // Ein/Aus zum Gerät (M6-3): die formschlanken Varianten mit
+        // Immediate-Port (0xE4–0xE7) und mit DX (0xEC–0xEF). Die
+        // String-Formen 0x6C–0x6F bleiben verboten — Ross hält REP nicht.
+        0xE4 | 0xE5 => (EinAus(true), false, Zeichen),
+        0xE6 | 0xE7 => (EinAus(false), false, Zeichen),
+        0xEC | 0xED => (EinAus(true), false, Kein),
+        0xEE | 0xEF => (EinAus(false), false, Kein),
         0xF4 => (Halt, false, Kein),
         0xF5 | 0xF8..=0xFD => (NurRegister, false, Kein),
         0x98 | 0x99 => (NurRegister, false, Kein),

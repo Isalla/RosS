@@ -372,19 +372,36 @@ und trägt `status.code`: `VIRTIO_SND_S_OK` (`0`) im Regelfall,
 still.
 
 **Gast-Seite (`scripts/mkguest.py`):** nach dem Malen (M6-2 bleibt
-unberührt) läuft der Ton-Takt: PCI-Identität über CF8/CFC prüfen,
-Cap-Kette laufen (Common-/Notify-Basis und Multiplikator **aus** den
-Capabilities lesen), Geräte-Status-Handschalter (0 → ACK → DRIVER →
+unberührt) läuft der Ton-Takt — **geradlinig, ohne Schleife** (ein
+bedingter Zweig auf einen ungelesenen `in`-Wert wäre ein
+UnbestimmterZweig im Orakel; das Gerät arbeitet synchron, ein Warten
+wäre leeres Pollen): PCI-Identität über CF8/CFC prüfen, Cap-Kette
+laufen (Common-/Notify-Basis aus den Capabilities lesen, Wortfürung per
+`bswap`), Geräte-Status-Handschalter (0 → ACK → DRIVER →
 Features lesen/schreiben → FEATURES_OK → DRIVER_OK), beide Queues
-eintragen, `SET_PARAMS` (Normzahlen: Format `5`=S16, Rate `8`=48000,
-1 Kanal), `START`, dann **ein**
+eintragen und aktivieren, `SET_PARAMS` (Normzahlen: Format `5`=S16,
+Rate `8`=48000, 1 Kanal), `START`, dann **ein**
 TX-Brief: Kopf + **9600 Proben** (440 Hz Sinus, 48 kHz, 16 Bit, mono =
-200 ms, als Worttabelle im Blob) + Status; auf benutzte Liste warten,
-Herzschlag weiterschlagen, `hlt`. Der Blob wächst damit auf ~12 KiB:
-das Gast-Blatt wird von zwei auf **vier Seiten** gehoben (Kappe
-`0x4000`), Code bis `0x800`, die Tontabelle liegt bei `0x800`, die
-Ringe dahinter — Adressen trägt der Gast durch `call 0`/`pop` (sein
-eigener Code wohnt identitätsgemappt, lineare Adresse = GPA).
+200 ms, als Worttabelle im Blob) + Status; die benutzte Liste wird
+**einmal** dreifach abgelesen (`in` von `queue_device` liefert die
+niedere Adresse-Hälfte, dann `mov edi,[rsi+24]`; `mov eax,[rdi+2]` =
+`used.idx`, `[rdi+4]` = `id`, `[rdi+8]` = `len`), jede Beobachtung legt
+Ross in einen **Postkasten-Schacht** (6: Ton-Kennung, 7: Steuer-Antwort,
+8: TX-Antwort, 9: Status-Wort der letzten Antwort, 10: used-Finger —
+Wort = `idx | id<<16 | len<<48`), Herzschlag weiterschlagen, `hlt`.
+Beobachtungen sind Nebenbefund, kein Kontrollfluss.
+Die Tontabelle allein misst 19200 Byte (200 ms × 48000 × 2 B), Code und
+Ringe kommen dazu — der Blob ist eine volle **32-KiB-Datei** (8 Seiten,
+Kappontergrenze `0x8000`; vier Seiten mit `0x4000` fassten den 200-ms-
+Ton nicht). Layout: Code bis `0x800`, Palette bei `0x800`, Tontabelle
+bei `0x1000` (endet `0x5B00`), Ringe und Briefpuffer `0x5C00`–`0x6243`,
+Rest Nullen. **Kein `call 0`/`pop` mehr** — der Blob wird nicht mehr
+identitätsgemappt ausgeführt, sondern über den Fenster-Zeiger im
+RSI-Zustellreg adressiert (`mov edi, [rsi+ab]`; Schacht 3 = Offset 24
+dient als flüchtiger Kratzraum). Der Orakel-Decoder gilt `0x66`-Präfixe
+nicht an, darum fasst der Gast je zwei 16-Bit-Ringfelder zu **einem**
+32-Bit-Schrieb zusammen; alle Speicherformen sind ebenerdige
+ModRM-Formen mit Disp8 (`8B 7E ab` / `89 07`), ohne `0x66`/`0x67`.
 
 **Ross-Seite:** `ross_vm_ausstieg` behandelt Grund **30 (Instruction
 I/O)** neu: Port = Qualifikation Bits 31:16, Größe = Bits 2:0 `+1`,
