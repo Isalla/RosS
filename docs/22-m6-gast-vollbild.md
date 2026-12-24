@@ -318,6 +318,107 @@ Grenze, ehrlich benannt: ein Windows-/Linux-Gast mit eigenem
 Grafiktreiber ist Antrag (§22 Ersetzung 3); die Naht — Gast malt
 ins Fenster, Ross zeigt es, Hotkey zurück — ist dieselbe.
 
+## M6-3 — Festlegung des Gast-Tonwegs (2026-12-24)
+
+Erst die Festlegung, dann der Code (§13, Muster M6-1/M6-2). Ross baut
+dem Gast ein **virtio-Sound-Gerät** — Nachbau nach der virtio-1.0-Norm
+(modern, kein Legacy), kein QEMU-Halten: der Gast sieht exakt das Gerät,
+das `rosshyp` beschreibt. Kein Interrupt, kein MSI: **Ross arbeitet jede
+Queue synchron im PIO-Ausstieg ab**, ehe die `out`-Anweisung des Gastes
+zurückkehrt; der Gast treibt die benutzte Liste durch Lesen an (gleicher
+Kern, gleiche Kernebene — Kohärenz ohne Fintel).
+
+**Gerät und Adressen (Vertrag zwischen Ross, Gerät und Gast-Treiber):**
+
+- PCI: Slot **11**, Funktion 0, Bus 0. Vendor `0x1AF4`, Device `0x1059`
+  (virtio-sound, non-transitional), Header-Typ 0, Capability-Zeiger 0x34.
+- Ross fängt **`0xCF8`/`0xCFC`–`0xCFF`** ab (IO-Bitmap-Bit) und
+  beantwortet Konfigurationslesungen nur für Slot 11; jedes andere Ziel
+  liest `0xFF`, Schreibungen (BAR) werden gemerkt, wirken nicht.
+- Capability-Kette bei 0x40 (alle auf **BAR 4**, Typ IO): Common
+  (`cfg_type 1`) Offset `0x0000` Länge `0x100`, Notify (`cfg_type 2`)
+  Offset `0x0100` Länge `0x100` Multiplikator `4`, Device (`cfg_type 4`)
+  Offset `0x0200` Länge `0x40`; kein ISR-Cap (keine Interrupte). Der
+  Gast läuft die Kette und entnimmt ihr Basis und Multiplikator — er
+  rät keine einzige Lage.
+- IO-Basis: Ross legt die BAR-IO-Welt auf **`0x6000`** — Common
+  `0x6000`, Notify `0x6100`, Device-Cfg `0x6200`. Ross fängt das ganze
+  Tor `0x6000`–`0x623F` ab; Basis und Slot kennt der Gast aus dieser
+  Festlegung, alles Weitere aus der Cap-Kette (Schacht 5 nennt wie beim
+  Bild nichts Neues).
+- Device-Config (3×`u32` little endian): `jacks=1`, `streams=1`,
+  `chmaps=1`. Common-Cfg im Norm-Layout (§4.1.4.3 virtio 1.x):
+  `device_feature_select`(0x00), `device_feature`(0x04, read-only, Wert
+  `0`), `driver_feature_select`(0x08), `driver_feature`(0x0C),
+  `num_queues`(0x12 `=2`), `device_status`(0x14 u8),
+  `config_generation`(0x15),
+  `queue_select`(0x16 u16), `queue_size`(0x18, Höchstwert 8),
+  `queue_enable`(0x1C), `queue_notify_off`(0x1E, read-only: Queue 0→0,
+  Queue 1→1), `queue_desc/driver/device`(0x20/0x28/0x30, `u64`).
+
+**Queue-Subset:** `num_queues = 2` — Queue 0 **controlq**, Queue 1
+**txq**, Split-Ring, Größe ≤ 8. Ross versteht als Steuerbefehle
+`VIRTIO_SND_R_PCM_SET_PARAMS` (`0x0101`, 36 B Anfrage) und
+`VIRTIO_SND_R_PCM_START` (`0x0104`, 8 B Anfrage); in den schreibbaren
+Antwort-Descriptor schreibt er 12 B (`code`-Echo, `status.code`,
+`reason`) und meldet `len = 12`. Als Ton: `virtio_snd_pcm_tx` = Kopf 12 B
+(`stream_id/period_id/buffer_id`,
+lesbar) + PCM-Daten (lesbar, `i16` mono) + Status 4 B (schreibbar,
+`latency_bytes=0`). Jede Anfrage endet in einem Eintrag der benutzten
+Liste (`len` = geschriebene Bytes). Die Antwort echopt den Anfrage-Code
+und trägt `status.code`: `VIRTIO_SND_S_OK` (`0`) im Regelfall,
+`VIRTIO_SND_S_NOT_SUPP` (`2`) für fremde Steuer-Codes,
+`VIRTIO_SND_S_BAD_MSG` (`1`) für unlesbare Ringe — nichts versinkt
+still.
+
+**Gast-Seite (`scripts/mkguest.py`):** nach dem Malen (M6-2 bleibt
+unberührt) läuft der Ton-Takt: PCI-Identität über CF8/CFC prüfen,
+Cap-Kette laufen (Common-/Notify-Basis und Multiplikator **aus** den
+Capabilities lesen), Geräte-Status-Handschalter (0 → ACK → DRIVER →
+Features lesen/schreiben → FEATURES_OK → DRIVER_OK), beide Queues
+eintragen, `SET_PARAMS` (Normzahlen: Format `5`=S16, Rate `8`=48000,
+1 Kanal), `START`, dann **ein**
+TX-Brief: Kopf + **9600 Proben** (440 Hz Sinus, 48 kHz, 16 Bit, mono =
+200 ms, als Worttabelle im Blob) + Status; auf benutzte Liste warten,
+Herzschlag weiterschlagen, `hlt`. Der Blob wächst damit auf ~12 KiB:
+das Gast-Blatt wird von zwei auf **vier Seiten** gehoben (Kappe
+`0x4000`), Code bis `0x800`, die Tontabelle liegt bei `0x800`, die
+Ringe dahinter — Adressen trägt der Gast durch `call 0`/`pop` (sein
+eigener Code wohnt identitätsgemappt, lineare Adresse = GPA).
+
+**Ross-Seite:** `ross_vm_ausstieg` behandelt Grund **30 (Instruction
+I/O)** neu: Port = Qualifikation Bits 31:16, Größe = Bits 2:0 `+1`,
+Richtung = Bit 3 (Wortplan nach Linux `handle_io`, verifiziert gegen
+`arch/x86/kvm/vmx/vmx.c`). **Lehre der Nachprüfung:** es gibt *kein*
+VMCS-Feld für das Gast-RAX — die 64-Bit-Gast-Felder enden mit RSP/RIP/
+RFLAGS (vollständiges `enum vmcs_field` in `asm/vmx.h`); beim Ausstieg
+steht der Gast-RAX noch im **physischen** Register, weil der Ausstieg
+die Common Registers nicht antastet. Darum sichert das Trampolin RAX
+vor dem Handler-Ruf in eine Arbeitszelle und stellt sie nach dem
+Rückweg zurück — der Handler liest das Ausgabewort dort und schreibt
+das Lesewort dort hin (Größen-merge: 8/16-Bit-Zugriffe lassen die
+höheren Bits stehen). Weiter: `GAST_ANWEISUNG` += neues Feld
+`AUSE_BEFEHLESLAENGE` 0x0000_440c (`VM_EXIT_INSTRUCTION_LEN`); das
+bisherige `EIN_BEFEHLESLAENGE` (0x401a) ist die *Einlass*-länge und
+hier die falsche Hand. Kein Decoder, weil der Gast selbstgeschrieben
+ist; String-/REP-Zugriffe (Bit 4 der Qualifikation): anhalten,
+benennen. Das Geräte-Modell wohnt in `rosshyp` (no_std, `forbid`
+unsafe — Speicherzugriffe über ein `Speicher`-Merkmal; der Wirt legt eine
+1:1-Zeiger-Implementierung bei, die Host-Tests einen `Vec`-RAM).
+Unbekannte Ports: Anhalt mit Portzahl im Laufblock.
+
+**Wiedergabe und Beweis:** der empfangene PCM-Strom liegt nach dem
+Gastlauf im Wirt-Puffer. Ross dockt eine Spur an den Mischer
+(`audio`-Port, Allowliste §22 — derselbe Weg wie `ton.wav` seit M2),
+füttert die Proben mono→stereo ein und pumpt bis zum Verzehrsnachweis:
+Beweiszeile `Ross meldet Gast-Ton: … verzehrt, LPIB …`. Zweiter,
+externer Beweis: QEMU läuft mit `-device intel-hda
+-device hda-duplex,audiodev=w0 -audiodev
+wav,id=w0,out.filename=probe.wav`; eine Python-Lesonnde zählt im wav
+die Nulldurchgänge und verlangt einen 440-Hz-Anteil (Periode ~109
+Samples bei 48 kHz) über mindestens 100 ms — der Gast-Ton ist dann
+nachweislich durch den HDA-DMA geflossen. (Kette: `boot-m63.sh`.)
+
 ## M6-4 — Festlegung der Update-Zustellung (2026-12-20, vom Autor genehmigt)
 
 Was das Cloud-Modul später können soll: **Updates von einem separaten
