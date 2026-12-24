@@ -42,6 +42,7 @@ pub mod lausch;
 pub mod paket;
 mod regs;
 mod treiber;
+pub mod verbindung;
 
 pub use treiber::{
     ArpFrage, Eingang, Geraet, Steuerwerk, TcpFang, UdpFang, TCP_DATEN_MAX, UDP_DATEN_MAX,

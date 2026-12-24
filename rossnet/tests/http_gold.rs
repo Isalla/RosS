@@ -210,3 +210,86 @@ fn headername_mit_leerlauf_um_den_doppelpunkt_wird_abgelehnt() {
         Schritt::BrauchtMehr
     ));
 }
+
+// ——— Klägerseite (M6-4): Antworten lesen ———
+
+use rossnet::http::{anfrage, lese_antwort, Antwortschritt};
+
+/// Runde Bahn: was der eigene Antwort-Schreiber baut, liesst der
+/// Antwort-Leser wortgleich zurueck.
+#[test]
+fn antwort_runde_bahn() {
+    let feld = rossnet::http::antwort(200, "OK", "image/jpeg", b"\xff\xd8\xff\xe0 resto");
+    match lese_antwort(&feld) {
+        Antwortschritt::Fertig(a) => {
+            assert_eq!(a.status, 200);
+            assert_eq!(a.grund, "OK");
+            assert_eq!(a.koerper, b"\xff\xd8\xff\xe0 resto");
+        }
+        anderes => panic!("Fertig erwartet, kam: {anderes:?}"),
+    }
+}
+
+#[test]
+fn antwort_stueckweise_braucht_mehr() {
+    let feld = rossnet::http::antwort(200, "OK", "text/plain", b"zwolf byte");
+    for take in 1..feld.len() {
+        assert!(
+            matches!(lese_antwort(&feld[..take]), Antwortschritt::BrauchtMehr),
+            "{take}"
+        );
+    }
+    assert!(matches!(lese_antwort(&feld), Antwortschritt::Fertig(_)));
+}
+
+#[test]
+fn antwortohne_laenge_ist_leerer_leib() {
+    match lese_antwort(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n") {
+        Antwortschritt::Fertig(a) => {
+            assert_eq!(a.status, 204);
+            assert!(a.koerper.is_empty());
+        }
+        anderes => panic!("Fertig erwartet, kam: {anderes:?}"),
+    }
+}
+
+#[test]
+fn antwort_misslungen_nennt_den_grund() {
+    // Transportkodierung: benannt abgelehnt (wie beim Anfragen-Leser).
+    match lese_antwort(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n") {
+        Antwortschritt::Misslungen(g) => assert!(g.contains("Transportkodierung"), "{g}"),
+        anderes => panic!("Misslungen erwartet, kam: {anderes:?}"),
+    }
+    // Status ausserhalb der Welt.
+    match lese_antwort(b"HTTP/1.1 99 Wie?viele\r\nContent-Length: 0\r\n\r\n") {
+        Antwortschritt::Misslungen(g) => assert!(g.contains("100..999"), "{g}"),
+        anderes => panic!("Misslungen erwartet, kam: {anderes:?}"),
+    }
+    // Zwei Content-Length, zwei Dinge.
+    match lese_antwort(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\nabc") {
+        Antwortschritt::Misslungen(g) => assert!(g.contains("zwei"), "{g}"),
+        anderes => panic!("Misslungen erwartet, kam: {anderes:?}"),
+    }
+    // Falsche Version.
+    match lese_antwort(b"HTTP/2.0 200 OK\r\nContent-Length: 0\r\n\r\n") {
+        Antwortschritt::Misslungen(g) => assert!(g.contains("HTTP/1."), "{g}"),
+        anderes => panic!("Misslungen erwartet, kam: {anderes:?}"),
+    }
+}
+
+#[test]
+fn anfrage_baut_die_kunde_zeile() {
+    let feld = anfrage(rossnet::http::Methode::Get, "10.0.2.2:8099", "/wolke/liste");
+    let text = core::str::from_utf8(&feld).unwrap();
+    assert!(text.starts_with("GET /wolke/liste HTTP/1.1\r\n"), "{text}");
+    assert!(text.contains("Host: 10.0.2.2:8099\r\n"));
+    assert!(text.ends_with("Connection: close\r\n\r\n"));
+    // Und der eigene Anfragen-Leser versteht die gebaute Kunde.
+    match rossnet::http::lese(&feld) {
+        Schritt::Fertig(a) => {
+            assert_eq!(a.methode, rossnet::http::Methode::Get);
+            assert_eq!(a.pfad, "/wolke/liste");
+        }
+        anderes => panic!("Fertig erwartet, kam: {anderes:?}"),
+    }
+}

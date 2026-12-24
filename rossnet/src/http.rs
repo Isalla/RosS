@@ -100,7 +100,84 @@ pub fn antwort(status: u16, grund: &str, typ: &str, koerper: &[u8]) -> Vec<u8> {
     feld
 }
 
-// ------------------------------------------------------------------ intern
+// ------------------------------------------------------------------ Klägerseite
+//
+// Die M6-4-Kehrseite: Ross bittet (die Cloud) und liest Antworten. Auch
+// hier gilt Ross' Art: nur GET/POST, harte Kappen, `Transfer-Encoding`
+// wird benannt abgelehnt, und ein Leib ohne deklarierte Länge gilt als
+// leer — wer mehr will, muss Content-Length sagen (der eigene Server
+// tut es immer).
+
+/// Eine gelesene Antwort: Status, Grundtext und Leib (Kopie, nie
+/// Leihgabe — der Strom darf unter ihr weiterwachsen).
+#[derive(PartialEq, Eq, Debug, Clone)]
+pub struct Antwort {
+    pub status: u16,
+    pub grund: String,
+    pub koerper: Vec<u8>,
+}
+
+/// Der Stand des Antwort-Lesers.
+#[derive(PartialEq, Eq, Debug)]
+pub enum Antwortschritt {
+    /// Der Kopf ist noch nicht ganz (oder sein Leib noch nicht).
+    BrauchtMehr,
+    /// Eine vollständige Antwort; Bytes hinter dem Leib sind ignoriert.
+    Fertig(Antwort),
+    /// Widersprüchlicher oder übergrosser Stoff — das Wort sagt, was.
+    Misslungen(String),
+}
+
+/// Eine Anfrage bauen: Methode, Host-Kennung, Pfad. Immer
+/// `Connection: close` — Ross haelt keine dauernde Verbindung.
+pub fn anfrage(methode: Methode, host: &str, pfad: &str) -> Vec<u8> {
+    let m = match methode {
+        Methode::Get => "GET",
+        Methode::Post => "POST",
+    };
+    alloc::format!(
+        "{m} {pfad} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: ross\r\nConnection: close\r\n\r\n"
+    )
+    .into_bytes()
+}
+
+/// Einen Antwortstrom lesen: immer die bisherigen Bytes fuettern, der
+/// Leser entscheidet neu. Er prueft hart, bevor er gross kopiert.
+pub fn lese_antwort(stoff: &[u8]) -> Antwortschritt {
+    let Some((kopf_ende, trenner)) = kopf_ende(stoff) else {
+        return if stoff.len() >= KOPF_KAPPE {
+            kopf_zu_gross_antwort()
+        } else {
+            Antwortschritt::BrauchtMehr
+        };
+    };
+    if kopf_ende > KOPF_KAPPE {
+        return kopf_zu_gross_antwort();
+    }
+    let kopf = &stoff[..kopf_ende];
+    let (status, grund) = match statuszeile(kopf) {
+        Ok(v) => v,
+        Err(w) => return Antwortschritt::Misslungen(w),
+    };
+    let laenge = match kopfzeilen(kopf) {
+        Ok(v) => v,
+        Err(w) => return Antwortschritt::Misslungen(w),
+    };
+    if laenge > KOERPER_KAPPE {
+        return Antwortschritt::Misslungen(String::from(
+            "der Leib ueberschreitet die Kappe von 1048576 Bytes.",
+        ));
+    }
+    let rest = &stoff[kopf_ende + trenner..];
+    if rest.len() < laenge {
+        return Antwortschritt::BrauchtMehr;
+    }
+    Antwortschritt::Fertig(Antwort {
+        status,
+        grund,
+        koerper: rest[..laenge].to_vec(),
+    })
+}
 
 /// Die Kopf-Ende finden: CRLFCRLF oder LFLF (Milde dem Leser, Haerte dem
 /// Inhalt). Liefert (Abstand, Trennerlaenge).
@@ -126,6 +203,40 @@ fn kopf_ende(stoff: &[u8]) -> Option<(usize, usize)> {
 fn kopf_zu_gross() -> Schritt {
     Schritt::Misslungen(alloc::format!(
         "der Kopf ueberschreitet die Kappe von {KOPF_KAPPE} Bytes."
+    ))
+}
+
+fn kopf_zu_gross_antwort() -> Antwortschritt {
+    Antwortschritt::Misslungen(alloc::format!(
+        "der Kopf ueberschreitet die Kappe von {KOPF_KAPPE} Bytes."
+    ))
+}
+
+/// Statuszeile lesen: `HTTP/1.x STATUS GRUND` (der Grund darf Leerlauf
+/// tragen — er wird als Rest der Zeile genommen, nie zerteilt).
+fn statuszeile(kopf: &[u8]) -> Result<(u16, String), String> {
+    let erste = kopf
+        .split(|b| *b == b'\n')
+        .next()
+        .and_then(|z| str::from_utf8(streiche_cr(z)).ok())
+        .ok_or_else(|| String::from("die Statuszeile ist kein lesbarer Text."))?;
+    let felder: Vec<&str> = erste.splitn(3, ' ').collect();
+    if felder.len() < 2 || !felder[0].starts_with("HTTP/1.") {
+        return Err(String::from(
+            "die Statuszeile braucht Version und Status (HTTP/1.x).",
+        ));
+    }
+    let status = felder[1]
+        .parse::<u16>()
+        .map_err(|_| String::from("der Status ist keine Zahl."))?;
+    if !(100..=999).contains(&status) {
+        return Err(alloc::format!(
+            "der Status {status} ist ausserhalb 100..999."
+        ));
+    }
+    Ok((
+        status,
+        felder.get(2).map(|g| String::from(*g)).unwrap_or_default(),
     ))
 }
 
