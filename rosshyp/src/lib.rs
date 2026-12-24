@@ -25,12 +25,14 @@
 //!   ist kein Hypervisor-Gelände — benannter Absageschein.
 
 #![no_std]
+#![forbid(unsafe_code)]
 
 pub mod ept;
 pub mod faehigkeiten;
 pub mod gasttafel;
 pub mod post;
 pub mod steuerungen;
+pub mod ton;
 pub mod vmcs;
 
 pub use ept::{Ept, EptGrund};
@@ -38,6 +40,7 @@ pub use faehigkeiten::{echte_form, Faehigkeiten, Grund as FaehigkeitsGrund, MsrS
 pub use gasttafel::{GastGrund, GastTafel};
 pub use post::{art_aus_exit_grund, Art, Brief, Postkasten, ZAUBER, ZAUBER_VERSION};
 pub use steuerungen::{SteuerGrund, SteuerSaetze, SteuerZiel};
+pub use ton::{Speicher, VirtioTon, TON_KAPPE};
 pub use vmcs::{
     feld_name, fuellplan, kopf_wort, Betrieb, EingangsGrund, Feld, Plan, FELDER, PLAN_MAX,
 };
