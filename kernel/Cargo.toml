@@ -31,6 +31,7 @@ rossshell = { path = "../rossshell" }
 rossdisplay = { path = "../rossdisplay" }
 rossmedia = { path = "../rossmedia" }
 rossvideo = { path = "../rossvideo" }
+rossspiele = { path = "../rossspiele" }
 rossinstall = { path = "../rossinstall" }
 rosspaket = { path = "../rosspaket" }
 rossmodell = { path = "../rossmodell" }

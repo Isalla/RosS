@@ -127,6 +127,29 @@ pub const RAIDER_MANIFEST: &str = concat!(
 /// Erzeuger einer Spiel-Instanz aus einem Seed.
 pub type Bau = fn(u64) -> Box<dyn Spiel>;
 
+/// Das Rechtsschild des Audio-Dienstes selbst (M7-2): der Kernel
+/// meldet seinen Eigenton in derselben Manifest-Sprache an wie Spiele —
+/// keine Sonderrechte, dieselbe §22-Schwelle (Cap `audio`).
+pub const DIENST_MANIFEST: &str = concat!(
+    "# Ross Dienst — Audio-Eigenton (M7)\n",
+    "name = \"dienst.klang\"\n",
+    "version = \"0.1.0\"\n",
+    "class = \"optional\"\n",
+    "abi = \"ross/1\"\n",
+    "capabilities = [\"audio\"]\n",
+);
+
+/// Das Rechtsschild des M6-Gast-Klangs, von Ross in der Manifest-
+/// Sprache angemeldet (derselbe Mischer, zweiter Client — docs/02).
+pub const GAST_MANIFEST: &str = concat!(
+    "# Ross Gast — Klang aus dem Kaefig (M6/M7)\n",
+    "name = \"gast.klang\"\n",
+    "version = \"0.1.0\"\n",
+    "class = \"optional\"\n",
+    "abi = \"ross/1\"\n",
+    "capabilities = [\"audio\"]\n",
+);
+
 /// Der Katalog: alle Spiele, die Ross mitliefert. Der Launcher stellt
 /// daraus Liste und Start; ein Eintrag ohne gültiges Manifest ist ein
 /// Kodefehler, keine Laufzeitentscheidung — `katalog` prüft beim Bau.

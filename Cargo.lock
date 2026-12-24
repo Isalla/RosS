@@ -90,6 +90,7 @@ dependencies = [
  "rosspaket",
  "rossrecovery",
  "rossshell",
+ "rossspiele",
  "rossvideo",
  "rosszram",
  "uefi",

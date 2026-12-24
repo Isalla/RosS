@@ -52,12 +52,23 @@ wird nicht geladen → V2), Netzwerkspiele. „Optimierungen" meint in
 M7 messbar: Realtime-Latenzpfad, Underrun-Haltung, Bildzeit-Budget des
 Spiels — nicht Thread-Politik.
 
+**Später — Studio-Modul (Vorschlag des Autors, 2026-12-24):** höhere
+Abtastraten und Tiefen für Kino-Film und Musik mit kristallklarem
+Klang (z. B. 96 kHz / 24 Bit). Die Mechanik ist vorbereitet: Das
+HDA-Formatwort (`rosshda::verb::Format`) trägt Grundtakt, Breite und
+Kanäle bereits als Felder, und der Mischer (`rossaudio`) arbeitet
+ratenblind in Frames — je Client gilt ein Format, der Mischer summiert
+mit Sättigung. Zu ergänzen wäre ein Format-Handschlag (Client-Wunsch
+gegen Codec-Fähigkeit, `GET_PCM`-Fähigkeitsliste des Codecs) und ein
+Studio-Crate mit eigenen Capabilityn; es gehört nicht zu M7 und wird
+hier nur vermerkt, damit die Andockform es später trägt.
+
 ## Arbeitspakete (Reihenfolge ist Pflicht)
 
 | # | Status | Paket | Beweis |
 |---|--------|-------|--------|
 | M7-1 ✅ | **Crate `rossspiele`**: Spiel-Vertrag (Trait: `schritt`, `zeichne`, `ton`, `tastendruck` — no_std, `forbid(unsafe)`), Katalog (Manifeste nach `rossmod::Manifest`-Regeln, Cap-Prüfung: `game.*`, Klasse `optional`, Cap `audio` Pflicht), erstes Spiel `game.raider` (Spielfeld 320×200, Tastatur, xorshift-deterministisch, ganzzahlige PCM-Erzeugung mit Kappen) | Host-Goldproben grün (2026-12-24): 8 Kern-Tests + Launcher-Weg-Goldprobe (Katalog→Start→Bild→Ton), gleicher Seed gleiches Bild; Workspace 563 Tests |
-| M7-2 | ⏳ | **Globaler Audio-Dienst im Kernel**: ein persistenter `rossaudio::Mixer` (Realtime), Andocken nur mit Cap,mischer→HDA-Pumpe; Underrun-Zähler im Laufbericht | Beweiszeile: `Audio-Dienst: Mischer läuft — …`; Sonde: durchgehender Ton ohne Underrun |
+| M7-2 ✅ | **Globaler Audio-Dienst im Kernel** (`mod klang`): ein persistenter `rossaudio::Mixer` (Realtime, 512er-Kappe = eine HDA-Periode), Andocken nur mit Cap `audio` aus dem Rechtsschild (Manifest → `rossmod::policy::AllowList`), Mischer→HDA-Pumpe (mono-Mischung, unten zu stereo verbreitert); Dienst-Eigenton 440 Hz und Gast-Klang (M6) andocken an **denselben** Mischer und rollen in einem Strom; Underrun-Zähler im Laufbericht | EFI-Bau und Clippy rein (2026-12-24), Workspace 563 Tests grün; Beweiszeilen `Audio-Dienst: Mischer läuft …` / `… B verzehrt, Underruns …`; Sonde im Beweislauf M7-4 |
 | M7-3 | ⏳ | **Launcher**: `spiel liste / starte NAME / ende` in `rossshell` + Startmenü-Eintrag; Manifest-Prüfung → Consent (`bereit_melden`) → Schleife im Takt; Rückweg-Taste | Host-Tests der Hülle; Volltrieb: Spiel startet aus dem Menü |
 | M7-4 | ⏳ | **Beweislauf M7**: QEMU-Station: Launcher startet `game.raider`, Spiel bewegt sich (Screenshot-Pixel), **externer Ton-Sondenbeweis** (440-Hz-Analog zu M6-3, `probe.wav`-Verfahren), Rückweg zum Desktop | Beweiszeilen + Screenshot + Sonde in `.tmp/ross/m7/` |
 | M7-5 | ⏳ | **Tor M7** (§13) | Audit, README, Docs |

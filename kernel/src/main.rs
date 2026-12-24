@@ -134,6 +134,12 @@ mod efi {
         // M3-5/M3-6) — drum steht dieser Aufruf hinter dem Desktop.
         // Fund wie Fehlschlag werden benannt; der Boot kippt nicht.
         media::medien_nachweis(&mut st);
+        // M7-2: der Audio-Dienst — der eine persistente Mischer (docs/02,
+        // docs/24). Dienst-Eigenton und Gast-Klang (M6) andocken an
+        // denselben rossaudio-Mischer und rollen durch denselben HDA-
+        // Controller; die §22-Regel wacht an der Andock-Schwelle.
+        // Fund wie Fehlschlag werden benannt; der Boot kippt nicht.
+        klang::nachweis(st.boot_services());
 
         // M3-9b: die Paketverwaltung dockt an — rohe Paket-Bytes von der
         // Scheibe (Depot-Partition, /Pakete) werden durch `rosspaket` zu
@@ -3437,6 +3443,305 @@ mod efi {
     /// `mod disks`, den PciIo-Controller sucht dieser Mod selbst —
     /// derselbe Schnitt wie bei M2-14. Kein Stueck wird geraten: jede
     /// Ablehnung nennt Grund und Stelle, der Boot kippt nie.
+    /// Ross' Audio-Dienst (M7-2): der eine Mischer, an den alle Ton-Clients
+    /// andocken (docs/02 §„ein Mischer", docs/24). Bisher baute jeder
+    /// Nachweis seinen eigenen Mischer und schob seinen Strom direkt in
+    /// den Controller; hier wohnt zum ersten Mal ein persistenter Mischer
+    /// im Kernel, und derselbe Weg gilt für Dienst-Eigenton, Gast-Klang
+    /// (M6) und später das Spiel (M7-3, über das Manifest-Rechtsschild).
+    /// Die Andockregel bleibt die §22-Mechanik: ohne Capability `audio`
+    /// im Rechtsschild gibt es keinen Stream.
+    mod klang {
+        use super::hda::UefiGeraet;
+        use super::nvme::PciIo;
+        use super::vmx::ton_beleg;
+        use alloc::vec::Vec;
+        use rossaudio::{AudioError, Latency, Mixer, RT_FRAMES};
+        use rosslib::Class;
+        use rossmod::manifest;
+        use rossmod::policy::AllowList;
+        use uefi::table::boot::{BootServices, SearchType};
+
+        /// Frames je Mischer-Takt: die Realtime-Kappe, die exakt zu einer
+        /// HDA-Periode passt (`rosshda::regs::PERIODE_B / 4`).
+        const TAKT: usize = RT_FRAMES;
+
+        static mut MISCHER: Option<Mixer> = None;
+
+        fn mischer() -> &'static mut Mixer {
+            // Einzeldrahtiger UEFI-Loop (docs/24, Grenze M7): Zugriff nur
+            // vom Boot-Faden, dieselbe statisch-mutable-Naht wie `mod vmx`.
+            let m = unsafe { &mut *core::ptr::addr_of_mut!(MISCHER) };
+            if m.is_none() {
+                *m = Some(Mixer::new());
+            }
+            m.as_mut().expect("Mischer steht")
+        }
+
+        /// Das Rechtsschild eines Fremdton-Clients (Spiel wie später
+        /// Gast-Klient) aus seinem Manifest-Text: Klasse aus dem Manifest,
+        /// Capabilityn aus seiner Liste — das Kind bekommt nicht mehr
+        /// Recht als je deklariert sind (§5, §22). Ungültige Manifeste
+        /// erzeugen ein leeres Schild, also keinen Stream.
+        pub fn recht_schild(text: &str) -> (Class, AllowList) {
+            match manifest::parse(text) {
+                Ok(m) => {
+                    let mut liste = AllowList::new();
+                    for cap in &m.capabilities {
+                        liste = liste.allow(m.class, &[cap.as_str()]);
+                    }
+                    (m.class, liste)
+                }
+                Err(_) => (Class::Optional, AllowList::new()),
+            }
+        }
+
+        /// Andocken über das Rechtsschild — die §22-Regel als Schwelle
+        /// dieses Dienstes; ohne `audio` im Schild bleibt der Stream aus.
+        pub fn docke(schild: &(Class, AllowList)) -> Result<u32, AudioError> {
+            mischer().dock(schild.0, &schild.1, Latency::Realtime)
+        }
+
+        /// Samples in einen Stream schieben, so viel der Ring fasst;
+        /// `true` heißt: alles ist drin, `false`: der Ring quillt über
+        /// (der Schieber muss im nächsten Takt erneut versuchen).
+        pub fn schiebe(id: u32, daten: &[i16]) -> bool {
+            let m = mischer();
+            let mut rest = daten;
+            while !rest.is_empty() {
+                match m.submit(id, rest) {
+                    Ok(()) => return true,
+                    Err(AudioError::Full) => {
+                        let n = rest.len() / 2;
+                        if n == 0 {
+                            return false;
+                        }
+                        match m.submit(id, &rest[..n]) {
+                            Ok(()) => rest = &rest[n..],
+                            Err(_) => return false,
+                        }
+                    }
+                    Err(_) => return false,
+                }
+            }
+            true
+        }
+
+        /// Ein Rechteck-Klang mit Abklinghuelle, ganzzahlig (dieselbe
+        /// Mechanik wie `rossspiele::raider::Klang`, hier für den
+        /// Dienst-Eigenton): schritt = frequenz · 2³² / taktrate.
+        struct Ton {
+            phase: u32,
+            schritt: u32,
+            lautstaerke: i16,
+        }
+
+        impl Ton {
+            fn neu(frequenz: u32, taktrate: u32, lautstaerke: i16) -> Self {
+                let schritt = ((frequenz as u64) << 32) / u64::from(taktrate.max(1));
+                Ton {
+                    phase: 0,
+                    schritt: schritt as u32,
+                    lautstaerke,
+                }
+            }
+
+            fn abtast(&mut self) -> i16 {
+                self.phase = self.phase.wrapping_add(self.schritt);
+                let welle = self.phase >> 26; // 0..63
+                let dreieck = if welle < 32 {
+                    welle as i16
+                } else {
+                    63 - welle as i16
+                };
+                ((dreieck - 16) * self.lautstaerke) / 16
+            }
+
+            fn fuellen(&mut self, ziel: &mut [i16]) {
+                for x in ziel.iter_mut() {
+                    *x = self.abtast();
+                }
+            }
+        }
+
+        /// HDA-Controller finden, bestromen und `arbeit` an ihm üben —
+        /// dieselbe Naht wie der Gast-Ton (GetProtocol, nie Exclusive).
+        /// Der Strom endet nach der Arbeit; `false` heißt ehrlich:
+        /// keine Karte, kein Besuch.
+        fn karte(
+            bs: &BootServices,
+            mut arbeit: impl FnMut(&mut rosshda::treiber::Steuerwerk<UefiGeraet<'_>>),
+        ) -> bool {
+            let handles = match bs.locate_handle_buffer(SearchType::from_proto::<PciIo>()) {
+                Ok(h) => h,
+                Err(_) => return false,
+            };
+            for &handle in handles.iter() {
+                let Ok(protokoll) = (unsafe {
+                    bs.open_protocol::<PciIo>(
+                        uefi::table::boot::OpenProtocolParams {
+                            handle,
+                            agent: bs.image_handle(),
+                            controller: None,
+                        },
+                        uefi::table::boot::OpenProtocolAttributes::GetProtocol,
+                    )
+                }) else {
+                    continue;
+                };
+                if !protokoll.ist_hda() || !protokoll.einschalten() {
+                    continue;
+                }
+                match rosshda::treiber::Steuerwerk::anschalten(UefiGeraet::neu(&protokoll, bs)) {
+                    Ok(mut steuer) => {
+                        arbeit(&mut steuer);
+                        return true;
+                    }
+                    Err(f) => {
+                        uefi::println!("Audio-Dienst: Treiber gescheitert — {f:?}.");
+                        return false;
+                    }
+                }
+            }
+            false
+        }
+
+        /// Ein Strom aus dem Mischer, durch den einen Controller: die
+        /// Periode wird je Takt gefüllt (`nachfuellen`), dann mono→stereo
+        /// verbreitert und nachgelegt, bis `budget_bytes` verzehrt ist
+        /// oder die Wanduhr `wand_ms` ruft. Rückgabe: (Verzehr, Underruns).
+        fn durch_mischer(
+            steuer: &mut rosshda::treiber::Steuerwerk<UefiGeraet<'_>>,
+            budget_bytes: u64,
+            wand_ms: u32,
+            mut nachfuellen: impl FnMut(),
+        ) -> (u64, u32) {
+            let m = mischer();
+            let mut randel = [0i16; TAKT];
+            let mut fuellen = |ziel: &mut [u8]| {
+                nachfuellen();
+                m.pull(&mut randel);
+                for (rahmen, klang) in ziel.as_chunks_mut::<4>().0.iter_mut().zip(randel) {
+                    let b = klang.to_le_bytes();
+                    rahmen.copy_from_slice(&[b[0], b[1], b[0], b[1]]);
+                }
+            };
+            if steuer.wiedergabe_starten(&mut fuellen).is_err() {
+                return (0, m.total_underruns());
+            }
+            let an = steuer.wanduhr();
+            let wand_budget = 24_000u32.saturating_mul(wand_ms);
+            let mut verzehrt = 0u64;
+            for _ in 0..2000u32 {
+                match steuer.pumpe(&mut fuellen) {
+                    Ok(s) => {
+                        verzehrt = u64::from(s.umlaeufe)
+                            .saturating_mul(u64::from(rosshda::regs::PUFFER_B))
+                            + u64::from(s.lpib);
+                        if verzehrt >= budget_bytes {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+                if steuer.wanduhr().wrapping_sub(an) >= wand_budget {
+                    break;
+                }
+            }
+            steuer.wiedergabe_stoppen();
+            (verzehrt, mischer().total_underruns())
+        }
+
+        /// Der Dienst-Nachweis beim Boot: beide Ton-Clients — Dienst-
+        /// Eigenton (440 Hz) und Gast-Klang (M6) — docken an denselben
+        /// persistenten Mischer und rollen in einem Strom durch denselben
+        /// Controller; der Mischer mischt, die Underrun-Zahl steht im
+        /// Laufbericht. Fund wie Fehlschlag werden benannt; der Boot
+        /// kippt nicht.
+        pub fn nachweis(bs: &BootServices) {
+            uefi::println!("Audio-Dienst: Mischer läuft — ein Mischer, alle Ton-Clients (§22).");
+            // 1) Dienst-Eigenton andocken: 1 s 440 Hz, Recht aus seinem
+            //    Manifest — keine Sonderrechte (dieselbe §22-Schwelle).
+            let mut dienst_id = None;
+            match docke(&recht_schild(rossspiele::DIENST_MANIFEST)) {
+                Ok(id) => dienst_id = Some(id),
+                Err(f) => uefi::println!("Audio-Dienst: Eigenton abgewiesen — {f:?}."),
+            }
+            // 2) Gast-Klang (M6): derselbe Mischer, zweiter Client. Der
+            //    Mischer mischt mono und verbreitert unten zu stereo —
+            //    darum nimmt der Dienst den rohen Mono-Strom des Kaefigs.
+            let gast = ton_beleg().map(|b| {
+                b.pcm
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|p| i16::from_le_bytes([p[0], p[1]]))
+                    .collect::<Vec<i16>>()
+            });
+            let mut gast_id = None;
+            if gast.is_some() {
+                match docke(&recht_schild(rossspiele::GAST_MANIFEST)) {
+                    Ok(id) => gast_id = Some(id),
+                    Err(f) => uefi::println!("Audio-Dienst: Gast abgewiesen — {f:?}."),
+                }
+            } else if dienst_id.is_some() {
+                uefi::println!("Audio-Dienst: kein Gast-Klang beantragt — nur Eigenton.");
+            }
+            if dienst_id.is_none() && gast_id.is_none() {
+                uefi::println!("Audio-Dienst: kein Client gedockt — kein Strom.");
+                return;
+            }
+            if !karte(bs, |steuer| {
+                let mut ton = Ton::neu(440, 48_000, 9_000);
+                let gesamt = 48_000u64;
+                let mut geschoben = 0u64;
+                let mut zeiger = 0usize;
+                let budget = (gesamt + gast.as_deref().map_or(0, |g| g.len()) as u64) * 4;
+                let (verzehrt, underruns) = durch_mischer(steuer, budget, 6_000, || {
+                    if let Some(id) = dienst_id {
+                        while geschoben < gesamt {
+                            let mut sack = [0i16; TAKT];
+                            ton.fuellen(&mut sack);
+                            let n = usize::try_from((gesamt - geschoben).min(TAKT as u64))
+                                .unwrap_or(TAKT);
+                            if !schiebe(id, &sack[..n]) {
+                                break; // Ring voll: der Takt war schneller
+                            }
+                            geschoben += n as u64;
+                        }
+                    }
+                    if let Some(id) = gast_id {
+                        let rahmen = gast.as_deref().unwrap_or_default();
+                        while zeiger < rahmen.len() {
+                            let ende = (zeiger + TAKT).min(rahmen.len());
+                            if !schiebe(id, &rahmen[zeiger..ende]) {
+                                break;
+                            }
+                            zeiger = ende;
+                        }
+                    }
+                });
+                if dienst_id.is_some() {
+                    uefi::println!(
+                        "Audio-Dienst: Eigenton 440 Hz — {} B verzehrt, Underruns {}.",
+                        verzehrt,
+                        underruns
+                    );
+                }
+                if gast_id.is_some() {
+                    uefi::println!(
+                        "Audio-Dienst: Gast-Klang durch denselben Mischer — {} B verzehrt, Underruns {}.",
+                        verzehrt, underruns
+                    );
+                }
+            }) {
+                uefi::println!("Audio-Dienst: kein HDA-Controller — Mischer wartet ohne Strom.");
+            }
+            for id in dienst_id.into_iter().chain(gast_id) {
+                mischer().undock(id);
+            }
+        }
+    }
     mod media {
         use super::hda::UefiGeraet;
         use super::nvme::PciIo;
