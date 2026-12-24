@@ -9,6 +9,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use rossmod::Role;
 
+use crate::wolke::{Wolke, WOLKE_KNOTEN};
 use crate::{Fehler, Sitzung};
 
 /// Die Antwort des Explorers: Knotenpfad plus sichtbare Kinder.
@@ -25,6 +26,8 @@ pub struct Ansicht {
 #[derive(Default)]
 pub struct Entdecker {
     nutzer: Vec<String>,
+    /// Das HTTP-Ordnermount (M6-4): der Server nennt, der Explorer zeigt.
+    wolke: Option<Wolke>,
 }
 
 const WURZEL: &str = "/";
@@ -34,7 +37,19 @@ impl Entdecker {
     pub fn neu(nutzer: &[&str]) -> Self {
         Self {
             nutzer: nutzer_liste(nutzer),
+            wolke: None,
         }
+    }
+
+    /// Die Wolke an- (oder mit `None` ab)klemmen — ein Mount ist eine
+    /// Tat, kein Zufall: erst wenn der Kernel eine ganze Liste bringt,
+    /// erscheint der Knoten.
+    pub fn wolke_anklemmen(&mut self, wolke: Option<Wolke>) {
+        self.wolke = wolke;
+    }
+
+    pub fn wolke(&self) -> Option<&Wolke> {
+        self.wolke.as_ref()
     }
 
     pub fn vergisst(&mut self, name: &str) {
@@ -48,11 +63,31 @@ impl Entdecker {
     /// Ordnerknoten anzeigen — die Rollenregel vor jeder Liste.
     pub fn zeige(&self, sitzung: &Sitzung, pfad: &str) -> Result<Ansicht, Fehler> {
         match pfad {
-            WURZEL => Ok(Ansicht {
-                pfad: pfad.to_string(),
-                kinder: vec![String::from("/System"), String::from(NUTZER_BAUM)],
-                beschreibbar: false,
-            }),
+            WURZEL => {
+                let mut kinder = vec![String::from("/System"), String::from(NUTZER_BAUM)];
+                if self.wolke.is_some() {
+                    kinder.push(String::from(WOLKE_KNOTEN));
+                }
+                Ok(Ansicht {
+                    pfad: pfad.to_string(),
+                    kinder,
+                    beschreibbar: false,
+                })
+            }
+            WOLKE_KNOTEN => {
+                let Some(wolke) = &self.wolke else {
+                    return Err(Fehler::KnotenFehlt);
+                };
+                Ok(Ansicht {
+                    pfad: pfad.to_string(),
+                    kinder: wolke
+                        .eintraege
+                        .iter()
+                        .map(|e| alloc::format!("{WOLKE_KNOTEN}/{}", e.name))
+                        .collect(),
+                    beschreibbar: false,
+                })
+            }
             NUTZER_BAUM => {
                 let kinder: Vec<String> = match sitzung.nutzer.role {
                     Role::Admin => self

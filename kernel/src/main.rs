@@ -156,6 +156,12 @@ mod efi {
         if let Some((name, bild)) = modelle::modell_nachweis(&mut st) {
             netz::ki_nachweis(st.boot_services(), &sperren, &name, &bild);
         }
+        // M6-4: die Cloud dockt an — Ross' erste aktive Verbindung: der
+        // TCP-Klaeger holt die Liste des Wirts-Servers (mountet sie im
+        // Explorer) und ein Bild, dekodiert es und beweist die Pixel an
+        // der Ruecklese des Framebuffers. Ohne Server sagt der Boot es
+        // ehrlich und zieht weiter.
+        netz::cloud_nachweis(st.boot_services(), &sperren);
         // M3-7c: die Anschlagtafel — Anmeldung gegen das Kontentop der
         // State-Partition (Konsole oder Karte, je nach GOP). Nach gelungener
         // Anmeldung spielt der Player login.wav von der Btrfs-Root und die
@@ -4085,17 +4091,23 @@ mod efi {
     /// Geraet-Naht, dann reine no_std-Logik aus dem Crate.
     mod netz {
         use super::nvme::PciIo;
+        use super::{vec, GraphicsOutput};
         use alloc::boxed::Box;
         use alloc::format;
+        use alloc::string::String;
         use alloc::vec::Vec;
         use rossai::dienst::Dienst;
         use rossai::endpunkt::Endpunkt;
         use rossai::geraet::CpuRechner;
         use rossai::sprecher::Sprecher;
         use rossnet::http::{self, Schritt};
-        use rossnet::lausch::{Lausch, Zustand};
+        use rossnet::lausch::{Lausch, Rauschung, Zustand};
         use rossnet::paket::Segment;
+        use rossnet::verbindung::{Stand, Verbindung};
         use rossnet::{Eingang, Fehler, Geraet, Rahmen, Steuerwerk};
+        use rossshell::Wolke;
+        use rossvideo::dekodieren;
+        use uefi::proto::console::gop::{BltOp, BltPixel, BltRegion};
         use uefi::table::boot::{
             AllocateType, BootServices, MemoryType, OpenProtocolAttributes, OpenProtocolParams,
             SearchType,
@@ -4669,6 +4681,352 @@ mod efi {
                 steuer.befund.empfangen
             );
             uefi::println!("KI-Dienst ({vid}): Werke gestellt.");
+        }
+
+        // — Cloud (M6-4): Ross klagt draussen — HTTP-Ordnermount —
+
+        /// Der Wolke-Dienst wohnt auf dem Wirt: SLIRP' 10.0.2.2 ist der
+        /// Wirt selbst (Gast → Wirt ohne hostfwd-Tuer; die hostfwd-Tuer
+        /// gilt nur umgekehrt).
+        const WIRT: [u8; 4] = [10, 0, 2, 2];
+        /// Port des Wirts-Servers im Boot-Skript.
+        const WOLKE_PORT: u16 = 8099;
+        /// Ross' Kundenport — je Abholung einer hoeher, damit zwei
+        /// Bitten nie dieselbe Marke teilen.
+        const WOLKE_KUNDE: u16 = 51000;
+        /// Aufmach-Kennung des Klaegers: kein Zufall, der nachspielen koennte.
+        const WOLKE_ISN: u32 = 20_261_224;
+        /// Aeusserste Wanduhr je Abholung: Handlauf, Bitte, Antwort, Ende.
+        const WOLKE_BUDGET_MS: u64 = 20_000;
+        /// Host-Kennung in der Anfrage (nur Text, kein Anschluss).
+        const WOLKE_HOST: &str = "10.0.2.2:8099";
+
+        /// Abholung durch die aktive Verbindung: Handlauf, GET, Leib.
+        /// Der Fehlschlag nennt sich als Wort; der Boot kippt nie.
+        fn hole(
+            steuer: &mut Steuerwerk<UefiGeraet<'_>>,
+            ziel_mac: &[u8; 6],
+            kunde_port: u16,
+            pfad: &str,
+        ) -> Result<http::Antwort, String> {
+            /// Ein Rauschungsrahmen auf den Draht.
+            fn schicke(
+                steuer: &mut Steuerwerk<UefiGeraet<'_>>,
+                r: &Rauschung,
+            ) -> Result<(), String> {
+                steuer
+                    .tcp_abschicken(
+                        &r.ziel_mac,
+                        &r.marke,
+                        r.sequenz,
+                        r.bestaetigung,
+                        r.fahnen,
+                        r.fenster,
+                        &r.daten,
+                    )
+                    .map_err(|f| format!("der Rahmen kam nicht hinaus — {f:?}."))
+            }
+            let mut v = Verbindung::neu(
+                ROSS_IPV4, kunde_port, WIRT, WOLKE_PORT, *ziel_mac, WOLKE_ISN,
+            );
+            let r = v
+                .oeffne()
+                .ok_or_else(|| String::from("das SYN ging nicht hinaus."))?;
+            schicke(steuer, &r)?;
+            let mut gesendet = false;
+            let mut strom: Vec<u8> = Vec::new();
+            let mut brocken = [0u8; 4096];
+            let an = steuer.wanduhr();
+            loop {
+                match steuer.eingang_abholen() {
+                    Ok(Some(Eingang::Tcp(fang))) => {
+                        let seg = Segment {
+                            quell_mac: fang.quell_mac,
+                            marke: fang.marke,
+                            sequenz: fang.sequenz,
+                            bestaetigung: fang.bestaetigung,
+                            fahnen: fang.fahnen,
+                            fenster: fang.fenster,
+                            daten: &fang.daten[..fang.laenge],
+                        };
+                        for r in v.verarbeite(&seg) {
+                            schicke(steuer, &r)?;
+                        }
+                    }
+                    Ok(Some(_)) => {}
+                    Ok(None) => {}
+                    Err(f) => return Err(format!("ein Rahmen fiel durch — {f:?}.")),
+                }
+                if !gesendet && v.stand() == Stand::Offen {
+                    gesendet = true;
+                    let bitte = http::anfrage(http::Methode::Get, WOLKE_HOST, pfad);
+                    for r in v.senden(&bitte) {
+                        schicke(steuer, &r)?;
+                    }
+                }
+                loop {
+                    let n = v.nimm(&mut brocken);
+                    if n == 0 {
+                        break;
+                    }
+                    strom.extend_from_slice(&brocken[..n]);
+                }
+                match http::lese_antwort(&strom) {
+                    http::Antwortschritt::Fertig(a) => return Ok(a),
+                    http::Antwortschritt::Misslungen(g) => return Err(g),
+                    http::Antwortschritt::BrauchtMehr => {
+                        if v.stand() == Stand::Zu {
+                            return Err(String::from(
+                                "die Verbindung endete vor der vollen Antwort.",
+                            ));
+                        }
+                    }
+                }
+                if steuer.wanduhr().wrapping_sub(an) > WOLKE_BUDGET_MS {
+                    return Err(String::from("kein Erfolg im Zeitbudget."));
+                }
+                core::hint::spin_loop();
+            }
+        }
+
+        /// Die Wolkenkarte: das Wirtsbild 1:1 oben rechts, dann die
+        /// Realitaetsprobe — zurueckgelesene Pixel muessen den
+        /// dekodierten treffen (Stichprobe auf dem 4er-Raster).
+        fn cloud_karte(gop: &mut GraphicsOutput, bild: &rossvideo::Bild, name: &str, vid: &str) {
+            let (sw, sh) = gop.current_mode_info().resolution();
+            let (bw, bh) = (usize::from(bild.breite), usize::from(bild.hoehe));
+            if bw + 16 > sw || bh + 48 > sh {
+                uefi::println!("Cloud ({vid}): das Bild passt nicht auf {sw}x{sh} — Karte zu.");
+                return;
+            }
+            let (x, y) = (sw - bw - 8, 40);
+            let mut puffer = vec![BltPixel::new(0, 0, 0); bw * bh];
+            for j in 0..bh {
+                for i in 0..bw {
+                    let o = (j * bw + i) * 3;
+                    puffer[j * bw + i] =
+                        BltPixel::new(bild.rgb[o], bild.rgb[o + 1], bild.rgb[o + 2]);
+                }
+            }
+            if gop
+                .blt(BltOp::BufferToVideo {
+                    buffer: &puffer,
+                    src: BltRegion::Full,
+                    dest: (x, y),
+                    dims: (bw, bh),
+                })
+                .is_err()
+            {
+                uefi::println!("Cloud ({vid}): der Blt wurde abgewiesen — Karte aus.");
+                return;
+            }
+            let mut screen = vec![BltPixel::new(0, 0, 0); bw * bh];
+            if gop
+                .blt(BltOp::VideoToBltBuffer {
+                    buffer: &mut screen,
+                    src: (x, y),
+                    dest: BltRegion::Full,
+                    dims: (bw, bh),
+                })
+                .is_err()
+            {
+                uefi::println!("Cloud ({vid}): die Ruecklese wurde abgewiesen — Pixel unbewiesen.");
+                return;
+            }
+            let mut treff = 0usize;
+            for dy in 0..5 {
+                for dx in 0..5 {
+                    let px = usize::min((bw / 4) * dx, bw - 1);
+                    let py = usize::min((bh / 4) * dy, bh - 1);
+                    let (r, g, b) = bild.pixel(px as u16, py as u16);
+                    let p = &screen[py * bw + px];
+                    if p.red == r && p.green == g && p.blue == b {
+                        treff += 1;
+                    }
+                }
+            }
+            uefi::println!(
+                "Cloud ({vid}): /{name} geblitt bei ({x},{y}) — Wiederkunft {treff}/25 Pixel treffen die Dekodierung.",
+            );
+        }
+
+        /// Ein Wolkenbesuch: Treiber hoch, das Gateway erfragen, Liste
+        /// holen und haerten, dem Explorer zeigen, ein Bild holen und
+        /// dekodieren, auf den Schirm heben und die Pixel zuruecklesen.
+        /// Jeder Fehlschlag benennt sich; der Boot kippt nie.
+        fn cloud_besuch(bs: &BootServices, pci: &PciIo, ticker: u64, vid: &str) {
+            let mut geraet = UefiGeraet { pci, bs, ticker };
+            let mut steuer = match Steuerwerk::anschalten(&mut geraet) {
+                Ok(s) => s,
+                Err(f) => {
+                    uefi::println!("Cloud ({vid}): Treiber gescheitert — {f:?}.");
+                    return;
+                }
+            };
+            // Wer hat 10.0.2.2? Das User-Netz antwortet als Gateway
+            // (derselbe Austausch wie M3-4).
+            if let Err(f) = steuer.wer_frage(ROSS_IPV4, WIRT) {
+                uefi::println!("Cloud ({vid}): ARP-Anfrage gescheitert — {f:?}.");
+                steuer.abschalten();
+                return;
+            }
+            let mut ziel_mac = None;
+            let an = steuer.wanduhr();
+            loop {
+                match steuer.rahmen_abholen() {
+                    Ok(Some(Rahmen::ArpAntwort { senden })) if senden.ip == WIRT => {
+                        ziel_mac = Some(senden.mac);
+                        break;
+                    }
+                    Ok(Some(_)) => {}
+                    Ok(None) => {}
+                    Err(_) => {}
+                }
+                if steuer.wanduhr().wrapping_sub(an) > 3_000 {
+                    break;
+                }
+                core::hint::spin_loop();
+            }
+            let Some(mac) = ziel_mac else {
+                uefi::println!("Cloud ({vid}): das Gateway antwortet nicht — die Wolke bleibt zu.");
+                steuer.abschalten();
+                return;
+            };
+            // 1) Die Liste: was die Wolke nennt, haertet der Mount.
+            let liste = match hole(&mut steuer, &mac, WOLKE_KUNDE, "/liste") {
+                Ok(a) => a,
+                Err(g) => {
+                    uefi::println!("Cloud ({vid}): die Liste kam nicht — {g}");
+                    steuer.abschalten();
+                    return;
+                }
+            };
+            let wolke = match Wolke::aus_liste(&liste.koerper) {
+                Ok(w) => w,
+                Err(f) => {
+                    uefi::println!("Cloud ({vid}): die Liste mountet nicht — {f:?}.");
+                    steuer.abschalten();
+                    return;
+                }
+            };
+            // 2) Der Explorer: das Mount haelt der Rollenregel stand.
+            let mut entdecker = rossshell::Entdecker::neu(&["anna"]);
+            entdecker.wolke_anklemmen(Some(wolke.clone()));
+            let zeiger = rossmod::User::new("anna", rossmod::Role::Standard)
+                .ok()
+                .map(|u| rossshell::Sitzung::neu(u, rossshell::Ziel::Desktop));
+            let zeiger = match zeiger {
+                Some(s) => s,
+                None => {
+                    uefi::println!(
+                        "Cloud ({vid}): keine Sitzung zum Schauen — der Explorer bleibt unbewiesen."
+                    );
+                    steuer.abschalten();
+                    return;
+                }
+            };
+            match entdecker.zeige(&zeiger, "/Wolke") {
+                Ok(a) => uefi::println!(
+                    "Cloud ({vid}): /Wolke gemontert — {} Eintraege, der Explorer zeigt {} Kinder.",
+                    wolke.eintraege.len(),
+                    a.kinder.len()
+                ),
+                Err(_) => {
+                    uefi::println!("Cloud ({vid}): der Explorer wies /Wolke ab — Beweis aus.");
+                    steuer.abschalten();
+                    return;
+                }
+            }
+            // 3) Das Bild: Bytes durch den eigenen Stapel, dekodiert, geblitt.
+            let Some(bild_name) = wolke
+                .eintraege
+                .iter()
+                .find(|e| e.name.ends_with(".jpg"))
+                .map(|e| e.name.clone())
+            else {
+                uefi::println!("Cloud ({vid}): die Liste nennt kein Bild (.jpg) — Beweis halb.");
+                steuer.abschalten();
+                return;
+            };
+            let pfad = format!("/{bild_name}");
+            let stoff = match hole(&mut steuer, &mac, WOLKE_KUNDE + 1, &pfad) {
+                Ok(a) => a.koerper,
+                Err(g) => {
+                    uefi::println!("Cloud ({vid}): das Bild kam nicht — {g}");
+                    steuer.abschalten();
+                    return;
+                }
+            };
+            let bild = match dekodieren(&stoff) {
+                Ok(b) => b,
+                Err(f) => {
+                    uefi::println!("Cloud ({vid}): der Decoder wies die Bytes ab — {f:?}.");
+                    steuer.abschalten();
+                    return;
+                }
+            };
+            uefi::println!(
+                "Cloud ({vid}): /{bild_name} — {} Bytes durch den eigenen Stapel, dekodiert zu {}x{} Pixeln.",
+                stoff.len(),
+                bild.breite,
+                bild.hoehe
+            );
+            steuer.abschalten();
+            // 4) Die Karte: Realitaetsprobe am Framebuffer.
+            match super::media::leinwand(bs) {
+                Some(mut gop) => cloud_karte(&mut gop, &bild, &bild_name, vid),
+                None => {
+                    uefi::println!("Cloud ({vid}): keine Leinwand — die Pixel bleiben unbewiesen.")
+                }
+            }
+        }
+
+        /// Andockung der Cloud (M6-4): Ross' erste aktive Verbindung —
+        /// HTTP-Ordnermount vom Wirts-Server. Die Sperrliste spricht
+        /// zuerst (§9): ein gesperrter Controller wird nicht gesucht.
+        pub fn cloud_nachweis(bs: &BootServices, sperren: &rossrecovery::Sperren) {
+            if sperren.ist_gesperrt("netz.e1000") {
+                uefi::println!(
+                    "Cloud: netz.e1000 steht auf der Sperrliste — die Wolke bleibt zu (§9)."
+                );
+                return;
+            }
+            let handles = match bs.locate_handle_buffer(SearchType::from_proto::<PciIo>()) {
+                Ok(h) => h,
+                Err(_) => {
+                    uefi::println!(
+                        "Cloud: PciIo-Protokoll nicht auffindbar — die Wolke bleibt zu."
+                    );
+                    return;
+                }
+            };
+            let ticker = kalibriere_ticker(bs);
+            for &handle in handles.iter() {
+                // M2-14-Lektion: nur GetProtocol — der Exclusive-Open
+                // haengt auf manchen Firmware-Handles.
+                let Ok(protokoll) = (unsafe {
+                    bs.open_protocol::<PciIo>(
+                        OpenProtocolParams {
+                            handle,
+                            agent: bs.image_handle(),
+                            controller: None,
+                        },
+                        OpenProtocolAttributes::GetProtocol,
+                    )
+                }) else {
+                    continue;
+                };
+                if !protokoll.ist_netz() || !protokoll.einschalten() {
+                    continue;
+                }
+                let vid = protokoll
+                    .hersteller()
+                    .map(|(v, d)| format!("{v:04x}:{d:04x}"))
+                    .unwrap_or_else(|| "unbekannt".into());
+                cloud_besuch(bs, &protokoll, ticker, &vid);
+                return;
+            }
+            uefi::println!("Cloud: kein Ethernet-Controller — die Wolke bleibt zu.");
         }
     }
 

@@ -388,3 +388,47 @@ Der Gast erhält einen **neuen Pfad nach draußen**: Port-Ein- und
   csum-geprueftes REG-Extent, und das Bauwerkzeug bricht bei
   Blattueberlauf mit Namen ab statt still zu werden. Ein Bild, das
   Leser-Grenzen ueberschreitet, faellt damit frueh und laut.
+
+### Prüfung M6-4 (2026-12-24) — Ross klagt draussen (Cloud-Ordnermount)
+
+Abgenommen: der TCP-Kläger (`rossnet::verbindung`), der
+HTTP-Antwort-Leser (`rossnet::http`), der Wolke-Härter
+(`rossshell::wolke`) und die Kernel-Andockung (`netz::cloud_*`).
+- **Gesehen, gut (Sperre gegen Blind-Ansprachen):** jede Kläger-Rauschung
+  und jede Annahme hängt an der festen Gegenmarke (Quell-/Ziel-IP und
+  -Port); Segmente fremder Absender verschluckt er still, ein SYN/ACK
+  mit falscher Bestätigung ändert nichts. Ein Fremder am Weg kann die
+  Verbindung nicht füllen, ohne sie zu kennen.
+- **Benannte Grenze (bekannte Beschränkung, wie seit M4-8):** die
+  Kläger-Anfangsfolge (`WOLKE_ISN`) und der Kundenport sind
+  Boot-Konstanten. Auf der Beweis-Maschine (SLIRP, nur der Wirt
+  spricht Ross an) kann niemand eine Sitzung raten; auf echter
+  Hardware wäre eine feste ISN ein Türöffner für Angreifer, die die
+  Konstanten kennen. Verfeinerung: ISN aus der Uhr (TSC), wie der
+  Kernel sie für die Wanduhr schon kalibriert. Kein Blocker, weil
+  kein echter Draht am Boot hängt.
+- **Benannte Grenze (bewusster Minimalismus):** kein
+  Retransmissions-Takt, kein TIME_WAIT. Verlorene Rahmen löst der
+  Zeitbudget-Wächter (20 s je Abholung); die nächste Abholung nimmt
+  einen frischen Kundenport. Das steht im Modul und in docs/22 —
+  Ehrlichkeit vor Vollständigkeit.
+- **Ressourcen, alle hart gekappt:** Kläger-Eingang 16 KiB; der
+  Antwort-Strom im Kernel wächst nur bis Kopf-Kappe (8 KiB) plus
+  deklarierter Leib (≤ 1 MiB) — Widerspruch oder Übertreten nennt der
+  Leser seinen Grund; Wolke-Liste ≤ 64 KiB / 64 Einträge / Name ≤ 64 B
+  / Größe ≤ 4 MiB; die Framebuffer-Rücklese ist bildgroß (Decoder-
+  Kappen: Kante ≤ 2048, Pixel ≤ 1 Mi).
+- **Anfrage-Spaltung verweigert der Härter:** der Pfad der GET-Zeile
+  kommt aus der Wolke-Liste, und die lässt nur druckbares ASCII ohne
+  `/` und ohne führenden Punkt zu — CR und LF erreichen die
+  Request-Zeile nie. `anfrage` selbst baut den Text wie gegeben; die
+  Härtung liegt an der Vertrauensgrenze (dem Listenleser), und der
+  Wirts-Server (`cloudserver.py`) hält dieselben Regeln ein.
+- **Zahlenwege geprüft:** Folgezähler durchweg `wrapping_add`;
+  Annahmen `min(laenge, freiraum)`; `nimm` kopiert nur, was im
+  Puffer steht; die Decoder-Zeile weist Breite/Höhe 0 ab, damit die
+  Karten-Stichprobe (`bw - 1`) nie unterläuft.
+- **Offene, benannte Lücke (Erbe, kein Rückfall):** wie in M6-3
+  notiert sammelt der Ton-Pfad PCM ohne Sammelkappe; die
+  Cloud-Pfade haben ihre Kappen. Die Ton-Verfeinerung bleibt
+  ausstehend.

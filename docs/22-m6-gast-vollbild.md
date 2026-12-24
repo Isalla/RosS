@@ -86,7 +86,7 @@ Antrag (M7/V2). Der Volltrieb nennt die Maschine ehrlich beim Namen.
 | M6-2a ✅ | **Gast malt** (Serienbeweis): Postkasten-Schacht 5, Bild-Fenster als WB-RAM, Demo-Gast malt 8 Streifen, 72/72 Stichproben (2026-12-23) | Beweiszeile `Gast-Bild: 72/72 — der Gast malt` |
 | M6-2b ✅ | **Compositor-Vollbildkarte** mit Hotkey zurück (§102): F12 (2026-12-23, Beweisstation bestanden) | Gast-Streifen am Screenshot-Pixel (Blau (10,10), Gelb (10,300)), Rückweg am Desktop-Gold (40,40) |
 | M6-3 ✅ | **Gast-Audio**: virtio-sound-Nachbau (MMIO-Fenster bei `0xE000_0000`, EPT-Loch, Exit-Grund 48), Treiber im Demo-Gast, PCM → `audio`-Port → HDA (M6-3b: Umstieg von E/A auf MMIO, s. u.; Beweisstation 2026-12-24 bestanden) | Beweiszeile `Gast-Ton: Wiedergabe rollt — LPIB …, Umlaeufe 9, 43008 B verzehrt` plus externe Sonde: 440-Hz-Restanteil 0.022 in `probe.wav` |
-| M6-4 ⏳ | **Cloud-Modul**: HTTP-Ordnermount im Explorer über rossnet | Liste + Bildbytes vom Wirts-Server, Pixel bewiesen |
+| M6-4 ✅ | **Cloud-Modul**: HTTP-Ordnermount im Explorer über rossnet (TCP-Kläger + HTTP-Antwort-Leser, Beweislauf 2026-12-24 bestanden) | Beweiszeilen `/Wolke gemontert — 2 Eintraege …`, `/probe.jpg — 1281 Bytes … dekodiert zu 160x120`, Pixel-Wiederkunft 25/25; rotes Wirtsbild am Screenshot |
 | M6-5 ⏳ | **Tor M6** (§13) | Audit, README, Docs |
 
 ## M6-1a — Beweis und Lehren des Sonde-Laufs (2026-12-20)
@@ -568,6 +568,8 @@ nicht FTP, sondern **HTTP über TCP (rossnets eigener Stapel)**.
   sich damit sein Paket im LAN selbst.
 - **Vorarbeit in M6-4:** rossnet bekommt **TCP** (herausgefunden ist
   bisher nur UDP) — HTTP braucht es, es gehört in den M6-4-Umfang.
+  (Erfüllt am 2026-12-24: die Klägerseite `rossnet::verbindung` und
+  der Antwort-Leser in `rossnet::http`; der Hörer `lausch` bleibt.)
 
 ### Zwei Update-Klassen (2026-12-23, vom Autor festgelegt)
 
@@ -592,6 +594,43 @@ Das teilt die Zustellung in zwei Klassen:
 - **Rückfall für Userspace** ist dieselbe Münze: die alte Fassung
   bleibt als Vorversion greifbar (Snapshot oder Versionspfad), der
   Rückfall ist wieder nur ein `rename` — ohne Neustart.
+
+## M6-4-Beweislauf (2026-12-24, bestanden)
+
+Die Zustellung rollt: Ross klagt draussen — über seinen eigenen
+TCP-Stapel (`rossnet::verbindung`, Klägerseite) holt er per
+`rossnet::http` (Antwort-Leser) die Liste des Wirts-Servers
+(`scripts/cloudserver.py`), härtet sie zum Mount `/Wolke`
+(`rossshell::wolke`), zeigt sie dem Explorer (`Entdecker`), holt das
+JPEG, dekodiert es (`rossvideo`) und hebt die Pixel auf den Schirm.
+
+- **Host-Goldproben:** `rossnet/tests/verbindung_gold.rs` (9 Proben —
+  Handlauf, Lücken, Fenster, die zwei Enden, und der Zweikampf Kläger
+  gegen Lauscher: beide Seiten sehen dieselben Bytes) und fünf
+  Antwort-Proben in `http_gold.rs` (Runde Bahn gegen den eigenen
+  Schreiber, harte Kappen, Transportkodierungs-Absage).
+  rossnet: 64 Tests grün. rossshell: `wolke.rs` + 3 Proben
+  (Härtung, Widersprüche benannt, Explorer steht zur Rollenregel).
+- **Beweiszeilen im Volltrieb** (`boot-m64.sh`, QEMU-User-Netz,
+  Wirts-Server auf 127.0.0.1:8099 = Gast-Sicht 10.0.2.2):
+  `Cloud (8086:100e): /Wolke gemontert — 2 Eintraege, der Explorer
+  zeigt 2 Kinder.` · `/probe.jpg — 1281 Bytes durch den eigenen
+  Stapel, dekodiert zu 160x120 Pixeln.` (Gold: `mkmjpeg.py` schrieb
+  genau 1281 Bytes, 160×120, einfarbig rot) · `/probe.jpg geblitt bei
+  (1112,40) — Wiederkunft 25/25 Pixel treffen die Dekodierung.`
+- **Pixel am Screenshot:** `schuss-m64.png` zeigt das rote Wirtsbild
+  oben rechts — die fremden Bytes sind auf dem Schirm.
+- **Minimalismen des Klägers** (Spiegel zum Lauscher, Ehrlichkeit vor
+  Vollständigkeit): eine Verbindung je Kläger, exakte Bestätigungen,
+  kein Retransmissions-Takt (der Zeitbudget-Wächter des Kernels
+  löst), kein TIME_WAIT, Speisefenster hart bei 16 KiB; die
+  Gegenmarke steht fest (ARP), Fremdes wird still verschluckt.
+- Ross **als Client** ist damit Neuland gewesen: der bisherige Weg
+  (M4-8) war Ross-als-Server via hostfwd; Gast→Wirt erreicht in SLIRP
+  den Wirts-Loopback über 10.0.2.2 ohne Tür.
+
+Die Update-Zustellung (Manifest, Klassen, Slots) folgt über diesem
+Kanal; M6-4 liefert den Kanal, das Mount und den Pixelbeweis.
 
 ## Beweismittel-Form
 

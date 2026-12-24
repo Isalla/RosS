@@ -20,6 +20,7 @@ pub mod entdecker;
 pub mod programme;
 pub mod sitzung;
 pub mod verknuepfungen;
+pub mod wolke;
 
 use alloc::vec::Vec;
 use rosslib::{Class, Deinstall};
@@ -30,6 +31,7 @@ pub use entdecker::{Ansicht, Entdecker};
 pub use programme::{fallback_farbe, App, Raster};
 pub use sitzung::{Sitzung, Ziel};
 pub use verknuepfungen::{Ablage, Verknuepfung, Verknuepfungen};
+pub use wolke::{Eintrag, Wolke, WolkenFehler};
 
 /// Jeder abgewiesene Griff nennt seinen Grund — der Desktop übersetzt ihn
 /// in lesbaren Text, die Konsole gibt ihn als Exit-Grund aus (Parität).

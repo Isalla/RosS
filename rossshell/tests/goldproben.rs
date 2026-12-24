@@ -310,3 +310,113 @@ fn faelle_deterministisch_lesbar_und_verteilt() {
         }
     }
 }
+
+// ——— Wolke-Ordnermount (M6-4) ———
+
+use rossshell::{Wolke, WolkenFehler};
+
+fn sitzung_standard() -> rossshell::Sitzung {
+    rossshell::Sitzung::neu(User::new("anna", Role::Standard).unwrap(), Ziel::Desktop)
+}
+
+#[test]
+fn wolke_liste_lesen_haerten_mounten() {
+    let w = Wolke::aus_liste(b"probe.jpg 1024\nmein bild.png 2048\n").expect("mountet");
+    assert_eq!(w.eintraege.len(), 2);
+    assert_eq!(w.eintraege[0].name, "probe.jpg");
+    assert_eq!(w.eintraege[1].groesse, 2048);
+    assert!(w.datei("probe.jpg").is_some());
+    assert!(w.datei("fehitlt").is_none());
+    // Leerzeilen sind Ballast.
+    assert_eq!(
+        Wolke::aus_liste(b"a 1\n\n\nb 2\n").unwrap().eintraege.len(),
+        2
+    );
+}
+
+#[test]
+fn wolke_widersprueche_sind_benannt() {
+    // Ohne Groesse.
+    assert_eq!(
+        Wolke::aus_liste(b"ohnewert\n"),
+        Err(WolkenFehler::ZeileOhneGroesse(1))
+    );
+    // Groesse keine Zahl / ueber der Kappe.
+    assert_eq!(
+        Wolke::aus_liste(b"bild.jpg vier\n"),
+        Err(WolkenFehler::GroesseUngueltig(1))
+    );
+    assert_eq!(
+        Wolke::aus_liste(b"riesig.bin 4194305\n"),
+        Err(WolkenFehler::GroesseUngueltig(1))
+    );
+    // Namen: Pfadtrenner, fuehrender Punkt, Steuerzeichen, Leerlauf am Ende.
+    for stoff in [
+        &b"unten/x.jpg 1\n"[..],
+        &b".versteckt 1\n"[..],
+        &b" 1\n"[..],
+        &b"steuer\tzeichen.jpg 1\n"[..],
+        // Leerlauf am Ende des Namens (die Groesse ist das letzte Feld).
+        &b"x   1\n"[..],
+    ] {
+        assert!(
+            matches!(Wolke::aus_liste(stoff), Err(WolkenFehler::NameUngueltig(_))),
+            "{:?}",
+            String::from_utf8_lossy(stoff)
+        );
+    }
+    // Doppelname.
+    assert_eq!(
+        Wolke::aus_liste(b"a 1\na 2\n"),
+        Err(WolkenFehler::NameWiederholt(2))
+    );
+    // Ueber die Eintragskappe.
+    let viel: Vec<u8> = (0..65)
+        .flat_map(|i| format!("datei{i} 1\n").into_bytes())
+        .collect();
+    assert_eq!(Wolke::aus_liste(&viel), Err(WolkenFehler::ZuVieleEintraege));
+    // Ueber die Listenkappe.
+    let lang = vec![b'a'; 64 * 1024 + 1];
+    assert_eq!(Wolke::aus_liste(&lang), Err(WolkenFehler::ListeZuLang));
+}
+
+#[test]
+fn explorer_mount_zeigt_kinder_und_bleibt_lesbar() {
+    let sitzung = sitzung_standard();
+    let mut e = Entdecker::neu(&["anna"]);
+    // Ohne Mount gibt es den Knoten nicht.
+    assert_eq!(e.zeige(&sitzung, "/Wolke"), Err(Fehler::KnotenFehlt));
+    assert!(!e
+        .zeige(&sitzung, "/")
+        .unwrap()
+        .kinder
+        .iter()
+        .any(|k| k == "/Wolke"));
+    // Mit Mount: Wurzel nennt ihn, er nennt die Dateien, alles read-only.
+    e.wolke_anklemmen(Some(
+        Wolke::aus_liste(b"probe.jpg 1024\nzwei.txt 7\n").unwrap(),
+    ));
+    assert!(e
+        .zeige(&sitzung, "/")
+        .unwrap()
+        .kinder
+        .iter()
+        .any(|k| k == "/Wolke"));
+    let ansicht = e.zeige(&sitzung, "/Wolke").unwrap();
+    assert_eq!(
+        ansicht.kinder,
+        vec![
+            String::from("/Wolke/probe.jpg"),
+            String::from("/Wolke/zwei.txt")
+        ]
+    );
+    assert!(!ansicht.beschreibbar, "das Mount ist nur lesbar");
+    // Eine Datei ist kein Ordner — der Explorer zeigt keinen Kinderknoten.
+    assert_eq!(
+        e.zeige(&sitzung, "/Wolke/probe.jpg"),
+        Err(Fehler::KnotenFehlt)
+    );
+    // Abklemmen laesst den Knoten wieder verschwinden.
+    e.wolke_anklemmen(None);
+    assert_eq!(e.zeige(&sitzung, "/Wolke"), Err(Fehler::KnotenFehlt));
+}
