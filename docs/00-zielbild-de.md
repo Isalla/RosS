@@ -268,6 +268,12 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   Onboard-Soundkarte** (Codec-Enumeration + PCI-Backend + Format-Handschlag,
   [`docs/24`](24-m7-gaming-modul.md)) — über den selben `rossaudio`-Mixer wie M7,
   damit Gast- und Nativ-Ton eine gemeinsame Grenzlinie haben (§22).
+  **Ausgearbeitet als Spur B / echte Hardware (M10 + M11) in
+  [`docs/25`](25-v2-echte-hardware.md)** — PCI-/ACPI-Geräte-Modell, echte
+  Treiber (AHCI/USB-HID/Anzeige/AC-HDA), Vulkan am echten Gerät. QEMU stellt
+  genau diese echten PCI-Geräte bereit, also sind M10 und M11-1 im QEMU
+  gültig abnehmbar; nur Vulkan-Vollbild und Blank-Metal-Boot brauchen den
+  echten AMD-Rechner.
 
 **Meilenstein-Gate (Regel):** Nach jedem erreichten Meilenstein wird vor dem Start des
 nächsten ein ausführlicher **Sicherheits- und Bug-Check** durchgeführt: Code-Audit des

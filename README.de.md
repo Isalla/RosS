@@ -14,7 +14,8 @@ sicher per Design (Secure Boot, ed25519-Signaturen, A/B-Updates mit
 Rückrollen) und barrierefrei per Design (Tastatur, Sprache, Screenreader,
 Controller).
 
-> ⚠️ **Status: frühe Entwicklung (Meilenstein M2)** — das `ross-kernel.efi`
+> ⚠️ **Status: M0–M7 abgeschlossen · Spur B / echte Hardware (M10/M11) in
+> Arbeit** — das `ross-kernel.efi`
 > (PE32+ EFI-App) **bootet in QEMU/UEFI**; Modul-Mechanismus (`.rpp`,
 > Signatur-Kette, Lifecycle, Broker/IPC, Identitäten), die A/B-Update-Maschine
 > mit Anti-Rollback, der Audio-Mischerkern sowie Blockebene + strenger
@@ -114,7 +115,12 @@ Controller).
 > Karte und Konsole, Erststart-Wächter — und seit dem M3-Gate liest der
 > Kernel die §9-Sperrliste selbst: gesperrte Module bleiben zu, von der
 > Treibersuche über das Depot bis zur Ablage. Der Paketplan für M3
-> steht in [docs/10](docs/10-m3-arbeitspakete.md).
+> steht in [docs/10](docs/10-m3-arbeitspakete.md). **Seitdem folgen M4–M7**
+> (KI-Modul `rossai`, GPU-Compute + Multihead, Gast-Vollbild via `rosshyp`,
+> Gaming-Modul + Launcher mit Ton über den Mischer) — der Stand je Meilenstein
+> steht in der **Roadmap-Tafel unten**; M0–M7 ✅. **Spur B / echte Hardware
+> (M10 PCI-/ACPI-Geräte-Modell + M11 echte AC-HDA-Karte und natives Gaming)**
+> ist als V2 ausgearbeitet in [docs/25](docs/25-v2-echte-hardware.md).
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
 > (auch [auf Englisch](docs/00-zielbild-en.md)); Details:
 > [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md),
@@ -135,7 +141,13 @@ Controller).
 > [`docs/16-video-pfad.md`](docs/16-video-pfad.md),
 > [`docs/17-anmeldung-und-login.md`](docs/17-anmeldung-und-login.md),
 > [`docs/18-desktop-anwendung.md`](docs/18-desktop-anwendung.md),
-> [`docs/19-rescue.md`](docs/19-rescue.md).
+> [`docs/19-rescue.md`](docs/19-rescue.md),
+> [`docs/20-m4-ki-modul.md`](docs/20-m4-ki-modul.md),
+> [`docs/21-m5-gpu-compute.md`](docs/21-m5-gpu-compute.md),
+> [`docs/22-m6-gast-vollbild.md`](docs/22-m6-gast-vollbild.md),
+> [`docs/23-sicherheits-modell.md`](docs/23-sicherheits-modell.md),
+> [`docs/24-m7-gaming-modul.md`](docs/24-m7-gaming-modul.md),
+> [`docs/25-v2-echte-hardware.md`](docs/25-v2-echte-hardware.md).
 
 ## Was Ross anders macht
 
@@ -177,6 +189,8 @@ Controller).
 | **M5** ✅ | GPU-Compute: eigener Bochs-VBE-Treiber (`rossgpu`, zweiter Kopf mit echtem EDID), Compute-Schiene (`rossai::geraet` — Backend-Vertrag + CPU-Referenz, bitgleich zum direkten Pfad), Multihead im Compositor (Kopf-Register, Hotplug-Bergung, Rückgabe an die Konsole) und KI am Gerät (chat.completion über die Schiene, Antwort-Gold bytegenau) — bewiesen im Volltrieb unter QEMU; eine gerättragende Rechen-Maschine braucht ein echtes Rechen-Gerät (Grenze, in [`docs/22`](docs/22-m6-gast-vollbild.md) festgehalten — die Schiene bleibt die Naht); Arbeitspaket: [`docs/21`](docs/21-m5-gpu-compute.md) |
 | **M6** ✅ | Gast-Vollbild (V1-Spielweg): eigener VMX-Hypervisor (`rosshyp`) ✅, Gast-display per Framebuffer-Fenster ✅ (72/72 Pixel), Gast-Audio über virtio-sound-Nachbau im MMIO-Fenster ✅ (LPIB-Verzehr + 440-Hz-Sonde bewiesen), Cloud-Modul (HTTP-Mount im Explorer) ✅ (TCP-Kläger, 1281 Bildbytes + Pixel-Wiederkunft 25/25 bewiesen); Tor M6 ✅ (Audit: 9 Funde, 4 gast-reichbare behoben, docs/23) — Arbeitspaket: [`docs/22`](docs/22-m6-gast-vollbild.md) |
 | **M7** ✅ | Gaming-Modul + Launcher: Spiel-Vertrag/Katalog/`game.raider` (`rossspiele`, `forbid(unsafe)`), ein persistenter `rossaudio::Mixer` im Kernel mit Andockung nur übers Manifest-Rechtsschild (Cap `audio`, §22), Launcher-Takt (Bild + Ton + Taste + GOP-Rücklese), Startmenü — **Spiele mit Ton hart bewiesen** (Beweislauf: `game.raider` 389 Rahmen, `Underruns 0`, Bild zurückgelesen, Sonde 478,9 Hz 3,2 s; Grundton trägt den Ton extern messbar); Tor M7 ✅ (Audit: 3 Funde — Reentranz-Ausleihe, Mischer-Kappe/Sättigung, `klange`-Deckel — alle behoben, docs/23); Nachforderung Onboard-Soundkarte außerhalb des Gasts als V2-Aufgabe in [`docs/24`](docs/24-m7-gaming-modul.md) |
+| **M10** ⏳ | **Spur B / echte Hardware** — lauffähiges Geräte-Modell: PCI- + ACPI-Enumeration zur Bootzeit, Treiber-Bindung nach IDs (virtio wird *eine* Bindung), echte Treiber pollend: AHCI/SATA, USB-HID, Anzeige per PCI-BAR; IOMMU-Härtung optional. QEMU stellt genau diese echten PCI-Geräte bereit → im QEMU gültig abnehmbar. Arbeitspaket + Abnahme: [`docs/25`](docs/25-v2-echte-hardware.md) |
+| **M11** ⏳ | **V2-Ton + natives Gaming** — echte AC-HDA-Onboard-Soundkarte (Intel-HDA gegen `intel-hda`: CORB/RIRB, Codec-Verbs, Format-Handschlag, speist denselben `rossaudio`-Mixer wie M7; 440-Hz-Sonde durch den HDA-Pfad) — im QEMU beweisbar; natives Gaming/Vulkan am echten Gerät (Geräte-Enum + Pipeline beweisbar, Vollbild/FPS nur auf echtem AMD-Rechner). Arbeitspaket + Grenzen: [`docs/25`](docs/25-v2-echte-hardware.md) |
 
 Details und alle Architektur-Entscheidungen: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md). Das Sicherheitsmodell — was RosS von Haus aus gegen Viren, Ransomware, Trojaner, DDoS und Ausbrüche impft — steht in [`docs/23`](docs/23-sicherheits-modell.md).
 
