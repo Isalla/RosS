@@ -80,6 +80,45 @@ benannt (`kein HDA-Controller`, `kein Ethernet-Controller`, `kein NVMe-Controlle
 - **Bewusst ohne Ross-Platte:** die löste den kausalen Login-Pfad aus (wartet auf
   Taste) — Sache der schweren `boot-qemu.sh`, nicht dieses Wiederholbarkeits-Harness.
 
+## Grundlagen M8-2 (Recon 2026-12-25, vor dem ersten Kode)
+
+Die Maschine ist ein **QEMU-Gast mit durchgereichtem VMX** (`/dev/kvm`,
+`kvm_intel.nested=Y`). RosS sieht darin echtes VMX und kann selbst Hypervisor
+sein — **nested-KVM macht M8-2 *und* M8-3 vollständig in QEMU abnehmbar.**
+
+**Baseline-Beweis** (RosS unter `-machine q35,accel=kvm -cpu host`, Ross-Platte
+mit `/guest.bin`): `VMXON geglueckt` → `Anlauf: Kenn 0 … Beweis 1` →
+`Gast-Ausstieg: 36 Ausstaege, zuletzt Vorwegnahme-Timer` →
+`Gast-Schlag: Takt 0 -> … (wuchs ueber zwei Ausstaege)`. Der heutige
+Einzel-Gastlauf ist also **gruen**; der Kaefig setzt darauf auf.
+
+Fakten, die den Kode formen:
+- **Gast läuft früh:** `vmx::vmx_sonde` ist der erste Nachweis (Boot-Zeile 102)
+  und ruft intern `gast_versuch`. Der Gast endet **vor** der Anmeldung → das
+  Harness faengt „Gast-Schlag" kausal ab, bevor eine Taste blockiert.
+- **`/guest.bin` ist eingebaut:** `mkbtrfs.py` webt den Demo-Gast (Inode 272)
+  in jede Ross-Btrfs-Root — keine separate Bau-Station noetig.
+- **Trampolin-Vertrag:** Handler `ross_vm_ausstieg` liefert `0` = `vmresume`
+  (Gast weiter), nicht-`0` = Pass-Ende. `ross_vmx_durchlauf()` = **ein**
+  VMXON-Sitz; Wiederholbarkeit = denselben Sitz mehrfach durchlaufen, mit
+  `VMCLEAR/VMPTRLD/VMWRITE`-Neufuellung zwischen den `VMLAUNCH`en.
+- **Heutige Fehlerbehandlung:** jeder unbekannte Ausstieg (u. a. Grund 0
+  Ausnahme, Grund 33 Einlassfehler) faellt im Handler auf „Stopp" zurueck —
+  der **Wirt ueberlebt bereits**, aber es gibt **kein benanntes
+  Isolations-Urteil** und **keinen Mehr-Gast-Betrieb**. Genau das ergaenzt M8-2.
+
+**M8-2-Arbeitsschritte (Reihenfolge):**
+1. `ein_gastpass()` aus `gast_versuch` herausloesen (ein Durchlauf, klarer
+   Rueckgabe-Typ: Fertig / Abgestuerzt {grund, meldung} / Fehler).
+2. Kaefig-Schleife: N Gaeste hintereinander im selben VMXON-Sitz; jeder Pass
+   meldet benannt; **ein Absturz ueberlebt der Wirt und der naechste Gast
+   startet** (kein Blatt-/VMX-Zustands-Leck ueber die Pässe).
+3. kaputter Gast als Beweis: ein absichtlich fehlerhafter Gast (Grund 0/33) →
+   benanntes Isolations-Urteil, Boot laeuft weiter; gegen einen gesunden Gast
+   im selben Lauf abgrenzen.
+4. `scripts/gastkaefig.sh` (KVM, Ross-Platte): N Wiederholungen + ein
+   Absturz-Gast, prüft „Wirt ueberlebt, jeder naechste Gast startet".
+
 ## Sicherheitsflächen (docs/23-Gate) — neu in M8
 
 - **VMX-Zustandsmaschine** (VMXON/VMCLEAR/VMLAUNCH/VMXOFF über Läufe): ein
