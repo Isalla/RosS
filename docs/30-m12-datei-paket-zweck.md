@@ -26,7 +26,7 @@ schreibt den Zweck ins **signierte Manifest** und macht ihn **durchsetzbar**.
 |---|---|---|---|
 | **M12-1** · **`Dateizweck` + Manifest `ross/2`** | `enum Dateizweck` (docs/29 §2.1) einführen; Manifest-Felder `einstieg` und wiederholt `[[datei]]` (`pfad`/`zweck`/optional `sha256`); Parser um **ABI `ross/2`** erweitern; **strenge Regel bleibt**: unbekannter Schlüssel ⇒ abgelehnt, unbekannter `zweck` ⇒ abgelehnt; `ross/1` parst unverändert weiter | `rossmod`-Unit-Tests (Goldproben `ross/1` **und** `ross/2`, Fehlerfälle) | ✅ |
 | **M12-2** · **Verzeichnis-Prüfung, fail-closed** | Beim Prüfen eines Pakets gilt: **genau ein** `einstieg`, er zeigt auf eine vorhandene Datei, **jede** Datei des Containers hat einen Zweck, keine Doppel-/Geisterpfade, Verzeichnis deckt die Dateimenge exakt. Verletzung ⇒ Paket **abgelehnt** (fail-closed, Grundregel 1). Signatur deckt das Manifest (und damit die Zwecke) bereits ab ⇒ Zweck-Manipulation ist beweisbar | `container`/`angebot`-Tests; Negativproben: fehlender/mehrdeutiger Einstieg, unbekannter Zweck, getauschte Datei gegen deklarierten Pfad | ✅ |
-| **M12-3** · **Datei-Katalog zur Laufzeit** | Aus dem geprüften Verzeichnis einen **Katalog** bauen: `was_ist(pfad) -> Dateizweck` und `dateien_mit_zweck(zweck) -> [pfad]`. **Regel „registriert vs. nur auf Platte"** (docs/29 §2.5): nur deklarierte, signierte Paketdateien erscheinen; Scratch/Nutzerreste haben **keinen** Zweck. Katalog ist eine **Leseansicht** auf das eigene gemountete Paket — **keine** neue Pforte, die der Gast seitlich erreicht (V7) | Host-Tests (Katalog-Abfragen) + eine gast-sichtbare Schnittstelle; Nachweis, dass nicht deklarierte Dateien unsichtbar bleiben | ⏳ |
+| **M12-3** · **Datei-Katalog zur Laufzeit** | Aus dem geprüften Verzeichnis einen **Katalog** bauen: `was_ist(pfad) -> Dateizweck` und `dateien_mit_zweck(zweck) -> [pfad]`. **Regel „registriert vs. nur auf Platte"** (docs/29 §2.5): nur deklarierte, signierte Paketdateien erscheinen; Scratch/Nutzerreste haben **keinen** Zweck. Katalog ist eine **Leseansicht** auf das eigene gemountete Paket — **keine** neue Pforte, die der Gast seitlich erreicht (V7) | Host-Tests (Katalog-Abfragen) + eine gast-sichtbare Schnittstelle; Nachweis, dass nicht deklarierte Dateien unsichtbar bleiben | ✅ |
 | **M12-4** · **Gast-/Engine-Aufnahme (Abnahmeziel)** | Beweis im Repo: ein **Gast-Testprogramm** (Fixture) liest seinen Dateibaum über den Katalog, zählt nach **Zweck** auf, lädt Assets ohne Pfad-Raten — und **verweigert die Ausführung** jeder Nicht-`Einstieg`-Datei. Das ist der Beleg, dass die (externe) **RustEngine** den Baum so aufnehmen *kann*; die eigentliche Engine-Anbindung ist ein **Downstream-Handoff** wie docs/28 (dokumentiert, nicht hier gebaut) | **QEMU-Abnahme**: Gast listet Dateien mit Zweck; eine als `Ressource` deklarierte Datei wird **nicht** ausführbar; kein `[PANIC]` | ⏳ |
 
 **Reihenfolge:** M12-1 (Parser/Felder) → M12-2 (Prüfung braucht Felder) →
@@ -97,8 +97,18 @@ Der M12-Zuwachs wird vor Abnahme auditiert; die zu prüfenden Punkte:
   blinde Datei). Der Manifest-Eintrag selbst ist der Deklarationsträger und bleibt
   von der Deckung **ausgenommen** (deshalb der Parameter `manifest_pfad`). Für
   `ross/1` ist die Prüfung leer — ältere Pakete bleiben bitgenau gültig.
-- **Noch offen (M12-3):** der **Datei-Katalog zur Laufzeit** (`was_ist(pfad)`,
-  `dateien_mit_zweck(zweck)`) — eine Leseansicht auf das eigene geprüfte Paket.
+- **Umsetzung M12-3 (nach Abschluss):** `rossmod::katalog::DateiKatalog` — eine
+  Leseansicht, gebaut aus dem **Manifest** (`aus_manifest`), nie aus dem
+  Dateisystem. `was_ist(pfad)`, `dateien_mit_zweck(zweck)`, `einstieg()`,
+  `ist_ausfuehrbar(pfad)` (nur der Zweck-`Einstieg`), `alle()`. Das geprüfte
+  `rosspaket::angebot::Angebot` trägt den Katalog bei sich; für `ross/1` und
+  Kernel ist er leer. „registriert vs. nur auf Platte" ist inhärent erfüllt:
+  nur deklarierte Dateien erscheinen, Scratch-Reste sind `None`. 6 Unit-Tests +
+  End-to-End-Andock-Test in rosspaket. Die gast-sichtbare Schnittstelle (IPC/
+  Loader) ist bewusst M12-4.
+- **Noch offen (M12-4):** der QEMU-Beweis — ein Gast-Testprogramm zählt seinen
+  Dateibaum über den Katalog nach Zweck auf und verweigert die Ausführung jeder
+  Nicht-`Einstieg`-Datei (Downstream-Handoff der RustEngine wie docs/28).
 
 ## Ein-Satz-Fassung
 

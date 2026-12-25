@@ -16,6 +16,7 @@ pub mod container;
 pub mod depot;
 pub mod identity;
 pub mod ipc;
+pub mod katalog;
 pub mod lifecycle;
 pub mod manifest;
 pub mod policy;
@@ -24,6 +25,7 @@ pub mod zweckpruefung;
 
 pub use container::{Digester, Entry, Package, SignatureVerifier, Signer};
 pub use identity::{Role, User};
+pub use katalog::DateiKatalog;
 pub use lifecycle::{Module, State};
 pub use manifest::{Manifest, Version};
 pub use policy::{AllowList, Grant};

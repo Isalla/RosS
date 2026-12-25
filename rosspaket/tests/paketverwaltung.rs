@@ -562,6 +562,14 @@ fn ross2_verzeichnis_wird_in_der_pruefkette_durchgesetzt() {
     )
     .expect("deckendes ross/2 wird Angebot");
     assert_eq!(ok.name, "spiele.raider");
+    // M12-3: Die geprüfte Deklaration liegt als Katalog beim Angebot bei.
+    assert_eq!(ok.katalog.einstieg(), Some("programm.rex"));
+    assert_eq!(ok.katalog.anzahl(), 1);
+    assert!(ok.katalog.ist_ausfuehrbar("programm.rex"));
+    assert_eq!(
+        ok.katalog.was_ist("programm.rex"),
+        Some(rosslib::Dateizweck::Einstieg)
+    );
 
     // (b) Blinde Datei: Container fuehrt etwas mit, das kein Zweck deklariert.
     let blind = baut(manifest, &[b"daten/uebersehen.bin"]);
@@ -586,5 +594,9 @@ fn ross2_verzeichnis_wird_in_der_pruefkette_durchgesetzt() {
 
     // (e) ross/1 bleibt davon unberuehrt — das bestehende rpp-Paket geht durch.
     let alt = rpp("werkzeug.platte", "1.0.0", 3, "system", &[]);
-    assert!(aufnehmen(&alt, &SpielzeugPruefer, &Spielzeug, &verleger).is_ok());
+    let alt_angebot = aufnehmen(&alt, &SpielzeugPruefer, &Spielzeug, &verleger).expect("ross/1");
+    // M12-3: Das Grund-ABI traegt keine Zwecke — der Katalog ist leer, nichts
+    // ist allein nach diesem Weg ausführbar.
+    assert_eq!(alt_angebot.katalog.anzahl(), 0);
+    assert!(!alt_angebot.katalog.ist_ausfuehrbar("programm.rex"));
 }

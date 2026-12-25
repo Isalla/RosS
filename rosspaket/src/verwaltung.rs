@@ -15,6 +15,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use rosslib::{Class, Scope};
 use rossmod::container::{Digester, SignatureVerifier};
+use rossmod::katalog::DateiKatalog;
 use rossmod::zweckpruefung::ZweckFehler;
 use rossshell::{App, Entdecker, Fehler, Huelle, Raster};
 
@@ -249,6 +250,10 @@ fn angebot_aus_app(a: &App) -> Angebot {
         klasse: a.klasse,
         faehigkeiten: a.faehigkeiten.clone(),
         ist_kernel: false,
+        // Die Raster-Ansicht einer bereits installierten App traegt keinen
+        // Container bei sich — der Datei-Katalog ist hier leer. Der Katalog
+        // eines gemounteten Pakets kommt ueber den Pruef-/Mountweg (M12-4).
+        katalog: DateiKatalog::default(),
     }
 }
 

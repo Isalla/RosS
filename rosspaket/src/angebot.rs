@@ -17,6 +17,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use rosslib::Class;
 use rossmod::container::{Digester, Package, SignatureVerifier};
+use rossmod::katalog::DateiKatalog;
 use rossmod::manifest::{ManifestError, Version};
 use rossmod::update::{parse_descriptor, Target, UpdateError};
 use rossmod::zweckpruefung::ZweckFehler;
@@ -64,6 +65,9 @@ pub struct Angebot {
     pub klasse: Class,
     pub faehigkeiten: Vec<String>,
     pub ist_kernel: bool,
+    /// Leseansicht auf das deklarierte Datei-Verzeichnis (M12-3). Bei `ross/1`
+    /// und Kernel-Paketen leer — dort gibt es keine deklarierten Zwecke.
+    pub katalog: DateiKatalog,
 }
 
 impl Angebot {
@@ -119,7 +123,7 @@ pub fn aufnehmen<V: SignatureVerifier, D: Digester>(
         .to_string();
     let text = core::str::from_utf8(&inhalt.manifest).map_err(|_| AngebotFehler::Struktur)?;
     let m = parse_descriptor(text).map_err(AngebotFehler::Deskriptor)?;
-    let (name, klasse, faehigkeiten) = match &m.target {
+    let (name, klasse, faehigkeiten, katalog) = match &m.target {
         Target::Kernel => {
             if inhalt
                 .entries
@@ -128,7 +132,12 @@ pub fn aufnehmen<V: SignatureVerifier, D: Digester>(
             {
                 return Err(AngebotFehler::KernelZusatz);
             }
-            ("kernel".to_string(), Class::Core, Vec::new())
+            (
+                "kernel".to_string(),
+                Class::Core,
+                Vec::new(),
+                DateiKatalog::default(),
+            )
         }
         Target::Module(modul) => {
             // Genau ein Manifest-Eintrag: keiner ist Raterei, zwei sind
@@ -157,7 +166,16 @@ pub fn aufnehmen<V: SignatureVerifier, D: Digester>(
             // durch — die Pruefung ist fuer das Grund-ABI leer.
             rossmod::zweckpruefung::pruefe(&manifest, &inhalt.entries, MANIFEST_EINTRAG)
                 .map_err(AngebotFehler::Zweck)?;
-            (manifest.name, manifest.class, manifest.capabilities)
+            // Die geprüfte Deklaration wird zur Leseansicht (M12-3): Wer das
+            // Angebot haelt, kann Dateien nach Zweck fragen, ohne Pfade zu
+            // raten. Fuer ross/1 ist der Katalog leer.
+            let katalog = DateiKatalog::aus_manifest(&manifest);
+            (
+                manifest.name,
+                manifest.class,
+                manifest.capabilities,
+                katalog,
+            )
         }
     };
     Ok(Angebot {
@@ -168,6 +186,7 @@ pub fn aufnehmen<V: SignatureVerifier, D: Digester>(
         klasse,
         faehigkeiten,
         ist_kernel: matches!(m.target, Target::Kernel),
+        katalog,
     })
 }
 
