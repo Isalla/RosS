@@ -49,6 +49,13 @@ WAIT=$(( TIMEOUT < 8 ? TIMEOUT : TIMEOUT ))
 MARK_ABSCHLUSS="Als Nächstes: Interrupts, erster Task."
 MARK_SPAET="Audio-Dienst: Mischer läuft"
 MARK_DESKTOP="Desktop (rossdisplay):"
+# Feste END-Marke: die letzte stabile Zeile eines ESP-only-Boots (Anmeldung
+# vertagt, weil keine Ross-Platte da ist). Der Harness wartet bis HIERHER,
+# damit auch die spaeten Modell-/Cloud-/Login-Zeilen sicher ins Protokoll
+# fluellen, ehe die Determinismus-Signatur genommen und quittiert wird —
+# ein starr 1 s nach dem Mischer abgebrochener Lauf liefrt sonst eine
+# mal volle, mal luickenhafte Signatur (ein Zeitrennen, kein Kernel-Flake).
+MARK_ENDE="Anmeldung vertagt"
 
 # ---- Vorarbeit: Kernel + ESP einmal bauen (die Bilder bleiben liegen) --------
 echo "== Kernel bauen (uefi-Target) =="
@@ -98,10 +105,11 @@ ein_boot() {
     "${qemu_geruest[@]}" -serial file:"$ser" $opts \
     -qmp "unix:$sock,server=on,wait=off" >"$BOOT/qemu-$zeile-$i.err" 2>&1 &
   local pid=$!
-  # kausal: auf den spaeten Marker warten, dann sauber quittieren
+  # kausal: bis zur festen END-Marke warten, damit alle spaeten Zeilen
+  # fluellen; die spaeten Zwischenmarken dienen nur der Haengens-Diagnose.
   local erreicht=0
   for _ in $(seq 1 "$(( WAIT * 2 ))"); do
-    if grep -qF "$MARK_SPAET" "$ser" 2>/dev/null; then erreicht=1; break; fi
+    if grep -qF "$MARK_ENDE" "$ser" 2>/dev/null; then erreicht=1; break; fi
     kill -0 "$pid" 2>/dev/null || break
     sleep 0.5
   done
@@ -116,13 +124,15 @@ ein_boot() {
   if grep -qF '[PANIC]:' "$ser" 2>/dev/null; then
     grund="PANIK"
   elif [[ $erreicht -eq 0 ]]; then
-    # Kein spaeter Marker: entweder fruehe Panik oder Haengen — genauer ansehen
+    # Keine END-Marke: entweder fruehe Panik oder Haengen — genauer ansehen
     if ! grep -qF "$MARK_ABSCHLUSS" "$ser" 2>/dev/null; then
       grund="kein-Abschluss-Banner (Haengen oder frueher Abbruch)"
     elif ! grep -qF "$MARK_DESKTOP" "$ser" 2>/dev/null; then
       grund="kein-Desktop (Haengen nach M0-Banner)"
-    else
+    elif ! grep -qF "$MARK_SPAET" "$ser" 2>/dev/null; then
       grund="kein-Mischer (Haengen nach Desktop)"
+    else
+      grund="kein-Anmeldung (Haengen nach Mischer)"
     fi
   fi
   URTEIL="$grund"
