@@ -42,7 +42,7 @@ bevor die zweite beginnt.**
 |---|---|---|---|
 | **M8-1 · Wiederholbarkeits-Grundlage** | `scripts/stabilitaet.sh`: bootet RosS N× über eine kleine QEMU-Matrix (Zeilen `nackt`/`ton`/`netz`/`bild`), prüft je Lauf Abschluss + „keine Panik" (`[PANIC]:`) + Determinismus-Signatur; schreibt ein Flake-Journal | Matrix fährt grün, N≥10 je Zeile; Funde (falls) protokolliert | ✅ |
 | **M8-2 · Gast-Käfig (Isolation + Neustart)** | `rosshyp`/Kernel: Gast läuft **wiederholbar** (kein VMX-Zustands-Leck über Läufe), ein **abstürzender Gast** ist **isoliert** (Wirt überlebt, VMXOFF sauber, nächster Gast startet) | kaputter Gast unter QEMU → benanntes Isolations-Urteil, Boot läuft weiter; Mehrfachläufe lecken kein Blatt | ✅ |
-| **M8-3 · Gast-unter-Wirt (KVM-nested)** | RosS unter KVM: VMX-Sonde verhält sich korrekt (rührt VMX nur mit Fahne an), Nested-Pfad ohne Kipp | Boot unter `-enable-kvm` (VMX sichtbar/unsichtbar je nach Flag) beide sauber | ⏳ |
+| **M8-3 · Gast-unter-Wirt (KVM-nested)** | RosS unter KVM: VMX-Sonde verhält sich korrekt (rührt VMX nur mit Fahne an), Nested-Pfad ohne Kipp | Boot unter `-enable-kvm` (VMX sichtbar/unsichtbar je nach Flag) beide sauber | ✅ |
 | **M8-4 · Regression verankert** | M8-1..3 als **laufende Suite**; wird zum stehenden Gate für „stabil in Virtualisierung"; in README/docs festgeschrieben | Suite läuft; Tor M8 (§13) | ⏳ |
 
 **Reihenfolge:** M8-1 ist das Rückgrat (misst erst, wie stabil es *wirklich*
@@ -148,6 +148,29 @@ antwortet benannt. Der angebundene Robustheits-Fix in `scripts/stabilitaet.sh`
 (feste END-Marke `Anmeldung vertagt` statt starrer 1-s-Timeout nach dem Mischer)
 beseitigt ein **Zeitrennen** in der Determinismus-Signatur (spaete Modell-/Cloud-/
 Login-Zeilen fluellen jetzt sicher ein) — M8-1 faehrt danach erneut 4×10 grün.
+
+## Ergebnis M8-3 (Abnahme 2026-12-25)
+
+M8-3 braucht **keinen neuen Kernel-Kode** — die Sonde (M6-1) prüft schon zuerst
+CPUID.1:ECX[5] und rührt ohne diese Fahne kein VMX-MSR an. Was fehlte, war ein
+Beweis, der das **unter realem KVM** (nicht TCG) in **beiden** Flag-Lagen
+verankert. `scripts/gastkvm.sh` faehrt dazu denselben Kernel N× je Lage:
+
+| Lage | QEMU-CPU | erwartetes Verhalten | Ergebnis |
+|---|---|---|---|
+| `vmx_an` | `-cpu host,+vmx` | Fahne gesetzt → Sonde tritt in die Root (`VMXON geglueckt`), Nested-Pfad fährt den Käfig, Boot läuft weiter | **10/10 grün** |
+| `vmx_aus` | `-cpu host,-vmx` | Fahne maskiert → `kein VMX am CPU … keine MSR-Ruehrung`, kein VMXON, Boot läuft weiter | **10/10 grün** |
+
+Belegzeilen (Kernel-Fingerabdruck `8cb8159f…`, nested=`Y`):
+- `+vmx`: `VMXON geglueckt` → `Gast-Kaefig: 3/3 … Wirt ueberlebt` → `Anmeldung
+  vertagt` (Root unter nested-KVM betreten, Käfig fährt, Boot erreicht das Ende).
+- `-vmx`: `kein VMX am CPU (Blatt 1, ECX Bit 5 null) — keine MSR-Ruehrung` →
+  `Anmeldung vertagt` (kein VMXON, kein MSR-Griff, kein Panic, kein Kipp).
+
+**20/20 Boote grün, kein `[PANIC]:`.** Damit ist die Invariante gemessen, die
+M8-1 (TCG, immer „kein VMX") und M8-2 (KVM, immer „VMX da") einzeln nicht
+zeigen: **dieselbe Sonde entscheidet flag-treu** — mit Fahne Root und Käfig,
+ohne Fahne sauberer Verzicht — und der Nested-Pfad kippt den Boot nie.
 
 ## Sicherheitsflächen (docs/23-Gate) — neu in M8
 
