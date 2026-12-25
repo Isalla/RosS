@@ -1097,6 +1097,69 @@ mod efi {
             bild: u64,
         }
 
+        impl Ruestzeug {
+            /// M8-2: das Ruestzeug zurueckgeben — jede Seite, die
+            /// `ruestzeug_holen` unter der Kappe belegt hat, wird an die
+            /// Firmware zurueckgefuehrt. Der VMXON-/VMCS-Bereich ist eine
+            /// gemeinsame Zwei-Seiten-Besorgung, `vmcs` wohnt im zweiten
+            /// Blatt und wird mit `vmxon` frei. Nur wer jeden Sitz voll
+            /// zurueckgibt, kann den naechsten Gast starten, ohne dass sich
+            /// der Speicherueberhang von Lauf zu Lauf summiert — genau das
+            /// verlangt der Kaefig (docs/26, M8-2: kein Zustands-Leck).
+            fn gebe_frei(&self, bs: &BootServices) {
+                unsafe {
+                    let _ = bs.free_pages(self.vmxon, 2);
+                    let _ = bs.free_pages(self.io_bitmapa, 2);
+                    let _ = bs.free_pages(self.blaetter, BLOB_SEITEN);
+                    let _ = bs.free_pages(self.tafel, TAFEL_SEITEN);
+                    let _ = bs.free_pages(self.ept_basis, EPT_SEITEN);
+                    let _ = bs.free_pages(self.bilder, 3);
+                    let _ = bs.free_pages(self.fenster, 1);
+                    let _ = bs.free_pages(self.bild, BILD_SEITEN);
+                }
+            }
+        }
+
+        /// M8-2: das Ergebnis eines einzelnen Gast-Sitzes. Der Kaefig-
+        /// Treiber liest daran, ob ein Sitz den Gast gesund zu Ende fuehrte
+        /// oder einen Absturz isoliert und den Rechner weiterlaufen lies.
+        #[derive(Clone, Copy)]
+        struct GastErgebnis {
+            /// Der Sitz kehrte bis zu seinem regulaeren Ende zurueck — der
+            /// Rechner hat VMXOFF erreicht und ueberlebt den Gast.
+            erreicht: bool,
+            /// Der letzte Ausstiegsgrund (0 = Ausnahme, 48 = EPT, 33 =
+            /// Einlassfehler, 52 = Vorwegnahme-Timer als gesundes Ende).
+            grund: u32,
+            /// 1 = der Herzschlag wuchs (der Gast lief wirklich).
+            beweis: u64,
+        }
+
+        impl Default for GastErgebnis {
+            fn default() -> Self {
+                Self {
+                    erreicht: false,
+                    grund: 0xFFFF_FFFF,
+                    beweis: 0,
+                }
+            }
+        }
+
+        impl GastErgebnis {
+            /// Ein gesunder Sitz: der Gast lief (Herzschlag wuchs) und endete
+            /// mit einem kontrollierten Ausstieg (nicht Ausnahme, nicht
+            /// Einlassfehler).
+            fn gesund(&self) -> bool {
+                self.erreicht && self.beweis == 1 && matches!(self.grund, 12 | 52)
+            }
+            /// Ein isolierter Absturz: der Gast kam nicht zu Ende (kein
+            /// Herzschlag), aber der Sitz kehrte regulaer zurueck — der
+            /// Rechner hat den Ausstieg beantwortet und ueberlebt ihn.
+            fn isoliert(&self) -> bool {
+                self.erreicht && self.beweis != 1 && matches!(self.grund, 0 | 33 | 48)
+            }
+        }
+
         /// Der Postkasten wohnt auf einer 2-MiB-Stufe, damit die EPT ihn
         /// als ganzes UC-Blatt ueberlagern kann; das Gast-Bild (M6-2)
         /// zwei Stufen darueber bleibt WB-RAM. Kandidaten sind frei
@@ -1193,18 +1256,77 @@ mod efi {
             })
         }
 
-        /// M6-1b(3): der Gastlauf. Das VMCS wird aus dem Fuellplan gebaut,
-        /// VMLAUNCH treibt den Demo-Gast, und der Vorwegnahme-Timer hebt
-        /// nach spaetestens zwei Ausstiegen den Herzschlag aus dem
-        /// Postkasten. Fehlschlaege werden benannt; der Rechner kehrt in
-        /// den Zustand der Sonde zurueck — der Boot kippt nie.
+        /// M8-2: der Gast-Kaefig. Der Demo-Gast laeuft nicht mehr nur
+        /// einmal, sondern dreimal hinter einander im selben Boot: ein
+        /// gesunder Sitz, ein absichtlich kaputter (Gast-Anweisungzeiger im
+        /// ungemappten Niemandsland), wieder ein gesunder. Bewiesen wird
+        /// damit, dass der Wirt einen abstuerzenden Gast **isoliert** —
+        /// sauberer VMXOFF, das Ruestzeug wird je Sitz voll zurueckgegeben —
+        /// und der **naechste Gast trotzdem startet**. Ein Fehlschlag wird
+        /// nur benannt; der Boot kippt nie.
         fn gast_versuch(bs: &BootServices, f: &Faehigkeiten, saetze: &SteuerSaetze) {
             let Some(gast) = super::disks::datei_lesen(bs, "/guest.bin") else {
                 uefi::println!(
-                    "Ross meldet Gast-Absage: /guest.bin nicht in der Btrfs-Root — VMLAUNCH vertagt."
+                    "Ross meldet Gast-Absage: /guest.bin nicht in der Btrfs-Root — Kaefig vertagt."
                 );
                 return;
             };
+            // Sitz 1 — gesund: der Demo-Gast malt und hebt den Herzschlag.
+            uefi::println!("Ross meldet Gast-Kaefig: Sitz 1 (gesund) beginnt.");
+            let mut e1 = GastErgebnis::default();
+            gast_sitz(bs, f, saetze, &gast, false, &mut e1);
+            // Sitz 2 — kaputt: derselbeBlob, aber der Einstieg liegt im
+            // ungemappten Niemandsland; der Ausstieg muss den Rechner
+            // ueberleben lassen, nicht den Boot kippen.
+            uefi::println!("Ross meldet Gast-Kaefig: Sitz 2 (kaputt) beginnt.");
+            let mut e2 = GastErgebnis::default();
+            gast_sitz(bs, f, saetze, &gast, true, &mut e2);
+            // Sitz 3 — gesund: startet nach dem Absturz wieder sauber durch,
+            // beweist das der Kaefig keinen Blatt- oder VMX-Zustand leckt.
+            uefi::println!("Ross meldet Gast-Kaefig: Sitz 3 (gesund) beginnt.");
+            let mut e3 = GastErgebnis::default();
+            gast_sitz(bs, f, saetze, &gast, false, &mut e3);
+
+            let urteil = e1.gesund() && e2.isoliert() && e3.gesund();
+            uefi::println!(
+                "Ross meldet Gast-Kaefig: gesund1={} isoliert={} gesund2={} (Grund {}/{}/{}).",
+                e1.gesund(),
+                e2.isoliert(),
+                e3.gesund(),
+                e1.grund,
+                e2.grund,
+                e3.grund,
+            );
+            if urteil {
+                uefi::println!(
+                    "Ross meldet Gast-Kaefig: 3/3 — gesunder Gast, kaputter isoliert, naechster Gast startet. Wirt ueberlebt."
+                );
+            } else {
+                uefi::println!(
+                    "Ross meldet Gast-Kaefig: Abweichung — Rechner laeuft weiter, Kaefig-Urteil offen."
+                );
+            }
+        }
+
+        /// M8-2: ein einzelner Gast-Sitz — eine volle VMXON→Gast→VMXOFF-
+        /// Sitzung mit dem übergebenen Gastbild. Das VMCS wird aus dem
+        /// Fuellplan gebaut, VMLAUNCH treibt den Demo-Gast, und der
+        /// Vorwegnahme-Timer hebt nach spaetestens zwei Ausstiegen den
+        /// Herzschlag aus dem Postkasten (M6-1b(3)). `kaputt` stellt die
+        /// Gast-Anweisungzeiger absichtlich ins ungemappte Niemandsland
+        /// jenseits von `RAUM_BIS`, damit dieser Sitz deterministisch als
+        /// Absturz endet (Ausnahme oder EPT-Verletzung) — der Weg, den der
+        /// Käfig nutzt, um Isolation zu beweisen. Das Ergebnis landet in
+        /// `ergebnis`; jede Abbruch- und Erfolgsbahn gibt das Rüstzeug
+        /// vollständig zurück (kein Zustands-Leck über die Sitze).
+        fn gast_sitz(
+            bs: &BootServices,
+            f: &Faehigkeiten,
+            saetze: &SteuerSaetze,
+            gast: &[u8],
+            kaputt: bool,
+            ergebnis: &mut GastErgebnis,
+        ) {
             // Plausibilitätsprüfung gegen den Wortlaut des Zweitbaus
             // (scripts/mkguest.py, M6-3b): das Bild ist jetzt das volle
             // Gast-Blatt — acht Seiten, Einstieg bei Null. Wortlaut:
@@ -1227,7 +1349,7 @@ mod efi {
                 palette_bytes[i * 4..i * 4 + 4].copy_from_slice(&wort.to_le_bytes());
             }
             if gast.len() != BLOB_GROESSE
-                || gast.len() % 4 != 0
+                || !gast.len().is_multiple_of(4)
                 // Einstieg `mov rsi, rdi` (48 89 FE) muss im Code stehen.
                 || !gast[..PALETTE_AB]
                     .windows(3)
@@ -1280,12 +1402,17 @@ mod efi {
             if vmxon_auf(r.vmxon) != 0 {
                 uefi::println!("Ross meldet Gast-Absage: VMXON fuer den Gastlauf fehlgeschlagen.");
                 kr4_schreiben(altes_kr4);
+                r.gebe_frei(bs);
                 return;
             }
             // Immer zurueck in die Nicht-Root — auch auf jedem Fehlweg.
+            // M8-2: auf jedem dieser Wege geht das Ruestzeug voll zurueck,
+            // damit ein abgebrochener Sitz dem naechsten keinen Speicher
+            // unter der Kappe vorenthaelt.
             let ausstieg = |wort: alloc::string::String| {
                 vmxoff();
                 kr4_schreiben(altes_kr4);
+                r.gebe_frei(bs);
                 uefi::println!("Ross meldet Gast-Absage: {wort}.");
             };
             if unsafe { ross_vmclear(r.vmcs) } != 0 {
@@ -1361,7 +1488,17 @@ mod efi {
                 eptp: Ept::zeiger(r.ept_basis),
                 io_bitmapa: r.io_bitmapa,
                 gast_kr3: GastTafel::zeiger(r.tafel),
-                gast_rip: 0,
+                gast_rip: if kaputt {
+                    // M8-2-Isolationsbeweis: jenseits von RAUM_BIS liegt
+                    // weder in der Gast-Tafel noch in der EPT ein Rahmen —
+                    // der erste Instruktionssprung des Gasts steigt als
+                    // Ausnahme oder EPT-Verletzung aus, nie als stummer
+                    // Dreifachfehler. Der Halteweg laeuft durch denselben
+                    // Ausstiegs-Haelter wie jeder gesunde Gast.
+                    RAUM_BIS + 0x1000
+                } else {
+                    0
+                },
                 gast_stack_spitze: BLOB_GROESSE as u64,
                 gast_pat: gast_pat_rein(wirt_pat),
                 // Diagnose M6-2a: #BP(3), #UD(6), #GP(13), #PF(14) werden
@@ -1572,6 +1709,7 @@ mod efi {
                 uefi::println!(
                     "Ross meldet {was}-Fehler (Kenn {kenn}, Instruktionsfehler {irr:#X}) — Gastlauf nicht angetreten."
                 );
+                r.gebe_frei(bs);
                 return;
             }
             let grund_wort = match lauf.grund {
@@ -1691,6 +1829,16 @@ mod efi {
                     "Ross meldet Gast-Audio: kein Geraet erlebt — keine Port-Antwort geflossen."
                 ),
             }
+            // M8-2: der Sitz ist zu Ende — gesund oder isoliert abgestuerzt,
+            // in beiden Faellen hat der Rechner VMXOFF erreicht. Ergebnis
+            // ablegen und das Ruestzeug voll zurueckgeben, damit der
+            // naechste Sitz im Kaefig frischen Raum vorfindet.
+            *ergebnis = GastErgebnis {
+                erreicht: true,
+                grund: lauf.grund as u32,
+                beweis: lauf.beweis,
+            };
+            r.gebe_frei(bs);
         }
 
         /// Die Sonde selbst: lesen, deuten, melden.

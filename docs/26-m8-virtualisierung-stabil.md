@@ -41,7 +41,7 @@ bevor die zweite beginnt.**
 | Paket | Ergebnis | Abnahmekriterium | Status |
 |---|---|---|---|
 | **M8-1 · Wiederholbarkeits-Grundlage** | `scripts/stabilitaet.sh`: bootet RosS N× über eine kleine QEMU-Matrix (Zeilen `nackt`/`ton`/`netz`/`bild`), prüft je Lauf Abschluss + „keine Panik" (`[PANIC]:`) + Determinismus-Signatur; schreibt ein Flake-Journal | Matrix fährt grün, N≥10 je Zeile; Funde (falls) protokolliert | ✅ |
-| **M8-2 · Gast-Käfig (Isolation + Neustart)** | `rosshyp`/Kernel: Gast läuft **wiederholbar** (kein VMX-Zustands-Leck über Läufe), ein **abstürzender Gast** ist **isoliert** (Wirt überlebt, VMXOFF sauber, nächster Gast startet) | kaputter Gast unter QEMU → benanntes Isolations-Urteil, Boot läuft weiter; Mehrfachläufe lecken kein Blatt | ⏳ |
+| **M8-2 · Gast-Käfig (Isolation + Neustart)** | `rosshyp`/Kernel: Gast läuft **wiederholbar** (kein VMX-Zustands-Leck über Läufe), ein **abstürzender Gast** ist **isoliert** (Wirt überlebt, VMXOFF sauber, nächster Gast startet) | kaputter Gast unter QEMU → benanntes Isolations-Urteil, Boot läuft weiter; Mehrfachläufe lecken kein Blatt | ✅ |
 | **M8-3 · Gast-unter-Wirt (KVM-nested)** | RosS unter KVM: VMX-Sonde verhält sich korrekt (rührt VMX nur mit Fahne an), Nested-Pfad ohne Kipp | Boot unter `-enable-kvm` (VMX sichtbar/unsichtbar je nach Flag) beide sauber | ⏳ |
 | **M8-4 · Regression verankert** | M8-1..3 als **laufende Suite**; wird zum stehenden Gate für „stabil in Virtualisierung"; in README/docs festgeschrieben | Suite läuft; Tor M8 (§13) | ⏳ |
 
@@ -118,6 +118,36 @@ Fakten, die den Kode formen:
    im selben Lauf abgrenzen.
 4. `scripts/gastkaefig.sh` (KVM, Ross-Platte): N Wiederholungen + ein
    Absturz-Gast, prüft „Wirt ueberlebt, jeder naechste Gast startet".
+
+## Ergebnis M8-2 (Abnahme 2026-12-25)
+
+Käfig-Treiber im Kernel (`kernel/src/main.rs`): `gast_versuch` ist jetzt der
+Kaefig — er liest `/guest.bin` einmal und faehrt **drei Sitze** im selben Boot.
+Der eigentliche Durchlauf ist nach `gast_sitz(bs, f, saetze, gast, kaputt,
+ergebnis)` herausgeloest; `kaputt` stellt den Gast-Anweisungzeiger auf
+`RAUM_BIS + 0x1000` (jenseits von Gast-Tafel **und** EPT — weder dort noch dort
+liegt ein Rahmen), damit dieser Sitz deterministisch als Absturz endet. Neues
+`Ruestzeug::gebe_frei` gibt an **jedem** Ausstiegs-, Fehler- und Erfolgsende
+alle unter der Kappe belegten Seiten frei — der Grund, warum Sitz 3 nach Sitz 2
+wieder frischen Raum vorfindet (kein Zustands-Leck).
+
+Beweislauf unter nested-KVM (`scripts/gastkaefig.sh 10`, Kernel-Hash `25020e83…`):
+
+| Sitz | Einstieg | Ausstieg | Urteil |
+|---|---|---|---|
+| 1 gesund | Blob `0` | 36 Ausstiege, Grund 52 (Vorwegnahme-Timer), Beweis 1 | **gesund** |
+| 2 kaputt | `RAUM_BIS + 0x1000` | 1 Ausstieg, Grund 0 (#PF, Vektor 0xE, Gast-RIP `0x1000001000`) | **isoliert** |
+| 3 gesund | Blob `0` | 36 Ausstiege, Grund 52, Beweis 1 | **gesund** |
+
+Schlusszeile jedes Laufs: `Gast-Kaefig: gesund1=true isoliert=true gesund2=true
+(Grund 52/0/52)` → `3/3 — gesunder Gast, kaputter isoliert, naechster Gast
+startet. Wirt ueberlebt.` **10/10 Boote grün, kein `[PANIC]:`, kein Blatt-Leck.**
+Der kaputte Gast steigt als **#PF (Grund 0, Gast-RIP im Niemandsland)** aus —
+nicht als stummer Dreifachfehler; der Wirt erreicht in jedem Sitz VMXOFF und
+antwortet benannt. Der angebundene Robustheits-Fix in `scripts/stabilitaet.sh`
+(feste END-Marke `Anmeldung vertagt` statt starrer 1-s-Timeout nach dem Mischer)
+beseitigt ein **Zeitrennen** in der Determinismus-Signatur (spaete Modell-/Cloud-/
+Login-Zeilen fluellen jetzt sicher ein) — M8-1 faehrt danach erneut 4×10 grün.
 
 ## Sicherheitsflächen (docs/23-Gate) — neu in M8
 
