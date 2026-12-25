@@ -165,3 +165,10 @@ Spiel — unbrauchbar zu machen.
 Kein Meilenstein gesetzt. Auslöser zum Aufgreifen: das erste **Gast-Spiel**, das
 Integrität wirklich braucht. Bis dahin bleibt dies ein dokumentierter Antrag —
 die Richtung steht, der Kode nicht geschrieben.
+
+**Weiterführend:** [`docs/28`](28-anticheat-handoff.md) ist das **Handoff** zu diesem
+Antrag — es beschreibt den Wächter *und* die **optionale server-seitige
+Erkennung in der RustEngine** als zwei getrennt einschaltbare Teile samt
+Attestations-Naht, Kombinations-Matrix und offenen Abhängigkeiten (u. a. Krypto-
+Wurzel S-1). Dieses Dokument (27) erklärt das *Warum* und die Abgrenzung; 28 ist
+die Umsetzungs-Übergabe für eine KI/einen Entwickler.
