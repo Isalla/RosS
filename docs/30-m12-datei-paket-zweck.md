@@ -24,7 +24,7 @@ schreibt den Zweck ins **signierte Manifest** und macht ihn **durchsetzbar**.
 
 | Paket | Inhalt | Abnahme | Stand |
 |---|---|---|---|
-| **M12-1** · **`Dateizweck` + Manifest `ross/2`** | `enum Dateizweck` (docs/29 §2.1) einführen; Manifest-Felder `einstieg` und wiederholt `[[datei]]` (`pfad`/`zweck`/optional `sha256`); Parser um **ABI `ross/2`** erweitern; **strenge Regel bleibt**: unbekannter Schlüssel ⇒ abgelehnt, unbekannter `zweck` ⇒ abgelehnt; `ross/1` parst unverändert weiter | `rossmod`-Unit-Tests (Goldproben `ross/1` **und** `ross/2`, Fehlerfälle) | ⏳ |
+| **M12-1** · **`Dateizweck` + Manifest `ross/2`** | `enum Dateizweck` (docs/29 §2.1) einführen; Manifest-Felder `einstieg` und wiederholt `[[datei]]` (`pfad`/`zweck`/optional `sha256`); Parser um **ABI `ross/2`** erweitern; **strenge Regel bleibt**: unbekannter Schlüssel ⇒ abgelehnt, unbekannter `zweck` ⇒ abgelehnt; `ross/1` parst unverändert weiter | `rossmod`-Unit-Tests (Goldproben `ross/1` **und** `ross/2`, Fehlerfälle) | ✅ |
 | **M12-2** · **Verzeichnis-Prüfung, fail-closed** | Beim Prüfen eines Pakets gilt: **genau ein** `einstieg`, er zeigt auf eine vorhandene Datei, **jede** Datei des Containers hat einen Zweck, keine Doppel-/Geisterpfade, Verzeichnis deckt die Dateimenge exakt. Verletzung ⇒ Paket **abgelehnt** (fail-closed, Grundregel 1). Signatur deckt das Manifest (und damit die Zwecke) bereits ab ⇒ Zweck-Manipulation ist beweisbar | `container`/`angebot`-Tests; Negativproben: fehlender/mehrdeutiger Einstieg, unbekannter Zweck, getauschte Datei gegen deklarierten Pfad | ⏳ |
 | **M12-3** · **Datei-Katalog zur Laufzeit** | Aus dem geprüften Verzeichnis einen **Katalog** bauen: `was_ist(pfad) -> Dateizweck` und `dateien_mit_zweck(zweck) -> [pfad]`. **Regel „registriert vs. nur auf Platte"** (docs/29 §2.5): nur deklarierte, signierte Paketdateien erscheinen; Scratch/Nutzerreste haben **keinen** Zweck. Katalog ist eine **Leseansicht** auf das eigene gemountete Paket — **keine** neue Pforte, die der Gast seitlich erreicht (V7) | Host-Tests (Katalog-Abfragen) + eine gast-sichtbare Schnittstelle; Nachweis, dass nicht deklarierte Dateien unsichtbar bleiben | ⏳ |
 | **M12-4** · **Gast-/Engine-Aufnahme (Abnahmeziel)** | Beweis im Repo: ein **Gast-Testprogramm** (Fixture) liest seinen Dateibaum über den Katalog, zählt nach **Zweck** auf, lädt Assets ohne Pfad-Raten — und **verweigert die Ausführung** jeder Nicht-`Einstieg`-Datei. Das ist der Beleg, dass die (externe) **RustEngine** den Baum so aufnehmen *kann*; die eigentliche Engine-Anbindung ist ein **Downstream-Handoff** wie docs/28 (dokumentiert, nicht hier gebaut) | **QEMU-Abnahme**: Gast listet Dateien mit Zweck; eine als `Ressource` deklarierte Datei wird **nicht** ausführbar; kein `[PANIC]` | ⏳ |
@@ -75,16 +75,24 @@ Der M12-Zuwachs wird vor Abnahme auditiert; die zu prüfenden Punkte:
 - **keine Hardware, kein Scheduler, keine neue Quergrenze** — alles Host-Tests +
   QEMU; M9/M10/M11 bleiben davon unberührt geparkt.
 
-## Offene Punkte (vor M12-1 zu entscheiden)
+## Offene Punkte (Stand nach M12-1)
 
-- **Konkrete TOML-Form** des `[[datei]]`-Verzeichnisses (Feldnamen, ob Inline oder
-  Sektion) — Festlegung in M12-1, dann eingefroren.
-- **Heimat von `Dateizweck`**: `rosslib` (geteilt, wie `Class`/`Scope`) oder
-  `rossmod` — Tendenz `rosslib`, damit Gast/Kernel/Engine denselben Typ teilen.
+- **Heimat von `Dateizweck`: festgelegt** → `rosslib` (wie `Class`/`Scope`), damit
+  Kernel/Gast/Engine denselben Typ teilen (`rosslib::Dateizweck`).
+- **Konkrete TOML-Form: festgelegt** → wiederholter Abschnitt `[[datei]]` mit
+  `pfad` (relativer POSIX-Pfad, fail-closed gegen Flucht nach außen), `zweck`
+  (Kleinschreibungs-Kennung), optionalem `sha256` (64-stellig Hex). Top-Level-Feld
+  `einstieg`. Fest eingefroren, weitere Formen lehnt der Parser streng ab.
+- **`ross/2` manifest-seitig: festgelegt** → kein eigener Gast-/Loader-Handshake in
+  M12-1; `ross/1` parst byte-genau wie vorher, `ross/2` ergänzt nur die Zweck-Felder
+  und verbietet sie im Grund-ABI (`FeldNichtInAbi`).
 - **Einzel-Hash `sha256` je Datei** ist erst mit der Krypto-Wurzel **S-1** real
-  (bis dahin Platzhalter wie im Rest des Repos); Pflichtfeld ist er **nicht**.
-- **ABI-Handshake**: `ross/2` ist Manifest-seitig; ob der Gast-/Loader-Pfad eine
-  eigene Fähigkeits-Fahne „verstehe `ross/2`" braucht, klärt M12-1.
+  (bis dahin Platzhalter wie im Rest des Repos); Pflichtfeld ist er nicht — der
+  Parser erkennt nur die Form.
+- **Noch offen (M12-2):** die Semantik-Prüfung *über* Manifest-Grenzen hinweg (der
+  `einstieg` zeigt auf eine im Container vorhandene Datei; genau ein Zweck
+  `Einstieg`; Verzeichnis deckt die Dateimenge exakt). M12-1 prüft nur Struktur und
+  Form eines einzelnen Manifests.
 
 ## Ein-Satz-Fassung
 
