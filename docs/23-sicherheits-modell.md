@@ -289,7 +289,7 @@ für die zweite Akte strukturell bestens gestellt:
 
 | # | Paket | Fälligkeit |
 |---|---|---|
-| S-1 ⏳ | SHA-256 + Ed25519-**Prüfung** in `rosslib` (no_std), Gold gegen RFC-8032-Vektoren | vor M6-4 (die Mount-Aufnahme braucht echte Krypto) |
+| S-1 ⏳→M13 | SHA-256 + Ed25519-**Prüfung** in `rosslib` (no_std), Gold gegen RFC-8032-Vektoren | **als M13 eröffnet** (`docs/31`, 2026-12-26); vor M6-4 (die Mount-Aufnahme braucht echte Krypto) |
 | S-2 ⏳ | Änderungsraten-Wächter in der FS-Schicht + Auto-Sperre + Report | vor M6-Tor |
 | S-3 ⏳ | Ereignisjournal auf der State-Partition, erste Einspeiser: V1-Absagen, V3-Funde, V7-EPT-Verletzungen | mit S-1 zusammen sinnvoll |
 | S-4 ⏳ | HTTP-Mount: Client-only-Regel festgenagelt, Receive-/Listen-Quoten | Teil von M6-4 |

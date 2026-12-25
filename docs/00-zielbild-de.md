@@ -278,6 +278,16 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   Engine-Anbindung als dokumentierter Downstream-Handoff.
   Spezifikation → [`docs/29`](29-datei-paket-konzept.md); Arbeitspakete + Tor →
   [`docs/30`](30-m12-datei-paket-zweck.md).
+- **M13 — Echte Krypto-Wurzel (S-1)** *(aktuelle Software-Baustelle, QEMU/Host)*:
+  ersetzt im ganzen Repo den dokumentierten FNV-1a-Platzhalter durch
+  **handimplementierte** Krypto in `rosslib` (`no_std`, `forbid(unsafe_code)`,
+  **keine Fremd-Crates**): **SHA-256/512** (FIPS 180-4) + **Ed25519** (RFC 8032),
+  gold-getestet gegen Standard-Vektoren. Dockt an die **bestehenden** Traits
+  (`Digester`/`Signer`/`SignatureVerifier`) an — keine Grenze verschiebt sich;
+  das Toy-Backend bleibt als Test austauschbar grün. Macht die Vertrauenskette
+  (V1-Signaturpflicht, A/B-Update, M12-Zweck-Unterschrift) erstmals **real**.
+  Arbeitspakete + Tor → [`docs/31`](31-m13-krypto-wurzel.md); Sicherheitspunkt
+  S-1 → [`docs/23`](23-sicherheits-modell.md).
 - **M9 (geparkt) — AMD-V/SVM-Backend für `rosshyp`**: `rosshyp` ist Intel-VMX-only;
   der AMD-Pfad (VMCB statt VMCS) ist ein eigener großer Meilenstein nach M8.
 - **V2 — natives Gaming in Ross** *(geparkt: Trigger = belastbare AMD-GCN+-Karte
