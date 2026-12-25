@@ -15,6 +15,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use rosslib::{Class, Scope};
 use rossmod::container::{Digester, SignatureVerifier};
+use rossmod::zweckpruefung::ZweckFehler;
 use rossshell::{App, Entdecker, Fehler, Huelle, Raster};
 
 use crate::angebot::{aufnehmen, Angebot, AngebotFehler};
@@ -306,6 +307,24 @@ pub fn verwalt_text(f: &VerwaltFehler) -> String {
                 manifest,
             } => alloc::format!("Deskriptor nennt {descriptor}, Manifest nennt {manifest}"),
             AngebotFehler::KernelZusatz => String::from("Kernel-Paket mit Manifest — unplausibel"),
+            AngebotFehler::Zweck(z) => match z {
+                ZweckFehler::KeinEinstieg => {
+                    String::from("ross/2 ohne deklarierten Einstieg — fail-closed abgelehnt")
+                }
+                ZweckFehler::MehrdeutigerEinstieg => {
+                    String::from("mehr als ein Einstieg — zwei Startdateien")
+                }
+                ZweckFehler::EinstiegZwist { feld, verzeichnis } => alloc::format!(
+                    "Einstieg-Feld {feld} streitet mit dem Datei-Verzeichnis ({verzeichnis})"
+                ),
+                ZweckFehler::EinstiegFehlt(p) => {
+                    alloc::format!("deklarierter Einstieg {p} fehlt als Datei")
+                }
+                ZweckFehler::DateiFehlt(p) => alloc::format!("deklarierter Pfad {p} ohne Datei"),
+                ZweckFehler::ZweckFehlt(p) => {
+                    alloc::format!("mitgeführte Datei {p} ohne deklarierten Zweck")
+                }
+            },
         },
         VerwaltFehler::Ross(f) => grund_text(f),
         VerwaltFehler::KernelPaket => String::from("Kernel-Paket: dafuer ist der Update-Weg (§8)"),

@@ -7,7 +7,7 @@
 use rosslib::{Class, Deinstall, Scope};
 use rossmod::container::{Digester, Entry, Package, SignatureVerifier, Signer};
 use rossmod::identity::{Role, User};
-use rosspaket::angebot::AngebotFehler;
+use rosspaket::angebot::{aufnehmen, AngebotFehler};
 use rosspaket::befehle::ausfuehren;
 use rosspaket::konsent::{Antwort, Konsentliste};
 use rosspaket::verlag::Verlegerliste;
@@ -506,4 +506,85 @@ fn sperrliste_entnimmt_dem_regal_das_angebot() {
         "der Nachbar bleibt unangetastet"
     );
     assert_eq!(v.inventar().len(), 1);
+}
+
+// ------------------------------------------------- M12-2: Dateizweck-Kette
+
+/// Ein `ross/2`-Modulpaket durch die echte Pruefkette (Signatur → Verlag →
+/// Manifest → Verzeichnis-Deckung). Beweist, dass M12-2 nicht nur in rossmod
+/// testet, sondern in rosspaket andockt: Nur ein deckendes Verzeichnis wird
+/// Angebot; jeder Verstoß wird fail-closed abgelehnt.
+#[test]
+fn ross2_verzeichnis_wird_in_der_pruefkette_durchgesetzt() {
+    use rossmod::zweckpruefung::ZweckFehler;
+
+    let mut verleger = Verlegerliste::leer();
+    verleger
+        .aufnehmen(b"verlag-1", "Ross-Werkstatt")
+        .expect("Verlag");
+
+    // Deskriptor (Container-Header) und Modul-Manifest (Eintrag `manifest`)
+    // mit Einstieg + Deklaration der einzigen Nutzdatei.
+    let deskriptor = "target=\"spiele.raider\"\nversion=\"0.2.1\"\nnonce=7\n";
+    let manifest = "name = \"spiele.raider\"\nversion = \"0.2.1\"\nclass = \"optional\"\nabi = \"ross/2\"\neinstieg = \"programm.rex\"\ncapabilities = [\"display\"]\n\n[[datei]]\npfad = \"programm.rex\"\nzweck = \"einstieg\"\n";
+
+    let baut = |manifest: &str, zusaetze: &[&[u8]]| -> Vec<u8> {
+        let mut entries = vec![
+            Entry {
+                path: b"manifest".to_vec(),
+                data: manifest.as_bytes().to_vec(),
+            },
+            Entry {
+                path: b"programm.rex".to_vec(),
+                data: vec![0x7f, b'E', b'L', b'F'],
+            },
+        ];
+        for z in zusaetze {
+            entries.push(Entry {
+                path: z.to_vec(),
+                data: vec![0],
+            });
+        }
+        Package {
+            manifest: deskriptor.as_bytes(),
+            entries,
+        }
+        .pack(&Spielzeug, &SpielzeugZeichen)
+        .expect("packen")
+    };
+
+    // (a) Deckend: genau eine deklarierte Datei, sie ist da — wird Angebot.
+    let ok = aufnehmen(
+        &baut(manifest, &[]),
+        &SpielzeugPruefer,
+        &Spielzeug,
+        &verleger,
+    )
+    .expect("deckendes ross/2 wird Angebot");
+    assert_eq!(ok.name, "spiele.raider");
+
+    // (b) Blinde Datei: Container fuehrt etwas mit, das kein Zweck deklariert.
+    let blind = baut(manifest, &[b"daten/uebersehen.bin"]);
+    assert!(matches!(
+        aufnehmen(&blind, &SpielzeugPruefer, &Spielzeug, &verleger),
+        Err(AngebotFehler::Zweck(ZweckFehler::ZweckFehlt(_)))
+    ));
+
+    // (c) Geisterpfad: das Verzeichnis deklariert eine Datei, die fehlt.
+    let geist = "name = \"spiele.raider\"\nversion = \"0.2.1\"\nclass = \"optional\"\nabi = \"ross/2\"\neinstieg = \"programm.rex\"\n\n[[datei]]\npfad = \"programm.rex\"\nzweck = \"einstieg\"\n\n[[datei]]\npfad = \"daten/fehlt.bin\"\nzweck = \"ressource\"\n";
+    assert!(matches!(
+        aufnehmen(&baut(geist, &[]), &SpielzeugPruefer, &Spielzeug, &verleger),
+        Err(AngebotFehler::Zweck(ZweckFehler::DateiFehlt(_)))
+    ));
+
+    // (d) Kein Einstieg: die deklarierte Datei traegt keinen Zweck-Einstieg.
+    let ohne = "name = \"spiele.raider\"\nversion = \"0.2.1\"\nclass = \"optional\"\nabi = \"ross/2\"\neinstieg = \"programm.rex\"\n\n[[datei]]\npfad = \"programm.rex\"\nzweck = \"daten\"\n";
+    assert!(matches!(
+        aufnehmen(&baut(ohne, &[]), &SpielzeugPruefer, &Spielzeug, &verleger),
+        Err(AngebotFehler::Zweck(ZweckFehler::KeinEinstieg))
+    ));
+
+    // (e) ross/1 bleibt davon unberuehrt — das bestehende rpp-Paket geht durch.
+    let alt = rpp("werkzeug.platte", "1.0.0", 3, "system", &[]);
+    assert!(aufnehmen(&alt, &SpielzeugPruefer, &Spielzeug, &verleger).is_ok());
 }

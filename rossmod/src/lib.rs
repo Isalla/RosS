@@ -20,6 +20,7 @@ pub mod lifecycle;
 pub mod manifest;
 pub mod policy;
 pub mod update;
+pub mod zweckpruefung;
 
 pub use container::{Digester, Entry, Package, SignatureVerifier, Signer};
 pub use identity::{Role, User};

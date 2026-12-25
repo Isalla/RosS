@@ -19,6 +19,7 @@ use rosslib::Class;
 use rossmod::container::{Digester, Package, SignatureVerifier};
 use rossmod::manifest::{ManifestError, Version};
 use rossmod::update::{parse_descriptor, Target, UpdateError};
+use rossmod::zweckpruefung::ZweckFehler;
 
 use crate::verlag::Verlegerliste;
 
@@ -47,6 +48,9 @@ pub enum AngebotFehler {
     },
     /// Kernel-Paket mit Manifest-Eintrag — das Ziel hat keine Klasse.
     KernelZusatz,
+    /// `ross/2`: Datei-Verzeichnis passt nicht zum Container — fail-closed
+    /// abgelehnt (kein/mehrdeutiger Einstieg, Geisterpfad, blinde Datei).
+    Zweck(ZweckFehler),
 }
 
 /// Was der Nutzer sieht, bevor er etwas tut: Wer, was, welche Fassung,
@@ -148,6 +152,11 @@ pub fn aufnehmen<V: SignatureVerifier, D: Digester>(
                     manifest: manifest.name.clone(),
                 });
             }
+            // ross/2: Das deklarierte Datei-Verzeichnis muss den Container
+            // exakt decken (fail-closed, M12-2). ross/1 geht unveraendert
+            // durch — die Pruefung ist fuer das Grund-ABI leer.
+            rossmod::zweckpruefung::pruefe(&manifest, &inhalt.entries, MANIFEST_EINTRAG)
+                .map_err(AngebotFehler::Zweck)?;
             (manifest.name, manifest.class, manifest.capabilities)
         }
     };
