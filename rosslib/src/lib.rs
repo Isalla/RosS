@@ -5,6 +5,11 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+/// SHA-2-Familie (M13-1, S-1): `sha256`/`sha512`, handimplementiert, `no_std`,
+/// kein `unsafe`, keine Fremd-Crates. Foundation der echten Krypto-Wurzel.
+pub mod sha;
+pub use sha::{sha256, sha512};
+
 /// Schutzklassen (§5). `core`/`system` sind geschuetzt, nicht deinstallierbar.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Class {
