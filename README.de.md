@@ -14,8 +14,7 @@ sicher per Design (Secure Boot, ed25519-Signaturen, A/B-Updates mit
 Rückrollen) und barrierefrei per Design (Tastatur, Sprache, Screenreader,
 Controller).
 
-> ⚠️ **Status: M0–M7 abgeschlossen · aktive Baustelle M8 (Virtualisierung
-> stabil) · Hardware-Track (M10/M11) geparkt bis Karte da ist** — das
+> ⚠️ **Status: M0–M8 abgeschlossen (Virtualisierung stabil — Suite `scripts/m8-virtualisierung.sh` als stehendes Gate) · nächste Baustelle noch nicht geöffnet (M9 AMD-V / M10 echte Hardware / M11 natives Gaming — Entscheidung steht aus) · Hardware-Track (M10/M11) geparkt bis Karte da ist** — das
 > `ross-kernel.efi`
 > (PE32+ EFI-App) **bootet in QEMU/UEFI**; Modul-Mechanismus (`.rpp`,
 > Signatur-Kette, Lifecycle, Broker/IPC, Identitäten), die A/B-Update-Maschine
@@ -119,15 +118,18 @@ Controller).
 > steht in [docs/10](docs/10-m3-arbeitspakete.md). **Seitdem folgen M4–M7**
 > (KI-Modul `rossai`, GPU-Compute + Multihead, Gast-Vollbild via `rosshyp`,
 > Gaming-Modul + Launcher mit Ton über den Mischer) — der Stand je Meilenstein
-> steht in der **Roadmap-Tafel unten**; M0–M7 ✅. **Aktuelle Baustelle: M8 —
-> Betriebssicherheit unter Virtualisierung** (RosS wiederholbar stabil als
-> Gast + robustester eingebauter Hypervisor; alles in QEMU abnehmbar) in
-> [docs/26](docs/26-m8-virtualisierung-stabil.md). Der **Hardware-Track**
+> steht in der **Roadmap-Tafel unten**; M0–M8 ✅. **M8 — Betriebssicherheit
+> unter Virtualisierung** ist fertig und stabil: RosS wiederholbar stabil als
+> Gast + robuster eingebauter Hypervisor; alles in QEMU/nested-KVM abnehmbar,
+> Regressionssuite als stehendes Gate (`scripts/m8-virtualisierung.sh`,
+> docs/26). Der **Hardware-Track**
 > (Spur B: M10 PCI-/ACPI-Geräte-Modell, M11 echte AC-HDA-Karte + natives
 > Gaming/Vulkan) ist ausgearbeitet in [docs/25](docs/25-v2-echte-hardware.md),
-> aber **geparkt**: M11-2 braucht eine belastbare AMD-GCN+-Karte, und laut
-> Arbeitsprinzip wird erst M8 fertig und stabil, bevor die nächste Baustelle
-> aufgemacht wird.
+> aber **geparkt**: M11-2 braucht eine belastbare AMD-GCN+-Karte. Nach dem
+> Arbeitsprinzip („eine Baustelle fertig und stabil, bevor die zweite
+> beginnt") ist M8 nun abgeschlossen — die **nächste Baustelle wird erst auf
+> ausdrückliche Entscheidung des Autors geöffnet** (M9 AMD-V, M10 Hardware
+> oder anderes).
 > Architektur-Spezifikation: [`docs/00-zielbild-de.md`](docs/00-zielbild-de.md)
 > (auch [auf Englisch](docs/00-zielbild-en.md)); Details:
 > [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md),
@@ -197,7 +199,7 @@ Controller).
 | **M5** ✅ | GPU-Compute: eigener Bochs-VBE-Treiber (`rossgpu`, zweiter Kopf mit echtem EDID), Compute-Schiene (`rossai::geraet` — Backend-Vertrag + CPU-Referenz, bitgleich zum direkten Pfad), Multihead im Compositor (Kopf-Register, Hotplug-Bergung, Rückgabe an die Konsole) und KI am Gerät (chat.completion über die Schiene, Antwort-Gold bytegenau) — bewiesen im Volltrieb unter QEMU; eine gerättragende Rechen-Maschine braucht ein echtes Rechen-Gerät (Grenze, in [`docs/22`](docs/22-m6-gast-vollbild.md) festgehalten — die Schiene bleibt die Naht); Arbeitspaket: [`docs/21`](docs/21-m5-gpu-compute.md) |
 | **M6** ✅ | Gast-Vollbild (V1-Spielweg): eigener VMX-Hypervisor (`rosshyp`) ✅, Gast-display per Framebuffer-Fenster ✅ (72/72 Pixel), Gast-Audio über virtio-sound-Nachbau im MMIO-Fenster ✅ (LPIB-Verzehr + 440-Hz-Sonde bewiesen), Cloud-Modul (HTTP-Mount im Explorer) ✅ (TCP-Kläger, 1281 Bildbytes + Pixel-Wiederkunft 25/25 bewiesen); Tor M6 ✅ (Audit: 9 Funde, 4 gast-reichbare behoben, docs/23) — Arbeitspaket: [`docs/22`](docs/22-m6-gast-vollbild.md) |
 | **M7** ✅ | Gaming-Modul + Launcher: Spiel-Vertrag/Katalog/`game.raider` (`rossspiele`, `forbid(unsafe)`), ein persistenter `rossaudio::Mixer` im Kernel mit Andockung nur übers Manifest-Rechtsschild (Cap `audio`, §22), Launcher-Takt (Bild + Ton + Taste + GOP-Rücklese), Startmenü — **Spiele mit Ton hart bewiesen** (Beweislauf: `game.raider` 389 Rahmen, `Underruns 0`, Bild zurückgelesen, Sonde 478,9 Hz 3,2 s; Grundton trägt den Ton extern messbar); Tor M7 ✅ (Audit: 3 Funde — Reentranz-Ausleihe, Mischer-Kappe/Sättigung, `klange`-Deckel — alle behoben, docs/23); Nachforderung Onboard-Soundkarte außerhalb des Gasts als V2-Aufgabe in [`docs/24`](docs/24-m7-gaming-modul.md) |
-| **M8** ⏳ | **Betriebssicherheit unter Virtualisierung** (aktive Baustelle) — RosS wiederholbar stabil **als Gast** (QEMU-Matrix, saubere Degradation, Regressionssuite) **und** eingebauter Hypervisor `rosshyp` robust: wiederholter Gastbetrieb ohne Zustands-Leck, **Gast-Absturz isoliert** (Wirt überlebt, sauberer VMXOFF, nächster Gast startet), KVM-nested sauber. Alles in QEMU abnehmbar. Arbeitspaket: [`docs/26`](docs/26-m8-virtualisierung-stabil.md) |
+| **M8** ✅ | **Betriebssicherheit unter Virtualisierung** — RosS wiederholbar stabil **als Gast** (QEMU-Matrix: 4 Zeilen × N Boots, feste END-Marke, kein Flake/Panik, deterministisch) **und** eingebauter Hypervisor `rosshyp` robust: wiederholter Gastbetrieb ohne Zustands-Leck, **Gast-Absturz isoliert** (kaputter Gast = #PF jenseits Gast-Tafel + EPT → Wirt überlebt, VMXOFF sauber, nächster Gast startet: `Gast-Kaefig: 3/3`), VMX-Sonde unter realem KVM flag-treu (mit `+vmx` Root, ohne `-vmx` kein MSR-Griff). Alles in QEMU/nested-KVM abnehmbar; Suite `scripts/m8-virtualisierung.sh` als stehendes Gate (21 Boote grün); Tor M8 ✅ (docs/23) — Arbeitspaket: [`docs/26`](docs/26-m8-virtualisierung-stabil.md) |
 | **M9** ⏸ *(geparkt)* | **AMD-V/SVM-Backend für `rosshyp`** (VMCB statt VMCS) — `rosshyp` ist heute Intel-VMX-only; der AMD-Pfad ist ein eigener großer Brocken. Trigger: nach M8, wenn die AMD-Baustelle ansteht. [`docs/26`](docs/26-m8-virtualisierung-stabil.md) |
 | **M10** ⏸ *(geparkt)* | **Spur B / echte Hardware** — lauffähiges Geräte-Modell: PCI- + ACPI-Enumeration zur Bootzeit, Treiber-Bindung nach IDs (virtio wird *eine* Bindung), echte Treiber pollend: AHCI/SATA, USB-HID, Anzeige per PCI-BAR; IOMMU-Härtung optional. QEMU stellt genau diese echten PCI-Geräte bereit → im QEMU gültig abnehmbar. Arbeitspaket + Abnahme: [`docs/25`](docs/25-v2-echte-hardware.md) |
 | **M11** ⏸ *(geparkt)* | **V2-Ton + natives Gaming** — echte AC-HDA-Onboard-Soundkarte (Intel-HDA gegen `intel-hda`: CORB/RIRB, Codec-Verbs, Format-Handschlag, speist denselben `rossaudio`-Mixer wie M7; 440-Hz-Sonde durch den HDA-Pfad) — im QEMU beweisbar; natives Gaming/Vulkan am echten Gerät (Geräte-Enum + Pipeline beweisbar, Vollbild/FPS nur auf echtem AMD-Rechner). Arbeitspaket + Grenzen: [`docs/25`](docs/25-v2-echte-hardware.md) |
@@ -238,6 +240,20 @@ Installation funktioniert identisch.)
 Für das echte bootbare UEFI-Image ist die isolierte Toolchain unter `.tools/`
 zuständig (getrennt, damit die geteilte System-Toolchain nie angefasst wird) —
 siehe [`docs/TOOLCHAIN.md`](docs/TOOLCHAIN.md).
+
+**Stabilität in Virtualisierung (M8-Gate).** Die Meilensteine M8-1..3 sind zu
+einer laufenden Suite gebündelt; sie ist das stehende Tor für „stabil in
+Virtualisierung":
+
+```sh
+scripts/m8-virtualisierung.sh [N]   # N Boots je Teilbeweis (Standard 5)
+```
+
+Sie fährt `stabilitaet.sh` (Wiederholbarkeit + saubere Degradation, TCG),
+`gastkaefig.sh` (Gast-Absturz isoliert, Neustart) und `gastkvm.sh` (VMX-Sonde
+unter realem KVM, beide Flag-Lagen). Die beiden letzten brauchen `/dev/kvm`
+und sagen ohne echtes KVM klar ab (dann fährt nur der TCG-Teil). Volles Tor nur
+auf einem KVM-Rechner. Details: [`docs/26`](docs/26-m8-virtualisierung-stabil.md).
 
 ## Mitwirken
 

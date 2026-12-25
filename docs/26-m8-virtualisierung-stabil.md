@@ -43,7 +43,7 @@ bevor die zweite beginnt.**
 | **M8-1 · Wiederholbarkeits-Grundlage** | `scripts/stabilitaet.sh`: bootet RosS N× über eine kleine QEMU-Matrix (Zeilen `nackt`/`ton`/`netz`/`bild`), prüft je Lauf Abschluss + „keine Panik" (`[PANIC]:`) + Determinismus-Signatur; schreibt ein Flake-Journal | Matrix fährt grün, N≥10 je Zeile; Funde (falls) protokolliert | ✅ |
 | **M8-2 · Gast-Käfig (Isolation + Neustart)** | `rosshyp`/Kernel: Gast läuft **wiederholbar** (kein VMX-Zustands-Leck über Läufe), ein **abstürzender Gast** ist **isoliert** (Wirt überlebt, VMXOFF sauber, nächster Gast startet) | kaputter Gast unter QEMU → benanntes Isolations-Urteil, Boot läuft weiter; Mehrfachläufe lecken kein Blatt | ✅ |
 | **M8-3 · Gast-unter-Wirt (KVM-nested)** | RosS unter KVM: VMX-Sonde verhält sich korrekt (rührt VMX nur mit Fahne an), Nested-Pfad ohne Kipp | Boot unter `-enable-kvm` (VMX sichtbar/unsichtbar je nach Flag) beide sauber | ✅ |
-| **M8-4 · Regression verankert** | M8-1..3 als **laufende Suite**; wird zum stehenden Gate für „stabil in Virtualisierung"; in README/docs festgeschrieben | Suite läuft; Tor M8 (§13) | ⏳ |
+| **M8-4 · Regression verankert** | M8-1..3 als **laufende Suite**; wird zum stehenden Gate für „stabil in Virtualisierung"; in README/docs festgeschrieben | Suite läuft; Tor M8 (§13) | ✅ |
 
 **Reihenfolge:** M8-1 ist das Rückgrat (misst erst, wie stabil es *wirklich*
 ist — das kann Funde bringen, die M8-2/3 schärfen). M8-2 ist der Kern der
@@ -171,6 +171,45 @@ Belegzeilen (Kernel-Fingerabdruck `8cb8159f…`, nested=`Y`):
 M8-1 (TCG, immer „kein VMX") und M8-2 (KVM, immer „VMX da") einzeln nicht
 zeigen: **dieselbe Sonde entscheidet flag-treu** — mit Fahne Root und Käfig,
 ohne Fahne sauberer Verzicht — und der Nested-Pfad kippt den Boot nie.
+
+## Ergebnis M8-4 + Tor §13 (Abnahme 2026-12-25)
+
+**Suite.** `scripts/m8-virtualisierung.sh` bündelt M8-1..3 zu einem Gate: es
+faehrt `stabilitaet.sh` (TCG, immer moeglich), `gastkaefig.sh` und `gastkvm.sh`
+(nested-KVM) hintereinander und uebersetzt jedes Exit-Signal (0 gruen / 1
+Abweichung / 2 ohne `/dev/kvm` uebersprungen) in ein Sammelurteil. Abnahme
+`m8-virtualisierung.sh 3` auf devki: **21 Boote, alle gruen, `TOR BESTANDEN`**.
+Ohne KVM melden die beiden KVM-Teile eine klare Absage und die Suite faehrt nur
+den TCG-Teil — Teil-Gruen, nie ein Vorwand. Damit ist „stabil in Virtualisierung"
+ein *laufendes* Tor, keine Einzelbeobachtung mehr.
+
+**Tor §13 — Audit des M8-Zuwachses** (`gast_sitz`/`gast_versuch`/`Ruestzeug::gebe_frei`/
+`GastErgebnis` in `kernel/src/main.rs`). Geprueft und **bestanden**:
+
+- **Kein Doppel-Freigeben.** Jeder Sitz besitzt sein eigenes `Ruestzeug`
+  (eigener `ruestzeug_holen`-Aufruf); `gebe_frei` laeuft auf genau einem
+  Terminalpfad (VMXON-Fehl / `ausstieg` / `kenn!=0` / normales Ende), jeder
+  sofort von `return;` gefolgt. Kein Pfad gibt zweimal frei.
+- **VMXOFF vor Freigabe.** Der VMXON-/VMCS-Bereich wird erst nach `vmxoff()` +
+  CR4-Rueckgabe frei (bzw. beim VMXON-Fehlpfad, wo die Root nie betreten war) —
+  kein Freigeben waehrend des Root-Aufenthalts (sonst UB).
+- **Seitenzahlen 1:1.** Alle acht Besorgungen werden je genau einmal und mit der
+  richtigen Blattpzahl frei (`vmcs` liegt in `vmxon + 4096` und geht mit dem
+  Zwei-Seiten-Block mit). Sitz 3 findet nach Sitz 2 frischen Raum (kein Leck).
+- **Kanonischer Absturz-RIP.** `RAUM_BIS + 0x1000` (< 2⁴⁷) liegt jenseits von
+  Gast-Tafel **und** EPT; die Exception-Bitmap (Bit 14) loest den #PF-Ausstieg
+  **vor** dem Gast-IDT-Dispatch aus — deterministischer Ausstieg, kein
+  Dreifachfehler. Unter 50+ Boots nie ein Kipp.
+
+**Ein kleiner bekannter Punkt (nicht behoben, bewusst):** scheitert innerhalb
+eines `ruestzeug_holen`-Aufrufs eine *spaetere* Besorgung, bleiben die vorher
+belegten Seiten stehen (Teil-Leck nur auf diesem seltenen Erwerbs-Fehlpfad).
+Praktisch folgenlos — jeder *erfolgreiche* Sitz gibt voll frei, und der Pfad
+trat ueber 50 Boote nie ein. In docs/23 als bekannter Rest vermerkt; ein Fix
+waere ein Rueckgabe-umbauter Acquire-Pfad, der die einfache Zeilen-Kette
+aufblaht — lohnend erst, wenn mehrere Kaefige parallel laufen.
+
+Fundstelle Sicherheitsmodell: docs/23 („Tor M8 — Audit des M8-Zuwachses").
 
 ## Sicherheitsflächen (docs/23-Gate) — neu in M8
 

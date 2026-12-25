@@ -610,3 +610,60 @@ Impfungen V1–V7 und S-Pakete aus diesem Dokument stehen als Referenz.
   `starte` schlägt nur im Katalog nach; `rossspiele` und `rossaudio` tragen
   `#![forbid(unsafe_code)]`; kein neues Fremd-Crate im Lock; keine
   Repo-Skripte im Zuwachs.
+
+## Tor M8 — Audit des M8-Zuwachses (2026-12-25)
+
+Prüfumfang: der Käfig-Treiber in `kernel/src/main.rs` (`gast_versuch`,
+`gast_sitz`, `Ruestzeug::gebe_frei`, `GastErgebnis`) und die VMX-Sonde
+(`vmx_sonde`, `cpu_vmx`). Die Harness-Skripte (`stabilitaet.sh`,
+`gastkaefig.sh`, `gastkvm.sh`, `m8-virtualisierung.sh`) sind Beweis, nicht
+Angriffsfläche — sie laufen nur auf dem Build-Rechner und ändern keinen
+Kernel-Pfad. Gegen die §13-Klassen geprüft; V7 (Gast eingemauert) steht als
+Referenz.
+
+- **Kein Doppel-Freigeben, bestanden (Speichersicherheit):** jeder Sitz
+  besitzt sein eigenes `Ruestzeug` (je ein eigener `ruestzeug_holen`-Aufruf).
+  `gebe_frei` läuft auf genau einem Terminalpfad pro Sitz — VMXON-Fehl,
+  `ausstieg`-Fehl, `kenn != 0` (VMLAUNCH-/VMRESUME-Fehler) oder normales Ende —
+  und jeder ist sofort von `return;` gefolgt. Kein Pfad gibt dieselbe Seite
+  zweimal frei; Sitz 3 nach Sitz 2 findet frischen Raum (kein Zustands-Leck,
+  das der Käfig verlangt).
+- **VMXOFF vor Freigabe, bestanden:** der VMXON-/VMCS-Bereich wird erst nach
+  `vmxoff()` **und** CR4-Rückgabe (`kr4_schreiben(altes_kr4)`) an die Firmware
+  zurückgeführt; auf dem VMXON-Fehlpfad war die Root nie betreten, also ist
+  die Freigabe dort ebenfalls sicher. Ein Freigeben *während* des
+  Root-Aufenthalts (der CPU gehören die Seiten noch) wäre UB — nicht vorhanden.
+- **Seitenzahlen 1:1, bestanden:** alle acht Besorgungen von `ruestzeug_holen`
+  werden je genau einmal und mit richtiger Blattpzahl frei (`vmcs` wohnt in
+  `vmxon + 4096` und geht mit dem Zwei-Seiten-Block mit). `io_bitmapa` = 2,
+  `blaetter` = `BLOB_SEITEN`, `tafel` = `TAFEL_SEITEN`, `ept_basis` =
+  `EPT_SEITEN`, `bilder` = 3 — jede Zahl gegen die Besorgung gekreuzt.
+- **Kanonischer Absturz-RIP, bestanden (deterministischer Ausstieg, kein
+  Dreifachfehler):** der kaputte Gast startet bei `RAUM_BIS + 0x1000`
+  (< 2⁴⁷, kanonisch), jenseits von Gast-Seitentafel **und** EPT. Die
+  Exception-Bitmap (Bit 14, #PF) löst den VM-Exit **vor** dem Gast-IDT-Dispatch
+  aus — der Wirt nimmt den Ausstieg benannt ab (`GastErgebnis::isoliert`), statt
+  einen ungehandhabten Fehler im Gast zum Triple-Fault (→ Reset des physischen
+  PCs) anschwellen zu lassen. Unter 50+ Boots nie ein Kipp.
+- **Sonde rührt VMX nur mit Fahne an, bestanden (die M8-3-Invariante):**
+  `vmx_sonde` prüft zuerst `cpu_vmx()` (CPUID.1:ECX[5]) und kehrt bei Fahne
+  null zurück, **bevor** sie eine einzige VMX-MSR liest — sonst #GP auf einem
+  CPU ohne VMX. `gastkvm.sh` belegt das unter realem KVM in beiden Flag-Lagen
+  (mit `+vmx` Root + Käfig, mit `-vmx` Absage ohne MSR-Griff), 20/20 grün.
+
+- **Bekannter Punkt, benannt (nicht behoben):** scheitert innerhalb eines
+  `ruestzeug_holen`-Aufrufs eine *spätere* Besorgung, bleiben die vorher
+  belegten Seiten stehen — ein Teil-Leck nur auf diesem seltenen
+  Erwerbs-Fehlpfad (das Muster stammt aus M6, M8 hat es nicht eingeführt, aber
+  auch nicht behoben). Praktisch folgenlos: jeder *erfolgreiche* Sitz gibt voll
+  frei, und der Pfad trat über 50 Boots nie ein. Ein Fix (rücknahme-umbauter
+  Acquire) bläht die einfache Zeilen-Kette auf — lohnend erst, wenn mehrere
+  Käfige parallel laufen. Wie seit M6-4 die Regel: offen, benannt, gemessen.
+
+- **Geprüft, für gut befunden:** `rosshyp` trägt weiterhin
+  `#![forbid(unsafe_code)]` (die Assembler-Blocke bleiben im Kernel, der die
+  Naht kennt); kein neues Fremd-Crate im Lock; die Käfig-Blätter bleiben die
+  einzigen Wirt-seitigen Schreibungen in Gast-Sicht (EPT-Fenster unverändert,
+  V7); die Harness-Skripte schreiben nur unter `.tmp/ross/m8/` und fassen kein
+  System-Temp an; `gastkaefig.sh`/`gastkvm.sh` sagen ohne `/dev/kvm` sauber ab
+  (Exit 2), statt eine Schein-Abnahme zu fahren.
