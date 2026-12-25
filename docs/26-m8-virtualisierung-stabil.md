@@ -40,7 +40,7 @@ bevor die zweite beginnt.**
 
 | Paket | Ergebnis | Abnahmekriterium | Status |
 |---|---|---|---|
-| **M8-1 · Wiederholbarkeits-Grundlage** | `scripts/stabilitaet.sh`: bootet RosS N× über eine kleine QEMU-Matrix, prüft Abschluss-Banner + „kein Hang/keine Panik" + sauberen Abbau bei fehlendem Gerät; erstes Flake-Journal | Matrix fährt grün, N≥10 je Zeile; Funde (falls) protokolliert | ⏳ |
+| **M8-1 · Wiederholbarkeits-Grundlage** | `scripts/stabilitaet.sh`: bootet RosS N× über eine kleine QEMU-Matrix (Zeilen `nackt`/`ton`/`netz`/`bild`), prüft je Lauf Abschluss + „keine Panik" (`[PANIC]:`) + Determinismus-Signatur; schreibt ein Flake-Journal | Matrix fährt grün, N≥10 je Zeile; Funde (falls) protokolliert | ✅ |
 | **M8-2 · Gast-Käfig (Isolation + Neustart)** | `rosshyp`/Kernel: Gast läuft **wiederholbar** (kein VMX-Zustands-Leck über Läufe), ein **abstürzender Gast** ist **isoliert** (Wirt überlebt, VMXOFF sauber, nächster Gast startet) | kaputter Gast unter QEMU → benanntes Isolations-Urteil, Boot läuft weiter; Mehrfachläufe lecken kein Blatt | ⏳ |
 | **M8-3 · Gast-unter-Wirt (KVM-nested)** | RosS unter KVM: VMX-Sonde verhält sich korrekt (rührt VMX nur mit Fahne an), Nested-Pfad ohne Kipp | Boot unter `-enable-kvm` (VMX sichtbar/unsichtbar je nach Flag) beide sauber | ⏳ |
 | **M8-4 · Regression verankert** | M8-1..3 als **laufende Suite**; wird zum stehenden Gate für „stabil in Virtualisierung"; in README/docs festgeschrieben | Suite läuft; Tor M8 (§13) | ⏳ |
@@ -50,6 +50,35 @@ ist — das kann Funde bringen, die M8-2/3 schärfen). M8-2 ist der Kern der
 „Virtualisierung stabil". M8-3 rundet die Gast-seite ab. **Tor §13** am Ende:
 Audit des M8-Zuwachses (VMX-Zustandsmaschine, Zeiger in der EPT/Gast-Tafel,
 Fehlerpfade), Funde in docs/23.
+
+## Ergebnis M8-1 (Abnahme 2026-12-25)
+
+Erster Beweislauf über `scripts/stabilitaet.sh 10` (Kernel-Hash `0524b549…`):
+
+| Zeile | Geraete | Ergebnis |
+|---|---|---|
+| `nackt` | nur ESP (kein Ton/Netz/NVMe/Bild) | **10/10 grün** |
+| `ton`   | + intel-hda/hda-duplex | **10/10 grün** |
+| `netz`  | + e1000 (user-netdev) | **10/10 grün** |
+| `bild`  | + secondary-vga | **10/10 grün** |
+
+**40 Boote, 0 Flakes, 0 Panik, keine abweichende Determinismus-Signatur.**
+Das Flake-Journal (`/home/artak/Projekt/.tmp/ross/m8/stabilitaet/flake-journal.md`)
+hat **keinen** `## Flake`-Abschnitt — RosS bootet auf dieser QEMU-Basis heute
+bereits **wiederholbar und deterministisch**. Fehlende Geräte degradieren sauber
+benannt (`kein HDA-Controller`, `kein Ethernet-Controller`, `kein NVMe-Controller`,
+`kein Bildwerk`, `kein Kontentop`), nie ein Kipp.
+
+**Zwei ehrliche Bring-up-Funde** (für künftige QEMU-Stationen festgehalten):
+- **q35 zieht automatisch eine `e1000e`-NIC**, deren ROM (`efi-e1000e.rom`) in der
+  projekt-lokalen `.tools/qemu` fehlt → sofortiger Abbruch. Gegenmittel: `-nic none`
+  (die schweren Stationen umgehen das, indem sie selbst eine `e1000` mit `romfile=` setzen).
+- **Zeitachse des Boots:** M0-Banner + Desktop bei ~2,5 s, dann eine ~12-s-
+  Demo-Anlaufphase (Startmenü/Spiel-Frames mit Firmware-`stall`), Abschluss
+  (`Audio-Dienst: Mischer läuft`, letzte Login-Zeile) bei **~14,6 s**. Daher
+  Poll-Fenster 22 s (endet aber kausal ~15 s, sobald die späte Marke da ist).
+- **Bewusst ohne Ross-Platte:** die löste den kausalen Login-Pfad aus (wartet auf
+  Taste) — Sache der schweren `boot-qemu.sh`, nicht dieses Wiederholbarkeits-Harness.
 
 ## Sicherheitsflächen (docs/23-Gate) — neu in M8
 
