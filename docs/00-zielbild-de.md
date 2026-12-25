@@ -263,7 +263,15 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   **YouTube & Co. laufen im Browser-Gast** (kein eigener Browsermotor).
 - **M7 — Gaming-Modul + Launcher**: Optimierungen + Rust-Launcher auf M5/M6;
   **Spiele mit Ton sind hartes Abnahnekriterium** (`audio`-Andockung, §22).
-- **V2 — natives Gaming in Ross**: eigene Spiel-Laufzeit (Vulkan + Kompatibilitäts-/Launcher-
+- **M8 — Betriebssicherheit unter Virtualisierung** *(aktive Baustelle, QEMU)*:
+  RosS wiederholbar stabil **als Gast** (QEMU-Matrix, saubere Degradation,
+  Regressionssuite) **und** eingebauter Hypervisor `rosshyp` robust (wiederholter
+  Gastbetrieb ohne Zustands-Leck, Gast-Absturz isoliert, KVM-nested sauber).
+  Alles in QEMU abnehmbar → [`docs/26`](26-m8-virtualisierung-stabil.md).
+- **M9 (geparkt) — AMD-V/SVM-Backend für `rosshyp`**: `rosshyp` ist Intel-VMX-only;
+  der AMD-Pfad (VMCB statt VMCS) ist ein eigener großer Meilenstein nach M8.
+- **V2 — natives Gaming in Ross** *(geparkt: Trigger = belastbare AMD-GCN+-Karte
+  + tragbare GPU-Preise)*: eigene Spiel-Laufzeit (Vulkan + Kompatibilitäts-/Launcher-
   Layer), damit Spiele ohne Gast direkt in Ross laufen. **Dazu: Ton auf echter
   Onboard-Soundkarte** (Codec-Enumeration + PCI-Backend + Format-Handschlag,
   [`docs/24`](24-m7-gaming-modul.md)) — über den selben `rossaudio`-Mixer wie M7,
