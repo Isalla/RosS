@@ -268,12 +268,14 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   Regressionssuite) **und** eingebauter Hypervisor `rosshyp` robust (wiederholter
   Gastbetrieb ohne Zustands-Leck, Gast-Absturz isoliert, KVM-nested sauber).
   Alles in QEMU abnehmbar → [`docs/26`](26-m8-virtualisierung-stabil.md).
-- **M12 — Datei- und Paket-Zweck** *(aktuelle Software-Baustelle, QEMU/Host)*:
+- **M12 — Datei- und Paket-Zweck** ✅ *(abgeschlossen, Software, QEMU/Host)*:
   `.rpp`/`.rex` deklarieren je Datei einen **Zweck** (`enum Dateizweck`) und einen
   **Starteinstieg** im signierten Manifest (ABI `ross/2`), **fail-closed** geprüft
-  und als **Datei-Katalog** bereitgestellt — damit ein Gast (Sinnbild: die
-  RustEngine) seinen Dateibaum **nach Zweck** aufnehmen kann, statt Pfade zu
-  raten (§17). Rein in QEMU abnehmbar, öffnet keine Hardware-Baustelle.
+  und als **Datei-Katalog** bereitgestellt — bewiesen nimmt ein aufnehmendes
+  Programm (Sinnbild: die RustEngine) seinen Dateibaum **nach Zweck** über die
+  echte Prüfkette auf und verweigert Nicht-Einstieg-Dateien, statt Pfade zu
+  raten (§17). Rein in QEMU/Host abgenommen, öffnet keine Hardware-Baustelle;
+  Engine-Anbindung als dokumentierter Downstream-Handoff.
   Spezifikation → [`docs/29`](29-datei-paket-konzept.md); Arbeitspakete + Tor →
   [`docs/30`](30-m12-datei-paket-zweck.md).
 - **M9 (geparkt) — AMD-V/SVM-Backend für `rosshyp`**: `rosshyp` ist Intel-VMX-only;

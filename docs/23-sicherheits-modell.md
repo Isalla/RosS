@@ -667,3 +667,55 @@ Referenz.
   V7); die Harness-Skripte schreiben nur unter `.tmp/ross/m8/` und fassen kein
   System-Temp an; `gastkaefig.sh`/`gastkvm.sh` sagen ohne `/dev/kvm` sauber ab
   (Exit 2), statt eine Schein-Abnahme zu fahren.
+
+## Tor M12 — Audit des M12-Zuwachses (2026-12-25)
+
+Prüfumfang: der Datei-Zweck im signierten Manifest. Der Zuwachs ist reine
+Host-/no_std-Bibliotheksebene ohne neuen Kernel-Asm- oder Treiberpfad:
+`rosslib::Dateizweck`, `rossmod::manifest` (ABI `ross/2`, `[[datei]]`,
+`einstieg`), `rossmod::zweckpruefung::pruefe`, `rossmod::katalog::DateiKatalog`
+und die Andockung in `rosspaket::angebot`/`verwaltung`. Gegen die sechs
+§13-Punkte aus docs/30 geprüft; die Krypto bleibt durchgehend Platzhalter (S-1),
+was hier nichts ändert — die **Prüfung** ist der Gegenstand, nicht die Stärke.
+
+- **1 · Parser-Strenge `ross/2`, bestanden:** unbekannte Schlüssel (`FeldNichtInAbi`,
+  UnbekanntSchluessel) und unbekannte `zweck`-Werte (`BadZweck`) werden abgelehnt;
+  ein Pfad, der nach außen flieht, scheitert am `valid_path`-Guard (`BadPath`).
+  `ross/1` parst byte-genau wie vor M12 — der Zweck-Zweig ist ABI-gekoppelt und
+  für das Grund-ABI leer; die `ross/1`-Goldproben sind unverändert grün.
+- **2 · Einstieg eindeutig + fail-closed, bestanden:** `pruefe` verlangt genau
+  einen Zweck `Einstieg` und dass das `einstieg`-Feld auf denselben Pfad zeigt
+  (sonst `KeinEinstieg`/Zwei-Müender-Zwist); ohne deklarierten Einstieg gibt es
+  keinen Start. Ausführung aufgrund einer Endung findet nirgends statt — die
+  einzige Entscheidungsstelle ist `ist_ausfuehrbar`, die **allein** den Zweck
+  `Einstieg` durchlässt.
+- **3 · Zweck-Vollständigkeit, bestanden:** `ist_ausfuehrbar` matcht
+  `Some(Dateizweck::Einstieg)`; **jeder** andere Zweck (und `None`) fällt
+  per Konstruktion auf `false` zurück. Kein Zweck kann unbemerkt zu Ausführung
+  führen, weil es genau einen Durchlass gibt. Die 11 `Dateizweck`-Varianten sind
+  in `as_str`/`aus_kennung`/`ist_ausfuehrbar` voll behandelt (exhaustiver Match).
+- **4 · Signatur deckt den Zweck, bestanden:** der Zweck sitzt im Manifest, das
+  Manifest ist ein `Entry` des signierten Containers. Der M12-4-Test kippt ein
+  einziges Byte eines Zweckwerts (längentreu) — die Aufnahme schlägt an der
+  **Signatur** fehl, ehe die Verzeichnis-Prüfung beginnt. Zweck-Manipulation ist
+  damit beweisbar, nicht nur theoretisch.
+- **5 · Keine neue Pforte, bestanden (V5/V7):** `DateiKatalog::aus_manifest`
+  baut **nur** aus dem Manifest, nie aus dem Dateisystem; `was_ist` auf einen
+  nicht deklarierten Pfad ergibt `None`. Ein seitlicher Blick in Scratch oder
+  andere Nutzer ist über den Katalog nicht möglich — er zeigt stets nur das
+  eigene, geprüfte Paket (dasjenige, dessen `aufnehmen` ihn lieferte).
+- **6 · Zweck ≠ Recht, bestanden:** `ist_ausfuehrbar` ist eine Aussage über die
+  **Identität** der Startdatei, nicht über ihre Erlaubnis. Eine Capability
+  erteilt ausschließlich `manifest.capabilities` + §17-Konsent; der Katalog
+  schreibt und liest keine Rechte. `Dateizweck::Netz` zu tragen öffnet keinen
+  Netzwerkzugriff.
+
+- **Geprüft, für gut befunden:** `rossmod` bleibt `no_std` + `forbid(unsafe_code)`
+  und kompiliert im Kernel (EFI-Build `x86_64-unknown-uefi` fährt durch — der
+  Katalog lebt auf dem no_std-Pfad); kein neues Fremd-Crate im Lock; die Prüfung
+  dockt in `angebot::aufnehmen` im `Target::Module`-Zweig an und lässt `ross/1`
+  und Kernel-Pakete unberührt; clippy 0/0 über das ganze Workspace, `cargo fmt`
+  sauber. Der Beweis ist ein Host-Consumer-Test gegen die echte Prüfkette, **keine**
+  laufende QEMU-Gast-Zelle — ehrlich benannt statt Schein-Abnahme, denn bis V2
+  (docs/00 §13) gibt es keinen ELF-Lader und keine fremden Prozesse (docs/30
+  „Ehrliche Abnahme"); die Engine-Anbindung ist dokumentierter Downstream-Handoff.
