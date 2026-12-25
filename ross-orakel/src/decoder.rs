@@ -465,7 +465,7 @@ pub fn dekode(bytes: &[u8]) -> Option<Befehl> {
     })
 }
 
-/// Nur die Länge des ersten Befehls (für扫描-Schleifen).
+/// Nur die Länge des ersten Befehls (für Scan-Schleifen).
 pub fn laenge(bytes: &[u8]) -> Option<usize> {
     dekode(bytes).map(|b| b.laenge)
 }
