@@ -263,11 +263,19 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   **YouTube & Co. laufen im Browser-Gast** (kein eigener Browsermotor).
 - **M7 — Gaming-Modul + Launcher**: Optimierungen + Rust-Launcher auf M5/M6;
   **Spiele mit Ton sind hartes Abnahnekriterium** (`audio`-Andockung, §22).
-- **M8 — Betriebssicherheit unter Virtualisierung** *(aktive Baustelle, QEMU)*:
+- **M8 — Betriebssicherheit unter Virtualisierung** *(abgeschlossen ✅, QEMU)*:
   RosS wiederholbar stabil **als Gast** (QEMU-Matrix, saubere Degradation,
   Regressionssuite) **und** eingebauter Hypervisor `rosshyp` robust (wiederholter
   Gastbetrieb ohne Zustands-Leck, Gast-Absturz isoliert, KVM-nested sauber).
   Alles in QEMU abnehmbar → [`docs/26`](26-m8-virtualisierung-stabil.md).
+- **M12 — Datei- und Paket-Zweck** *(aktuelle Software-Baustelle, QEMU/Host)*:
+  `.rpp`/`.rex` deklarieren je Datei einen **Zweck** (`enum Dateizweck`) und einen
+  **Starteinstieg** im signierten Manifest (ABI `ross/2`), **fail-closed** geprüft
+  und als **Datei-Katalog** bereitgestellt — damit ein Gast (Sinnbild: die
+  RustEngine) seinen Dateibaum **nach Zweck** aufnehmen kann, statt Pfade zu
+  raten (§17). Rein in QEMU abnehmbar, öffnet keine Hardware-Baustelle.
+  Spezifikation → [`docs/29`](29-datei-paket-konzept.md); Arbeitspakete + Tor →
+  [`docs/30`](30-m12-datei-paket-zweck.md).
 - **M9 (geparkt) — AMD-V/SVM-Backend für `rosshyp`**: `rosshyp` ist Intel-VMX-only;
   der AMD-Pfad (VMCB statt VMCS) ist ein eigener großer Meilenstein nach M8.
 - **V2 — natives Gaming in Ross** *(geparkt: Trigger = belastbare AMD-GCN+-Karte

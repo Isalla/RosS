@@ -1,13 +1,13 @@
 # 29 — Datei- und Paket-Konzept (Nachschlagewerk + SOLL-Entwurf)
 
-**Status: Konzept-Dokument / Antrag — kein Kode geschrieben, keine Baustelle
-offen.** Dieses Dokument ist zweierlei: (1) ein **Nachschlagewerk**, das den
-IST-Stand des Datei-/Paketwesens an einem Ort sammelt, damit eine künftige Frage
-nicht erneut die ganze Quelltextbasis durchsuchen muss; und (2) ein
-**ausgearbeiteter SOLL-Entwurf** für das, was heute fehlt — nämlich das Wissen,
-**welche Datei wofür** da ist. Wie [`docs/27`](27-gast-integritaets-waechter.md)
-und [`docs/28`](28-anticheat-handoff.md) ist es ein dokumentierter Antrag; erst
-wenn der Autor ihn auf einer Meilensteintafel als Baustelle ansetzt, wird Kode
+**Status: angenommen → umgesetzt als Meilenstein [M12](30-m12-datei-paket-zweck.md).**
+Dieses Dokument ist zweierlei: (1) ein **Nachschlagewerk**, das den IST-Stand des
+Datei-/Paketwesens an einem Ort sammelt, damit eine künftige Frage nicht erneut
+die ganze Quelltextbasis durchsuchen muss; und (2) die **Spezifikation** des
+SOLL — das, was heute fehlt und M12 baut: das Wissen, **welche Datei wofür** da
+ist. Die abarbeitbaren **Arbeitspakete, Abnahme und §13-Tor** liegen in
+**[`docs/30`](30-m12-datei-paket-zweck.md)**; hier steht das *Was* und *Warum*,
+dort das *Wie in Schritten*. Bis zur Umsetzung ist auch hier **kein Kode**
 geschrieben.
 
 ## Kurzfassung in einem Satz
@@ -93,27 +93,49 @@ Datei bricht die Signatur (`container.rs:3–4`).
   Ordner-Scopes und Pfade (§5/§6: „Binaries einmal, Persönliches pro Nutzer").
 - `rossgui::Rolle` ist eine **Barrierefrei**-Rolle eines UI-Elements
   (`rossgui/src/a11y.rs:26`). → Das Wort „Rolle" ist **schon zweimal belegt**
-  (Nutzer, UI); der Dateizweck bekommt unten einen **eigenen** Namen.
+  (Nutzer, UI); der Dateizweck bekommt unten einen **eigenen** Namen. Ebenso
+  vorbeugend: `rossgui::i18n::Katalog` meint den **Sprach**-Katalog (nicht
+  Paket/Datei) und `rossblk::plan::rollen_name` die **Partition**srolle — der
+  Laufzeit-Datei-**Katalog** unten heißt bewusst im Kontext „Datei-Katalog".
 
 ## 1.5 Was zur Laufzeit bekannt ist
 
-- **App-Register** (`rossshell/src/programme.rs`): eine registrierte App =
-  `name`, `hersteller`, `klasse`, `scope`, `faehigkeiten` (Capabilities für den
-  Erststart-Dialog), `bereit` (Consent erteilt). Auch das ist **Paket**-Sicht,
-  keine Datei-Sicht.
-- **Modell-Lager** (`rossmodell`, `Lager::lesen`): erfindet aus Pfaden einen
-  `name` („ohne Verzeichnis und Endung") für Modelldateien — eine behelfsmäßige
-  Datei-Inventarliste, aber **ohne Zweck/Rolle**, nur Name + Bytes.
-- **Partitionsschema** (docs/00 §5, docs/03 GPT/Block, docs/07 NVMe, docs/04
-  zram/Scratch, ESP via `scripts/mkfat.py`): Root A/B, State, Scratch, ESP —
-  das sagt, **wo** etwas liegt, nicht **was** eine Datei bedeutet.
+- **App-Register** (`rossshell/src/programme.rs`, `App`/`Raster`): eine
+  registrierte App = `name`, `hersteller`, `klasse`, `scope`, `faehigkeiten`
+  (Capabilities für den Erststart-Dialog), `bereit` (Consent erteilt). Eine
+  Bedeutungsliste — aber auf **Paket**-Ebene, nicht pro Datei.
+- **Fester Spiele-Katalog** (`rossspiele/src/lib.rs`, `EINTRAGE` mit
+  hartverdrahteten `RAIDER_MANIFEST`/`GAST_MANIFEST`/`DIENST_MANIFEST`; Launcher
+  `rossspiele/src/befehle.rs`): eine zweite Bedeutungsliste — aber **verdrahtet,
+  nicht zur Laufzeit gefunden**. Gegenbild zur echten Discovery (unten).
+- **Datei-*Typ* ≠ Datei-*Zweck***: `rossbtrfs/src/vol.rs` `enum Art`
+  (`Datei`/`Verzeichnis`/`Symlink`/`Geraet`/`Pipe`/`Socket`/`Unbekannt`, aus
+  POSIX-`modus`-Bits) und `Direintrag` (`name`/`ino`/`art`/`groesse`) — das ist
+  der **Dateisystem-Typ**, nicht die Bedeutung. **Kein MIME/ContentType im Repo.**
+- **Drei Stufen: Finden → Prüfen → Zeigen.** Kernel `kernel/src/main.rs`
+  (`mod pakete`) findet rohe Bytes: `ABLAGE = "/Pakete"` plus Depot-Partition,
+  `eintrage_lesen` filtert `art == Datei` **und** `name.ends_with(".rpp")`, mit
+  Sperrliste vor dem ersten Byte (§9). `rosspaket/src/verwaltung.rs::aufnehmen`
+  macht daraus **nur aus geprüften** Angeboten einen `Vorrat` (CLI
+  `rosspaket/src/befehle.rs`, §18-Parität). `rossshell/src/entdecker.rs` zeigt sie
+  nach Rolle. **Grundsatz: gefunden = Pfad + Bytes; Bedeutung = erst das geprüfte
+  Paket.** Kein Schritt davon kennt einen Datei-*Zweck*.
+- **Partitionsschema (`rossblk/src/plan.rs`)**: Root A/B, Scratch, State, Depot
+  (`T_ROOT_A`…`T_DEPOT`, `rollen_name()`). Das sagt, **wo** etwas liegt.
+  **Bewusst keine ESP** — RosS bootet direkt UEFI→Kernel; eine ESP-GUID
+  (`rossblk/src/probe.rs`, `T_ESP`) dient nur der Beschreibung *fremder* Platten.
+  (Das ESP-Abbild für den QEMU-Start baut `scripts/mkfat.py` als Boot-Helfer —
+  **kein** RosS-Partitionskonzept.)
 
 ## 1.6 Feststellung
 
 Die **Paket-Ebene ist vollständig und sicher** (Identität, Rechte, Vertrauen,
-Konsent, A/B). Die **Datei-Ebene existiert als Konzept nicht**: kein deklarierter
-Starteinstieg, kein Dateityp/-zweck, kein Katalog, der einem laufenden Gast sagt,
-welche Datei welche Rolle spielt. Das ist die Lücke, um die es hier geht.
+Konsent, A/B) und führt sogar zwei **Bedeutungs-Listen auf Paket-Ebene** (das
+App-Raster `rossshell::Raster` und den festen Spiele-Katalog `rossspiele::EINTRAGE`).
+Die **Datei-Ebene existiert als Zweck-Konzept nicht**: kein deklarierter
+Starteinstieg, kein Datei-*zweck* (nur der POSIX-*Typ* `Art`), kein Katalog, der
+einem laufenden Gast sagt, welche Datei welche Rolle spielt. Bedeutung müsste aus
+dem Pfad geraten werden — was §17 verbietet. Das ist die Lücke, um die es hier geht.
 
 ---
 
@@ -155,6 +177,12 @@ Eine neue Manifest-Angabe, die **genau einen Pfad** auf eine Datei mit Zweck
 `Einstieg` zeigt. **fail-closed:** Ein Paket ohne deklarierten Einstieg wird
 **nicht** gestartet — der Launcher rät nicht, welche `.rex` es sein könnte. Das
 schließt die heutige Lücke „welche Datei ist die Startdatei".
+
+Anschluss an Bestand: docs/00 §17 legt schon fest, dass `.rex` die **launchbare**
+Form ist (ELF64 + Signatur) und `.rpp` das Install-Paket (nicht ausführbar) — aber
+es legt nicht fest, **welche Datei im Paket** die `.rex` ist. `einstieg` ergänzt
+genau das; die Freigabe bleibt, wie §17 verlangt, über **Signatur + Hash +
+Konsent**, nie über die Endung.
 
 ## 2.3 Datei-Verzeichnis im Manifest — Zweck + Integrität pro Datei
 
@@ -247,11 +275,12 @@ eigenen Update-/Auflösungsfragen (docs/02) und würde ein eigenes Kapitel füll
 
 # Teil 4 — Was dieser Entwurf NICHT entscheidet
 
-- Keine konkrete Crate-/API-Unterschrift, kein Kodier-Format des Verzeichnisses —
-  nur die Feldgruppen und Regeln.
-- Kein Meilenstein gesetzt. Auslöser: das erste **Gast-Spiel/Paket**, das mehr
-  braucht als „eine ausführbare Datei + blinde Beilage-Dateien", oder die erste
-  Engine-Integration, die Assets nach Rolle statt nach Pfad laden will.
+- **Kein Kodier-Format des Verzeichnisses festgeschrieben** — nur die Feldgruppen
+  und Regeln; die konkrete TOML-Form entscheidet M12-1 (`docs/30`).
+- **Meilenstein gesetzt:** dieser Entwurf ist als **M12** angenommen
+  (`docs/30`). Die dortigen Arbeitspakete ersetzen die frühere Formulierung
+  „kein Meilenstein"; Auslöser war die RustEngine, die den Dateibaum nach Zweck
+  (statt nach Pfad zu raten) in ihr Programm aufnehmen will.
 - Das Abhängigkeits-Feld ist nur als Bedarf benannt (2.7), nicht entworfen.
 
 ---
@@ -267,9 +296,15 @@ eigenen Update-/Auflösungsfragen (docs/02) und würde ein eigenes Kapitel füll
 | `Class` / `Scope` / A/B / Deinstall | `rosslib/src/lib.rs:10–47` |
 | `Role` = **Nutzer**-Rolle + Pfade/Scopes | `rossmod/src/identity.rs:1–11` |
 | `Rolle` = **UI**-Rolle (Namens-Kollision) | `rossgui/src/a11y.rs:26` |
-| App-Register (Paket-Sicht) | `rossshell/src/programme.rs:1–19` |
-| Modell-Inventar behelfsmäßig (nur Name) | `rossmodell` (`Lager::lesen`) |
-| Partitionen (Root A/B, State, Scratch, ESP) | docs/00 §5, docs/03, docs/04, docs/07; `scripts/mkfat.py` |
+| App-Register (Paket-Sicht) | `rossshell/src/programme.rs` (`App`/`Raster`) |
+| Fester Spiele-Katalog (verdrahtet) | `rossspiele/src/lib.rs` (`EINTRAGE`, `*_MANIFEST`); Launcher `rossspiele/src/befehle.rs` |
+| Datei-*Typ* (nicht Zweck), `enum Art` | `rossbtrfs/src/vol.rs` (`Art`, `Direintrag`) |
+| Discovery `/Pakete`+Depot → Prüfung → Ansicht | `kernel/src/main.rs` (`mod pakete`, `eintrage_lesen`); `rosspaket/src/verwaltung.rs::aufnehmen`; `rosspaket/src/befehle.rs`; `rossshell/src/entdecker.rs` |
+| Update-Deskriptor (`target`/`nonce`) | `rossmod/src/update.rs` (`Target`, `UpdateManifest`) |
+| `.rex` = launchbar (Signatur+Hash+Konsent), `.rpp` = Paket | docs/00 §17 (`bild.pdf.rex`-Trick); `rosspaket/src/verlag.rs:5` |
+| RosS-Partitionen: Root A/B, Scratch, State, Depot — **keine ESP** | `rossblk/src/plan.rs` (`T_*`, `rollen_name`); ESP nur Fremdplatte: `rossblk/src/probe.rs` (`T_ESP`) |
+| ESP-Abbild nur QEMU-Boot-Helfer | `scripts/mkfat.py` |
+| Krypto durchgehend Platzhalter (FNV-1a, key „verlag-1") | `scripts/mkpaket.py`, `scripts/mkupdate.py` (`ROSSDEP1`); Backend via `Digester`/`Signer`/`SignatureVerifier` |
 
 ## Ein-Satz-Fassung
 
