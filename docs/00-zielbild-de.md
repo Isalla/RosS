@@ -229,12 +229,16 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
 - **Multithreading (Kernel):** SMP + Preemption; Policy „Game-Thread gepinnt, Rest im
   Hintergrund" → sparsam im Idle, fokussiert unter Last.
 - **Sparsam:** kleiner Kernel; **Module kosten nichts, wenn nicht aktiv**; native Rust-Apps
-  + **ein gemeinsames GUI-Toolkit (egui)**; getrennte Adressräume.
+  + **ein gemeinsames GUI-Toolkit (Ross-eigen, §12 revidiert 2026-12-26)**; getrennte Adressräume.
 
 ## 12. GUI-Toolkit & Browser — FESTGELEGT
 
-- **GUI = egui** (MIT/Apache, auf `wgpu`, GPL-verträglich) — Start-Empfehlung für
-  Explorer/Einstellungen/Modulverwaltung; kein eigenes Widget-/Font-System von Null.
+- **GUI — revidiert 2026-12-26: Eigenbau statt egui.** egui war die Start-Empfehlung
+  (MIT/Apache, `wgpu`, GPL-verträglich); gebaut und jetzt festgelegt ist der
+  **Ross-eigene Weg**: RossFont + `rossdisplay::stapel` + `rossgui`-Widgets füllen
+  den a11y-Baum — **kein Fremd-Crate, kein std-Zwang**, Lizenzreinheit und
+  Determinismus vor Bequemlichkeit. egui bleibt Option für Nutzer-Apps, die selbst
+  std wählen, nie als Kern-Pforte. Arbeitspakete → [`docs/38`](38-m20-desktop-sitzung.md).
 - **Browser:** **(c) Mini-Browser** als Basis (Einstellungen/Hilfe/leichte Seiten) **+
   (b) Gast-Web** (echtes Chrome/Firefox im Gast-Vollbild) fürs echte Surfen. (a) WebKit-Port
   später, wenn überhaupt.
@@ -248,7 +252,7 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   Quarantäne, Rollback, Schutzklassen + §5-Scope + §6-Accounts; **A/B-Slots + Rettungsstand**.
 - **M2 — Basis-Ports + Speicherschonung**: **Btrfs** + read-only-root + zRAM +
   **Scratch-Partition** + `audio` (**Mischer mit Latenzpfad** — Fundament von Medien-
-  und Spielsound) + `network`; **signierte A/B-Updates** (§8); GUI-Toolkit (egui,
+  und Spielsound) + `network`; **signierte A/B-Updates** (§8); GUI-Toolkit (Ross-eigen,
   mit **a11y-Baum + übersetzbaren Texten** ab Tag 1, §21).
 - **M3 — Shell + Apps + Ersteinrichtung + Rescue**: Desktop, Startmenü, Explorer,
   Einstellungen, Modulverwaltung, Paketmanager; **Installer (Nutzer/Rollen)** + Login;
@@ -323,8 +327,9 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   Baut **nur** auf Bestehendem auf (`rossdisplay`/`rosscompositor` M3/M5,
   `rossgui`-Baum, Anmeldung, fünf Eigenapps); **keine** neue Vertrauensgrenze —
   App-Start läuft über die M15-Pforte, Funde/Crashs ins M14-Journal, Maus über
-  M18, Anzeige-Laufzeit über M19. Zwei Vor-Entscheidungen (egui vs. Eigenbau;
-  App-Prozess vs. Kernel-Modus) sind **vor** M20-1 zu treffen. → [`docs/38`](38-m20-desktop-sitzung.md).
+  M18, Anzeige-Laufzeit über M19. Beide Vor-Entscheidungen **gelegt** (2026-12-26):
+  **Eigenbau** (RossFont-Widgets, kein egui, kein Fremd-Crate) und **App als
+  Prozess im eigenen Adressraum**. → [`docs/38`](38-m20-desktop-sitzung.md).
 - **M9 (geparkt) — AMD-V/SVM-Backend für `rosshyp`**: `rosshyp` ist Intel-VMX-only;
   der AMD-Pfad (VMCB statt VMCS) ist ein eigener großer Meilenstein nach M8.
 - **V2 — natives Gaming in Ross** *(geparkt: Trigger = belastbare AMD-GCN+-Karte
@@ -359,7 +364,7 @@ Rollen Admin/Benutzer · **Install-Scope user vs. system** · **Ross = GPL Open-
 Ersteinrichtung mit Nutzeranlage · **Rescue = eigenes signiertes Ross-Image** · **FDE an
 (Enterprise)** · **zRAM-first + verschlüsselte Swap-/Scratch-Partition** · **read-only-Systembild
 (A/B)** · **`.rpp`-Modulpakete** · **Secure Boot + ed25519 + BLAKE3 + Anti-Rollback + offline Key
-(§15)** · **GUI = egui** · **Browser = Mini + Gast-Web** · **Dateisystem Btrfs** ·
+(§15)** · **GUI = Eigenbau (RossFont/Widgets; revidiert 2026-12-26, → docs/38)** · **Browser = Mini + Gast-Web** · **Dateisystem Btrfs** ·
 **Executables mit Endung `.rex`, Endung ≠ Vertrauensanker (§17)** · **Cloud-Module (§16)** ·
 **Gaming V1=Gast / V2=nativ** · **Zielhardware AMD jetzt, Intel später; Konsole nur für
 vom Besitzer selbst entsperrte Geräte (Hobby, kein Lock-Bypass durch Ross)** ·

@@ -76,7 +76,7 @@ the browser guest via virtio-sound (M6), speech output (§21).
 | NVMe host logic (PRP, MDTS, TRIM, bounded polls) | ✅ `rossnvme` (M2-9, [docs/07](07-nvme-logic.md)) + Kernel-Andock (M2-10): handgezeichnete PciIo-Rohbindung, eigener Ring bis zur Partitionstafel — abgenommen an QEMU `-device nvme` (`boot-qemu.sh`-Verdict); Schreibpfad auf echtem Medium seit M2-12 (Scratch-Feuerprobe) |
 | signierte A/B-Updates auf echtem Medium | ✅ M2-13: Boot-Zustand auf State-Partition (`rossblk::zustand`, 48-B-Datensatz + CRC-32, Zweit-Implementierung `scripts/mkstate.py`), Update-Depot auf Depot-Partition (`rossmod::depot` + `scripts/mkupdate.py`, Goldbild-Test `rossmod/tests/depot_gold.rs`), Payload auf den inaktiven Slot durch den eigenen NVMe-Ring, Rücklesevergleich, Vormerkung → Versuch → Bestätigung/Rückfall mit Anti-Rollback-Boden — Dreifachstart mit zustandserhaltenem Medium in `boot-qemu.sh` bewiesen (Anlegen, Bestätigen, Rückfall auf Rettungsstand bei injizierter Fehlerlage). Signatur-Backend: dokumentierter Platzhalter (FNV-1a-Toy, wie die Container-Tests); echtes Krypto folgt mit Crate-Freigabe, Format und Pfade bleiben |
 | device drivers (HDA/USB sound) | M2 |
-| GUI toolkit (egui) with a11y tree + string keys (§21) | 🟨 `rossgui` (M2-8, [docs/06](06-gui-grundfundament.md)) — a11y tree + i18n core done; egui backend needs GPU/compositor (M3) |
+| GUI toolkit (Ross-native) with a11y tree + string keys (§21) | 🟨 `rossgui` (M2-8, [docs/06](06-gui-grundfundament.md)) — a11y tree + i18n core done; in-house widgets land in M20-5 ([docs/38](38-m20-desktop-sitzung.md)) |
 
 ## Tests
 

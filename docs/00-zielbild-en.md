@@ -236,13 +236,16 @@ with a readable reason.
 - **Multithreading (kernel):** SMP + preemption; policy "game thread pinned,
   everything else in the background" → frugal in idle, focused under load.
 - **Frugal:** small kernel; **modules cost nothing when not active**; native
-  Rust apps + **one shared GUI toolkit (egui)**; separate address spaces.
+  Rust apps + **one shared GUI toolkit (Ross-native, §12 revised 2026-12-26)**; separate address spaces.
 
 ## 12. GUI toolkit & browser — SETTLED
 
-- **GUI = egui** (MIT/Apache, on `wgpu`, GPL-compatible) — starting
-  recommendation for file explorer/settings/module manager; no widget/font
-  system built from scratch.
+- **GUI — revised 2026-12-26: built in-house, not egui.** egui was the starting
+  recommendation (MIT/Apache, on `wgpu`, GPL-compatible); what is actually built
+  and now fixed is the **Ross-native path**: RossFont + `rossdisplay::stapel` +
+  `rossgui` widgets fill the a11y tree — **no third-party crate, no std
+  requirement**, license purity and determinism over convenience. egui remains an
+  option only for user apps that themselves choose std, never a core gateway.
 - **Browser:** **(c) mini browser** as the base (settings/help/light pages) +
   **(b) guest web** (real Chrome/Firefox in the full-screen guest) for actual
   browsing. (a) WebKit port later, if ever.
@@ -259,7 +262,7 @@ with a readable reason.
 - **M2 — base ports + memory conservation**: **Btrfs** + read-only root + zRAM +
   **scratch partition** + `audio` (**mixer with a low-latency path** — the foundation
   of all media and game audio) + `network`; **signed A/B updates** (§8); GUI
-  toolkit (egui, with **a11y tree + translatable texts** from day 1, §21).
+  toolkit (Ross-native, with **a11y tree + translatable texts** from day 1, §21).
 - **M3 — shell + apps + first setup + rescue**: desktop, start menu, file
   explorer, settings, module manager, package manager; **installer
   (users/roles)** + login; **rescue mini build**; **media acceptance**: music
@@ -296,7 +299,7 @@ resource-frugal · protection classes + system accounts · Admin/User roles ·
 with user creation · **rescue = own signed Ross image** · **FDE on
 (enterprise)** · **zRAM-first + encrypted swap/scratch partition** ·
 **read-only system image (A/B)** · **`.rpp` module packages** · **Secure Boot +
-ed25519 + BLAKE3 + anti-rollback + offline key (§15)** · **GUI = egui** ·
+ed25519 + BLAKE3 + anti-rollback + offline key (§15)** · **GUI = built in-house (RossFont/widgets; revised 2026-12-26, → docs/38)** ·
 **browser = mini + guest web** · **file system Btrfs** · **executables with
 extension `.rex`, extension ≠ trust anchor (§17)** · **cloud modules (§16)** ·
 **gaming V1=guest / V2=native** · **target hardware AMD now, Intel later;

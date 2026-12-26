@@ -5,7 +5,8 @@ nachrüsten — sie müssen **ab dem ersten Widget** gelten. `rossgui` legt daf�
 das Fundament (16 Tests, reines `no_std`): einen a11y-Baum, der die Oberfläche
 IST, nicht eine Zusatzauskunft über ihr, und ein Schlüssel-Zwangssystem, das
 fertigen Text aus dem Code bannt, bevor der erste Texttipper erscheint.
-egui (MIT/Apache, §12) wird später genau diesen Baum füllen — Rollennamen
+Diesen Baum füllen **Ross-eigene Widgets** (RossFont/`rossdisplay`; §12 revidiert
+2026-12-26 → [`docs/38`](38-m20-desktop-sitzung.md)) — Rollennamen
 folgen dem AccessKit-Vokabular, damit Ross-Programme dafür nie umgeschrieben
 werden müssen.
 
@@ -62,8 +63,9 @@ der ganze Katalog entsteht nicht.
 
 ## Wo es weiter angebaut wird
 
-- **egui-Backend (M3):** füllt `BaumBau` statt eines eigenen Baums; Render-
-  und Dialogschicht wechseln, die Verträge der Programme nicht.
+- **Eigenbau-Widgets (M20-5):** füllen `BaumBau` mit RossFont-Widgets statt eines
+  eigenen Baums; Render- und Dialogschicht wechseln, die Verträge der Programme
+  nicht (egui nur noch optional für Nutzer-Apps — nie Kern-Pforte).
 - **`a11y`-Systemdienst (§21, Klasse Kern):** sammelt die Bäume der Fenster;
   weil jeder Baum schon geprüft ist, braucht der Dienst zu vertrauen nichts.
 - **Sprachsteuerung (M4):** spricht `aktion()` an — kein separater Pfad, also

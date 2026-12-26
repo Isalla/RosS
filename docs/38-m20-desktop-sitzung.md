@@ -28,30 +28,34 @@ RAM-geprüfter Desktop-Start, Pixel-Beweis.
   Fenster").
 - **Keine App-Prozesse** — die Apps laufen als Kernel-*Modi*, nicht als
   beendbare Sitzungen in eigenen Adressräumen.
-- **Kein echtes Toolkit** — Ziel (§12) ist egui, das den a11y-Baum füllt; gebaut
-  ist der Eigen-RossFont.
+- **Kein volles Widget-Toolkit** — der a11y-Baum steht, aber echte fokussierbare
+  Widgets (Knopf, Feld, Menü, Regler) in RossFont fehlen; Weg: **Eigenbau** (Entscheidung 1).
 
-## Vor-Entscheidungen (festzulegen **vor** M20-1, Punkte 1–2)
+## Entscheidungen (gelegt, 2026-12-26)
 
-1. **egui vs. Eigenbau.** §12 legt egui fest (MIT/Apache, GPL-verträglich); die
-   Foundation ist bewusst lizenzrein/no_std mit RossFont/`stapel` gebaut. egui
-   braucht einen **std-fähigen Nutzer-App-Raum** (Fremd-Crate **nur** in
-   Nutzer-Apps, im Kernel weiter tabu). Diese Gabel fällt der Autor.
-2. **App-Modell: Nutzer-Prozess vs. Kernel-Modus.** Soll eine App eine
-   **beendbare, isolierte Sitzung** sein (Empfehlung — via `rossmod`-Lifecycle
-   + eigener Adressraum, Absicherung über M15-Ausführungspforte) oder bleibt sie
-   Kernel-Modus? Davon hängt M20-4 ab.
+1. **Eigenbau — kein egui.** Der Desktop wird **Ross-eigen** weitergebaut:
+   RossFont + `rossdisplay::stapel` + `rossgui`-Widgets füllen den a11y-Baum.
+   **Kein Fremd-Crate, kein std-Zwang** — Kernel *und* Apps bleiben `no_std`-fähig.
+   Grund: Lizenzreinheit (GPL, keine Fremd-Assets — dieselbe Regel wie gegen
+   Fremd-Crates), Determinismus (gleicher Buchstabe, gleiche Pixel), und dass die
+   Foundation schon auf diesem Weg steht (docs/12). **Bewusste Abweichung von
+   §12** („GUI = egui" war die *Start*-Empfehlung); egui bleibt höchstens Option
+   für Nutzer-Apps, die selbst std wählen — **nie** als Kern-Pforte.
+2. **App = Prozess im eigenen Adressraum.** Anwendungen laufen als **beendbare,
+   isolierte Sitzungen** via `rossmod`-Lifecycle + eigener Adressraum; Start nur
+   über die M15-Ausführungspforte, Funde/Crashs ins M14-Journal. Ein App-Absturz
+   darf den Desktop **nie** reißen. Davon hängt M20-4 ab.
 
 ## Die Arbeitspakete (langsam, jedes einzeln abnehmbar)
 
 | Paket | Inhalt | Abnahme | Stand |
 |---|---|---|---|
-| **M20-0** · **Entscheidungen** | Punkte 1–2 oben festlegen und in dieser Tafel vermerken | keine — Dokument | ⏳ |
+| **M20-0** · **Entscheidungen** | Punkte 1–2 **gelegt** (2026-12-26): Eigenbau (kein egui); App als Prozess im eigenen Adressraum | keine — Dokument | ✅ |
 | **M20-1** · **Live-Sitzungs-Loop** | `desktop_beweis` (einmalig) → **Dauerschleife**: Eingabe → Compositor → Neuzeichnen; Sitzung bleibt nach der Aktion stehen | QEMU: Desktop bleibt oben; Tastendruck bewegt Fokus-Ring und **malt neu**, ohne Neustart; Rahmenzahl steigt mit Eingaben | ⏳ |
 | **M20-2** · **Maus-/Zeigerpfad** | Zeiger-Eingabe (`usb-tablet` via M18-2 oder `virtio-input`), Cursor-Malen, Klick → `stapel::klicke` | QEMU: Zeiger bewegt sich, Klick auf eine Kachel trifft die richtige (nachweisbar am Fokus-Wechsel) | ⏳ |
 | **M20-3** · **Überlappende Live-Fenster** | mehrere Apps **gleichzeitig** als Fenster im Stapel; Öffnen/Schließen/Fokus/Vorne; kein Vollbild-Zwang | QEMU: zwei Apps nebeneinander; Klick holt nach vorn („was man sieht, trifft man"); Schließen gibt Fokus ans Vorderste | ⏳ |
 | **M20-4** · **App-Sitzung im eigenen Adressraum** | App als **beendbare Sitzung** (`rossmod`-Lifecycle, eigener Raum); Start über M15-Pforte; der Desktop überlebt Crash/Kill | QEMU/Host: eine App absichtlich gekillt/abgestürzt ⇒ Desktop bleibt bedienbar, kein `[PANIC]`, Vorgang steht im Journal (M14) | ⏳ |
-| **M20-5** · **Toolkit an den a11y-Baum** | echte Widgets füllen `rossgui`-Baum (egui-Backend je nach Punkt 1, sonst RossFont-Widgets); Fokus-Ansage + i18n live | Host/QEMU: dieselbe Aktion über **alle vier Bedienwege** (Tastatur/Maus/Sprache/Screenreader) wirkt bis aufs Byte; ungeprüfter Baum erreicht den Compositor nie | ⏳ |
+| **M20-5** · **Eigenbau-Toolkit am a11y-Baum** | fokussierbare Widgets (Knopf, Feld, Menü, Regler) in RossFont füllen den `rossgui`-Baum; Fokus-Ansage + i18n live | Host/QEMU: dieselbe Aktion über **alle vier Bedienwege** (Tastatur/Maus/Sprache/Screenreader) wirkt bis aufs Byte; ungeprüfter Baum erreicht den Compositor nie | ⏳ |
 | **M20-6** · **Sitzungs-Alltag** | Anmeldung → Desktop-Übergabe, Startmenü/Taskleiste als Alltagseinstieg, App-Start per Klick | QEMU: Boot → Anmeldung → Desktop → App aus dem Startmenü per Maus **interaktiv**, ganz ohne QMP-Rateversuch | ⏳ |
 
 **Reihenfolge:** erst Loop (M20-1), dann Zeiger (M20-2), dann mehrere Fenster
@@ -74,8 +78,8 @@ RAM-geprüfter Desktop-Start, Pixel-Beweis.
    Unbeglaubigtes erhält ein Fenster.
 2. **Isolation:** ein App-Absturz/kill darf den Desktop **nie** zum Panic
    bringen (Muster M6-Tor F5: `checked_*` an allen Gast-/App-gesetzten Werten).
-3. **Kein unsafe außer an Eingabe-/GOP-Naht,** dort handgeprüft; Kernel bleibt
-   `no_std` + `forbid(unsafe_code)`; Nutzer-App-Crates nur je Entscheidung 1.
+3. **Kein unsafe außer an Eingabe-/GOP-Naht,** dort handgeprüft; Kernel **und**
+   Apps bleiben `no_std` + `forbid(unsafe_code)`; **kein Fremd-Crate** (Eigenbau).
 4. **Ressourcen hart gekappt:** Fenster-/App-Anzahl, Zeiger-Puffer,
    Ereignisschlange mit Obergrenze; ein Sturm an Eingaben bläht nichts auf.
 5. **Vier Bedienwege gleichwertig (M20-5):** keine Aktion hängt an einem
@@ -85,9 +89,10 @@ RAM-geprüfter Desktop-Start, Pixel-Beweis.
 
 ## Leitplanken (RosS-Kurs — unverrückbar)
 
-- **Der a11y-Baum ist die Oberfläche** — kein Parallel-System; egui/RossFont
+- **Der a11y-Baum ist die Oberfläche** — kein Parallel-System; RossFont-Widgets
   füllen ihn, ersetzen ihn nicht.
-- **Lizenzrein im Kern;** ein Toolkit-Crate lebt nur in Nutzer-Apps (Entscheidung 1).
+- **Lizenzrein — kein Fremd-Crate** — das Toolkit ist **Eigenbau** (Entscheidung 1);
+  Kernel und Apps bleiben `no_std`.
 - **keine Schein-Abnahme** — jeder Schritt braucht einen echten QEMU-Lauf.
 - **M9/M10/M11-Rest** (Vulkan-Vollbild, Blank-Metal, AMD-V) bleibt Hardware-Parker.
 
@@ -95,6 +100,6 @@ RAM-geprüfter Desktop-Start, Pixel-Beweis.
 
 *M20 macht Ross' Desktop von einer einmaligen Vorführung zu einer durchgehenden,
 bedienbaren Sitzung — Ereignis-Loop, Maus, überlappende lebende Fenster,
-beendbare App-Prozesse und ein echtes Toolkit am bestehenden a11y-Baum — in
+beendbare App-Prozesse und ein **Eigenbau-Toolkit** am bestehenden a11y-Baum — in
 kleinen, in QEMU einzeln bewiesenen Schritten, ohne eine einzige neue
 Vertrauensgrenze.*
