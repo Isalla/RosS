@@ -315,6 +315,16 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   Anzeige per PCI-BAR zur Laufzeit, DMA-Isolation-Nachweis via `intel-iommu`,
   echtes `intel-hda`-Backend am selben `rossaudio`-Mixer; danach bleibt nur echtes
   Blech (Vulkan-Vollbild, Blank-Metal, AMD-V/M9) geparkt. → [`docs/37`](37-m19-anzeige-iommu-klang.md).
+- **M20 — Desktop-Sitzung** *(Fernziel der Folge; in QEMU unabhängig von M14–M19)*:
+  macht aus Ross' heutiger Desktop-*Vorführung* (ein Rahmen, ein Tastendruck, ein
+  Pixel-Beweis) eine **durchgehende, bedienbare Sitzung** — Ereignis-Loop, Maus-/
+  Zeigerpfad, überlappende lebende Fenster, abreißbare App-Prozesse im eigenen
+  Adressraum und ein echtes Toolkit am bestehenden a11y-Baum (§21: vier Bedienwege).
+  Baut **nur** auf Bestehendem auf (`rossdisplay`/`rosscompositor` M3/M5,
+  `rossgui`-Baum, Anmeldung, fünf Eigenapps); **keine** neue Vertrauensgrenze —
+  App-Start läuft über die M15-Pforte, Funde/Crashs ins M14-Journal, Maus über
+  M18, Anzeige-Laufzeit über M19. Zwei Vor-Entscheidungen (egui vs. Eigenbau;
+  App-Prozess vs. Kernel-Modus) sind **vor** M20-1 zu treffen. → [`docs/38`](38-m20-desktop-sitzung.md).
 - **M9 (geparkt) — AMD-V/SVM-Backend für `rosshyp`**: `rosshyp` ist Intel-VMX-only;
   der AMD-Pfad (VMCB statt VMCS) ist ein eigener großer Meilenstein nach M8.
 - **V2 — natives Gaming in Ross** *(geparkt: Trigger = belastbare AMD-GCN+-Karte
