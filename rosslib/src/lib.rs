@@ -10,6 +10,14 @@
 pub mod sha;
 pub use sha::{sha256, sha512};
 
+/// Ed25519 (M13-2, S-1): `keypair`/`sign`/`verify` nach RFC 8032,
+/// handimplementiert, `no_std`, kein `unsafe`, keine Fremd-Crates. Baut auf
+/// [`sha512`] (M13-1) als interner Hash-Funktion `H` auf.
+pub mod ed25519;
+pub use ed25519::{
+    public_key, sign as ed25519_sign, verify as ed25519_verify, PublicKey, SecretKey, Signature,
+};
+
 /// Schutzklassen (§5). `core`/`system` sind geschuetzt, nicht deinstallierbar.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Class {
