@@ -35,6 +35,9 @@ pub use satz::{
     VERSION,
 };
 
+pub mod ablage;
+pub mod einspeis;
+
 /// Der vertraute Kopf einer Kette: letzte Folge-Nummer und ihr Fort.
 ///
 /// Dies ist der kleine, **dauerhaft** aufzubewahrende Anker (M14-2 schreibt ihn
@@ -128,6 +131,13 @@ impl Journal {
     /// Ist das Fenster leer?
     pub fn is_empty(&self) -> bool {
         self.saetze.is_empty()
+    }
+
+    /// Read-only-Ansicht des Fensters (ältester → neuester Satz) — für den
+    /// Serien-Report (M14-2). Über diese Sicht wird **nie** geschrieben; Anhängen
+    /// geht nur über [`Journal::schreibe`].
+    pub fn fenster(&self) -> &[Satz] {
+        &self.saetze
     }
 
     /// Hat der Ring schon Sätze durch Überlauf verloren (Fenster beginnt nicht
@@ -330,6 +340,48 @@ impl Journal {
                 }
             } else if s.vor != erwartet_vor {
                 break; // Verknüpfung gerissen
+            }
+            self.saetze.push(s);
+            self.gesamt = self.gesamt.max(s.seq + 1);
+            gelesen += 1;
+        }
+        gelesen
+    }
+
+    /// Lädt ein **Fenster**, wie [`Journal::serialisieren`] es schreibt — auch
+    /// wenn es **mitten in der Kette** beginnt (der Ring ist überlaufen, der
+    /// Fensteranfang ist nicht mehr die Genesis). Das ist der Lader der
+    /// Scheiben-Ablege [`ablage`].
+    ///
+    /// Beginnt der erste Satz nicht bei `seq 0`, wird sein `vor` als
+    /// [`Journal::verlorener_vor`] gesetzt: die Kette bleibt dann innerlich
+    /// prüfbar, ohne eine falsche Genesis vorzuspielen. Genau wie [`lade`] gilt
+    /// **fail-closed**: ein Satz mit falschem Fort oder reißender Verknüpfung
+    /// beendet das Einhängen — nie wird hinter einem Bruch weiter vertraut.
+    pub fn lade_fenster(&mut self, bytes: &[u8]) -> usize {
+        let mut i = 0;
+        let mut gelesen = 0;
+        while i + SATZ_GROESSE <= bytes.len() {
+            let slot = &bytes[i..i + SATZ_GROESSE];
+            i += SATZ_GROESSE;
+            let s = match Satz::lesen(slot) {
+                Some(s) => s,
+                None => break, // kein Satz ⇒ Fenster endet hier (fail-closed)
+            };
+            if !s.ist_unversehrt() {
+                break; // gespeicherter Fort passt nicht zum Inhalt ⇒ Ende
+            }
+            if self.is_empty() {
+                // Erster überlebender Satz: ist er nicht Kette-Anfang, ist sein
+                // Vorgänger aus dem Fenster gefallen — als Anker vermerken.
+                if s.seq != 0 {
+                    self.verlorener_vor = Some(s.vor);
+                }
+            } else {
+                let erwartet_vor = self.kopf().expect("nicht leer ⇒ hat Kopf").fort;
+                if s.vor != erwartet_vor {
+                    break; // Verknüpfung gerissen
+                }
             }
             self.saetze.push(s);
             self.gesamt = self.gesamt.max(s.seq + 1);
