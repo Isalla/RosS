@@ -23,6 +23,306 @@ mod efi {
     use uefi::prelude::*;
     use uefi::proto::console::gop::{BltOp, BltPixel, BltRegion, GraphicsOutput};
 
+    /// M14-2: das Ereignisjournal des Kernels — eine einzige, im RAM lebende
+    /// [`Journal`]-Instanz. Die Fundstellen speisen sie (V1 abgewiesene
+    /// Paket-Signatur, V7 Gast-Ausstieg/EPT), die NVMe-State-Partition
+    /// persistiert sie über den Neustart, und am Boot-Ende berichtet sie auf
+    /// der Konsole mit Verkettungsstatus.
+    ///
+    /// Der Zugriff folgt dem Muster von `ROSS_TON`: ein geleakter Zeiger auf
+    /// einen geleakten Kasten. Die Boot-Services-Phase ist eindrahtig; die
+    /// Einspeiser rufen sich nicht gegenseitig rekursiv auf, darum entsteht
+    /// kein zweiter gleichzeitiger Zugriff. Fail-closed: ohne initiiertes
+    /// Journal tun die Meldefunktionen nichts — kein Panic, und der Aufrufer
+    /// meldet den Fund ohnehin schon auf der Konsole.
+    mod journal {
+        use alloc::boxed::Box;
+        use alloc::string::String;
+        use core::ptr;
+        use rossblk::BlockDevice;
+        use rossjournal::ablage;
+        use rossjournal::{Art, Bruch, Bruchgrund, Journal, Pruefung, Quelle};
+
+        /// Abstand des Journal- Headers vom Anfang der State-Partition: die
+        /// LBAs 0 (Bootzustand), 1 (Kontentop) und 2 (Sperren) sind vergeben —
+        /// das Journal beginnt bei 3 und darf nie unter diese Grundzahl oder
+        /// über das Partitionsende hinaus schreiben (fail-closed im Überzug).
+        pub const JOURNAL_ABSTAND: u64 = 3;
+
+        /// Ring-Kapazität in Sätzen (à 256 Byte ⇒ 16 KiB). Die tatsächliche
+        /// Schreibmenge hängt nur von der Zahl echter Funde ab, nie von der
+        /// Kappe; die Scheiben-Naht begrenzt zudem an der Partitionsobergrenze.
+        pub const KAP: usize = 64;
+
+        static mut JOURNAL: *mut Journal = ptr::null_mut();
+
+        /// Legt das Journal an — einmalig, vor jeder Einspeisung.
+        pub fn einrichten() {
+            unsafe {
+                if JOURNAL.is_null() {
+                    JOURNAL = Box::leak(Box::new(Journal::neu(KAP)));
+                }
+            }
+        }
+
+        /// Übergibt ein beim Boot von der Scheibe geladenes Journal an die
+        /// globale Instanz (ersetzt das frische, leere).
+        pub fn uebernehme(neu: Journal) {
+            unsafe {
+                JOURNAL = Box::leak(Box::new(neu));
+            }
+        }
+
+        /// Schreibender Zugriff auf das globale Journal — `None` ohne Anlage.
+        fn zugriff() -> Option<&'static mut Journal> {
+            unsafe {
+                if JOURNAL.is_null() {
+                    None
+                } else {
+                    Some(&mut *JOURNAL)
+                }
+            }
+        }
+
+        /// Lesen der globalen Instanz (Persistenz, Bericht).
+        pub fn anblick() -> Option<&'static Journal> {
+            unsafe {
+                if JOURNAL.is_null() {
+                    None
+                } else {
+                    Some(&*JOURNAL)
+                }
+            }
+        }
+
+        /// **V1:** meldet eine abgewiesene Paket-Signatur (Quelle `RossPaket`).
+        pub fn melde_signatur(grund: &str) {
+            if let Some(j) = zugriff() {
+                j.melde_signatur_abgewiesen(Quelle::RossPaket, grund.as_bytes(), None);
+            }
+        }
+
+        /// **V7:** meldet einen Gast-Ausstieg, falls sein Grund ein Fund ist
+        /// (EPT-Verletzung); jeder andere Grund schreibt nichts (§17).
+        pub fn melde_gast(grund: u32, gast_gpe: u64) {
+            if let Some(j) = zugriff() {
+                j.melde_gastausstieg(grund, gast_gpe, None);
+            }
+        }
+
+        // ——— Persistenz auf der NVMe-State-Partition ———
+
+        /// Das gemerkte Schreibgerät (Boot-Services-Zeiger, gültig bis
+        /// ExitBootServices) samt Journal-Grund-LBA und harter Obergrenze.
+        static mut SCHEIBE: Option<*mut dyn BlockDevice> = None;
+        static mut BASIS_LBA: u64 = 0;
+        static mut OBER_LBA: u64 = 0;
+
+        /// Der schmale [`ablage::Scheibe`]-Überzug über Ross' [`BlockDevice`].
+        /// Er erzwingt fail-closed die Grenzen des Journalgebiets: kein Zugriff
+        /// unter `basis` und keiner über `letzte` (exklusiv) — so fasst das
+        /// Journal nie die vergebenen Grund-LBAs (Bootzustand/Konto/Sperren)
+        /// noch eine Nachbar-Partition an (§17).
+        struct Ueberzug<'a> {
+            gerat: &'a mut dyn BlockDevice,
+            basis: u64,
+            letzte: u64,
+        }
+
+        impl ablage::Scheibe for Ueberzug<'_> {
+            fn lies(&self, anfang: u64, out: &mut [u8]) -> bool {
+                self.enthaelt(anfang, out.len()) && self.gerat.read_blocks(anfang, out).is_ok()
+            }
+            fn schreibe(&mut self, anfang: u64, daten: &[u8]) -> bool {
+                self.enthaelt(anfang, daten.len()) && self.gerat.write_blocks(anfang, daten).is_ok()
+            }
+        }
+
+        impl Ueberzug<'_> {
+            /// Blockgröße und Bereichshalt — jede Abweichung `false` (fail-closed).
+            fn enthaelt(&self, anfang: u64, byte_len: usize) -> bool {
+                if self.gerat.block_size() != ablage::LBA_BYTES
+                    || byte_len == 0
+                    || !byte_len.is_multiple_of(ablage::LBA_BYTES)
+                    || anfang < self.basis
+                {
+                    return false;
+                }
+                let lbas = (byte_len / ablage::LBA_BYTES) as u64;
+                match anfang.checked_add(lbas) {
+                    Some(hier) => hier <= self.letzte,
+                    None => false,
+                }
+            }
+        }
+
+        /// Nimmt eine NVMe-Scheibe mit Ross-Layout und State-Rolle als
+        /// Journal-Speicher in Dienst: liest den Vorläufer vom letzten Boot und
+        /// merkt sich das Gerät samt Journal-Fenster zum Sichern am Boot-Ende.
+        /// Ohne Ross-Layout oder ohne State-Rolle bleibt alles beim RAM-Journal.
+        ///
+        /// Die Kappe `'static` am Zeiger ist dieselbe bewusste Annahme wie bei
+        /// `ROSS_TON`: Die Boot-Services-Tabelle und das PciIo-Protokoll gelten
+        /// bis `ExitBootServices`; das Sichern geschieht zuvor.
+        pub fn biete_scheibe_an(platte: &'static mut dyn BlockDevice, vid: &str) {
+            let Some(karte) = super::disks::rollenkarte(platte) else {
+                return;
+            };
+            let (Some(basis), Some(letzte)) = (karte.state, karte.state_letzte) else {
+                return;
+            };
+            let basis_lba = basis.saturating_add(JOURNAL_ABSTAND);
+            let ober_lba = letzte.saturating_add(1); // letzte inklusiv → exklusiv
+            if ober_lba <= basis_lba {
+                return; // kein Platz hinter Bootzustand/Konto/Sperren
+            }
+            unsafe {
+                // Vorläufer lesen und übernehmen (nur wenn die Scheibe einen meldet).
+                {
+                    let ue = Ueberzug {
+                        gerat: &mut *platte,
+                        basis: basis_lba,
+                        letzte: ober_lba,
+                    };
+                    let (vorlaufer, kopf) = ablage::laden(&ue, basis_lba, KAP);
+                    if let Some(k) = kopf {
+                        // Cross-Boot-Integrität: der wiedererlangte Ring muss
+                        // genau dem Kopf entsprechen, den die Scheibe meldet —
+                        // sonst ist er abgeschnitten oder zurückgedreht.
+                        let ganz = matches!(vorlaufer.pruefen_gegen(k), Pruefung::Ok { .. });
+                        uebernehme(vorlaufer);
+                        uefi::println!(
+                            "Journal ({vid}): Vorläufer von der Scheibe — {} Satz/Sätze, seq {} ({}).",
+                            anblick().map_or(0, |j| j.len()),
+                            k.seq,
+                            if ganz { "Kopf bestätigt" } else { "Kopf abweichend" }
+                        );
+                    }
+                }
+                // Gerät zum Sichern am Boot-Ende merken.
+                SCHEIBE = Some(platte as *mut dyn BlockDevice);
+                BASIS_LBA = basis_lba;
+                OBER_LBA = ober_lba;
+            }
+        }
+
+        /// Sichert das Journal auf die gemerkte Scheibe und bestätigt durch
+        /// Rücklesung. Ohne gemerkte Scheibe (kein NVMe) bleibt es im RAM — das
+        /// ist kein Fehler, nur keine Persistenz über den Neustart.
+        pub fn sichere_auf_scheibe() {
+            unsafe {
+                let Some(gerat_raw) = SCHEIBE else {
+                    uefi::println!("Journal: keine Scheibe gemerkt — persistiert nur im RAM.");
+                    return;
+                };
+                let Some(j) = anblick() else {
+                    return;
+                };
+                let anzahl = j.len();
+                let seq = j.kopf().map_or(0, |k| k.seq);
+                let mut ue = Ueberzug {
+                    gerat: &mut *gerat_raw,
+                    basis: BASIS_LBA,
+                    letzte: OBER_LBA,
+                };
+                match ablage::sichere(&mut ue, BASIS_LBA, j) {
+                    Ok(()) => match ablage::laden(&ue, BASIS_LBA, KAP) {
+                        (zurueck, _)
+                            if zurueck.len() == anzahl
+                                && zurueck.kopf().map_or(0, |k| k.seq) == seq =>
+                        {
+                            uefi::println!(
+                                "Journal: auf Scheibe gesichert — {} Satz/Sätze, seq {} (Rücklesung ok).",
+                                anzahl, seq
+                            );
+                        }
+                        (zurueck, _) => uefi::println!(
+                            "Journal: geschrieben, Rücklesung weicht ab ({} statt {} Sätze).",
+                            zurueck.len(),
+                            anzahl
+                        ),
+                    },
+                    Err(f) => uefi::println!(
+                        "Journal: Scheiben-Sicherung fehlgeschlagen — {f:?} (RAM bleibt)."
+                    ),
+                }
+            }
+        }
+
+        /// Kurzname einerfund-Art für den Serien-Report (reines ASCII).
+        fn art_kurz(art: Art) -> &'static str {
+            match art {
+                Art::EptVerletzung => "EPT",
+                Art::SignaturAbgewiesen => "Signatur",
+                Art::FremdeQuelle => "fremde Quelle",
+                Art::LoeschMuster => "Loeschmuster",
+                Art::JournalNot => "JournalNot",
+                Art::Systemstart => "Systemstart",
+                _ => "Sonstiges",
+            }
+        }
+
+        /// Die im Fenster vertretenen Fund-Arten, je einmal, in Reihenfolge.
+        fn arten_wort(j: &Journal) -> String {
+            let mut out = String::new();
+            for s in j.fenster() {
+                let k = art_kurz(s.art);
+                if !out.contains(k) {
+                    if !out.is_empty() {
+                        out.push_str(", ");
+                    }
+                    out.push_str(k);
+                }
+            }
+            out
+        }
+
+        /// Der Serien-Report (M14-2): Zahl der Sätze und Status der INNEREN
+        /// Kette über die ganze Folge (geladener Vorläufer + neue Sätze). Immer
+        /// eine Zeile, auch bei null Einträgen.
+        pub fn bericht() {
+            let Some(j) = anblick() else {
+                uefi::println!("Journal: nicht eingerichtet — kein Bericht.");
+                return;
+            };
+            let n = j.len();
+            // Der End-Report prüft die INNERE Kette der ganzen Folge (geladener
+            // Vorläufer + neu gespeiste Sätze). Der Abgleich mit dem persistierten
+            // Kopf geschieht am Ladezeitpunkt (`biete_scheibe_an`), bevor neue
+            // Sätze den Kopf weiterdrehen — hier wäre er ein Fehlvergleich.
+            let pruefung = j.pruefen();
+            let (status, gebrochen) = match pruefung {
+                Pruefung::Ok { .. } => ("ok", false),
+                Pruefung::Bruch(b) => (wort_bruch(b), true),
+            };
+            let arten = arten_wort(j);
+            uefi::println!(
+                "Journal: {} Eintrag(e) — Verkettung {} ({}).",
+                n,
+                status,
+                if arten.is_empty() {
+                    "keine Funde"
+                } else {
+                    &arten
+                }
+            );
+            if gebrochen {
+                uefi::println!("Journal: FEHLWEG — die Kette ist gebrochen, nie stillschweigend.");
+            }
+        }
+
+        fn wort_bruch(b: Bruch) -> &'static str {
+            match b.grund {
+                Bruchgrund::FortGefaelscht => "Fort gefaelscht",
+                Bruchgrund::Verkettung => "Verkettung riss",
+                Bruchgrund::Luecke => "Luecke",
+                Bruchgrund::GenesisFalsch => "Genesis falsch",
+                Bruchgrund::KeinSatz => "kein gueltiger Satz",
+                Bruchgrund::KopfVerloren => "Kopf verloren",
+            }
+        }
+    }
+
     /// Vom UEFI-Firmware-Loader aufgerufen — bereits im Long Mode (64-Bit).
     #[entry]
     fn efi_main(_image_handle: Handle, system_table: SystemTable<Boot>) -> Status {
@@ -35,6 +335,11 @@ mod efi {
 
         uefi::println!("Ross kernel M0 — Long Mode erreicht.");
         uefi::println!("Ross = Rust open source System (GPL-3.0)");
+
+        // M14-2: das Ereignisjournal bekommt seine RAM-Instanz, bevor der
+        // erste Fund fällt. Die NVMe-State-Partition wird es im weiteren
+        // Boot mit dem Stand des letzten Boot füllen (siehe nvme_suche).
+        journal::einrichten();
 
         // Feuerprobe des Modul-Mechanismus auf diesem Target (dieselbe
         // Routine wie im Host-Test): no_std + alloc durch echten Code.
@@ -182,6 +487,13 @@ mod efi {
         // Schlusskarte wird der letzte Blt dieses Bootes. Ohne Kontentop
         // (Erstinstallation steht noch aus) vertagt Ross ehrlich.
         anmeldung::anmelde_nachweis(&mut st);
+
+        // M14-2: das Ereignisjournal beschließt den Boot. Zuerst sichert es
+        // seinen Stand auf die gemerkte NVMe-Scheibe (Rücklese-Bestätigung),
+        // dann berichtet es die Funde samt Verkettungsstatus. Beides nach dem
+        // letzten Fund und noch vor dem Halt — nie in der VMX-Root.
+        journal::sichere_auf_scheibe();
+        journal::bericht();
 
         // M0 steht bewusst hier: kein Reboot, kein Panic. Der Scheduler-Rahmen
         // (M1) wird spaeter an dieser Stelle aufgespannt; stall() haelt die
@@ -540,6 +852,14 @@ mod efi {
             io_aus: u64,
             io_port: u64,
             anhalt_port: u64,
+            /// M14-2 V7: die Gast-Physik der letzten EPT-Verletzung (Grund 48),
+            /// die der Haelter in der Root abliest — das Journal braucht sie,
+            /// darf aber erst nach VMXOFF schreiben.
+            gast_phys: u64,
+            /// Zahl der EPT-Verletzungen (Grund 48) dieses Gastlaufs. Die
+            /// Verletzungen werden beantwortet (Gast laeuft weiter), darum ist
+            /// der Zaehler die zuverlaessige Spur — nicht der letzte Grund.
+            ept_anzahl: u64,
         }
 
         const LAUF_ANFANG: Lauf = Lauf {
@@ -558,6 +878,8 @@ mod efi {
             io_aus: 0,
             io_port: 0,
             anhalt_port: 0,
+            gast_phys: 0,
+            ept_anzahl: 0,
         };
 
         static mut LAUF: Lauf = LAUF_ANFANG;
@@ -1010,6 +1332,10 @@ mod efi {
                     // liegen, halten an — nie blind durchwinken.
                     let mut phys = 0u64;
                     ross_vmread(rosshyp::vmcs::vmcs_feld::GAST_PHYSIK as u64, &mut phys);
+                    // M14-2 V7: die rohe Gast-Physik sichern und den Fund
+                    // zaehlen — der Bericht nach VMXOFF speist das Journal.
+                    lauf.gast_phys = phys;
+                    lauf.ept_anzahl += 1;
                     let mut qualifiz = 0u64;
                     ross_vmread(
                         rosshyp::vmcs::vmcs_feld::AUSE_QUALIFIK as u64,
@@ -1738,6 +2064,14 @@ mod efi {
                 "Ross meldet Gast-Ausstieg: {} Ausstaege, zuletzt {grund_wort}.",
                 lauf.ausaege
             );
+            // M14-2 V7: jeder beantwortete EPT-Ausstieg (Grund 48) dieses
+            // Gastlaufs ist ein Fund. Der Haelter zaehlte in der Root; erst
+            // hier, nach VMXOFF, darf geschrieben werden (kein Druck in der
+            // Root). Ohne EPT im Lauf bleibt das Journal unberuehrt (§17:
+            // kein Fund erfinden). Ein Satz pro Lauf, mit letzter Gast-Physik.
+            if lauf.ept_anzahl > 0 {
+                super::journal::melde_gast(48, lauf.gast_phys);
+            }
             if lauf.beweis == 1 {
                 uefi::println!(
                     "Ross meldet Gast-Schlag: Takt {} -> {} — der Herzschlag wuchs ueber zwei Ausstaege.",
@@ -2384,6 +2718,10 @@ mod efi {
             pub root_a: (u64, u64),
             pub root_b: (u64, u64),
             pub state: Option<u64>,
+            /// Letzter LBA der State-Partition (`None` ohne State-Rolle) — die
+            /// harte Obergrenze, über die das Journal nie schreiben darf (§17:
+            /// keine Nachbarn-Partition über die eigene Grenze hinaus anfassen).
+            pub state_letzte: Option<u64>,
             pub depot: Option<(u64, u64)>,
         }
 
@@ -2403,6 +2741,7 @@ mod efi {
                 root_a: (l.root_a.first_lba, l.root_a.last_lba),
                 root_b: (l.root_b.first_lba, l.root_b.last_lba),
                 state: l.state.map(|p| p.first_lba),
+                state_letzte: l.state.map(|p| p.last_lba),
                 depot: l.depot.map(|p| (p.first_lba, p.last_lba)),
             })
         }
@@ -2869,6 +3208,8 @@ mod efi {
         /// ein RefCell (die Boot-Suche laeuft eindrahtig).
         struct NvmePlatte<'a> {
             treiber: RefCell<Treiber<UefiGeraet<'a>>>,
+            bs: &'a BootServices,
+            pci: &'a PciIo,
             prall: u64,
             block: usize,
             nsze: u64,
@@ -2887,14 +3228,52 @@ mod efi {
                 if out.is_empty() || !out.len().is_multiple_of(self.block) {
                     return Err(BlockError::BadLength);
                 }
-                let gesamt = out.len() / self.block;
                 if first_lba
-                    .checked_add(gesamt as u64)
+                    .checked_add((out.len() / self.block) as u64)
                     .ok_or(BlockError::OutOfRange)?
                     > self.nsze
                 {
                     return Err(BlockError::OutOfRange);
                 }
+                match self.lies_stuecke(first_lba, out) {
+                    Err(BlockError::Io) if self.erneuaufbau() => {
+                        uefi::println!(
+                            "NVMe: Controller fremd zurueckgesetzt — Treiber neu aufgebaut, Bahn wieder offen."
+                        );
+                        self.lies_stuecke(first_lba, out)
+                    }
+                    r => r,
+                }
+            }
+            // M2-12: Schreibpfad — der Treiber kann, was er beim Lesen schon
+            // bewies: Stueck um Stueck durch den Prallpuffer. Ross' Update-
+            // Bahn (§8) schreibt spaeter nur in inaktive Slots und Scratch;
+            // die Read-only-Wurzel bleibt Sache der Aufrufer-Disziplin.
+            fn write_blocks(&mut self, first_lba: u64, data: &[u8]) -> Result<(), BlockError> {
+                if data.is_empty() || !data.len().is_multiple_of(self.block) {
+                    return Err(BlockError::BadLength);
+                }
+                let ende = first_lba
+                    .checked_add((data.len() / self.block) as u64)
+                    .ok_or(BlockError::OutOfRange)?;
+                if ende > self.nsze {
+                    return Err(BlockError::OutOfRange);
+                }
+                match self.schreibe_stuecke(first_lba, data) {
+                    Err(BlockError::Io) if self.erneuaufbau() => {
+                        uefi::println!(
+                            "NVMe: Controller fremd zurueckgesetzt — Treiber neu aufgebaut, Bahn wieder offen."
+                        );
+                        self.schreibe_stuecke(first_lba, data)
+                    }
+                    r => r,
+                }
+            }
+        }
+
+        impl NvmePlatte<'_> {
+            /// Lese-Rundgang Stueck fuer Stueck ueber den Prallpuffer.
+            fn lies_stuecke(&self, first_lba: u64, out: &mut [u8]) -> Result<(), BlockError> {
                 let kap = (PRALL_SEITEN * 4096) / self.block;
                 let mut treiber = self.treiber.borrow_mut();
                 let mut lba = first_lba;
@@ -2913,21 +3292,9 @@ mod efi {
                 }
                 Ok(())
             }
-            // M2-12: Schreibpfad — der Treiber kann, was er beim Lesen schon
-            // bewies: Stueck um Stueck durch den Prallpuffer. Ross' Update-
-            // Bahn (§8) schreibt spaeter nur in inaktive Slots und Scratch;
-            // die Read-only-Wurzel bleibt Sache der Aufrufer-Disziplin.
-            fn write_blocks(&mut self, first_lba: u64, data: &[u8]) -> Result<(), BlockError> {
-                if data.is_empty() || !data.len().is_multiple_of(self.block) {
-                    return Err(BlockError::BadLength);
-                }
-                let gesamt = data.len() / self.block;
-                let ende = first_lba
-                    .checked_add(gesamt as u64)
-                    .ok_or(BlockError::OutOfRange)?;
-                if ende > self.nsze {
-                    return Err(BlockError::OutOfRange);
-                }
+
+            /// Schreib-Rundgang, Gegenstueck zu `lies_stuecke`.
+            fn schreibe_stuecke(&mut self, first_lba: u64, data: &[u8]) -> Result<(), BlockError> {
                 let kap = (PRALL_SEITEN * 4096) / self.block;
                 let mut treiber = self.treiber.borrow_mut();
                 let mut lba = first_lba;
@@ -2945,6 +3312,30 @@ mod efi {
                     lba += n as u64;
                 }
                 Ok(())
+            }
+
+            /// M14-2 Nebenbefund (26.12.2026, echter KVM-Boot): der
+            /// UEFI-eigene NVMe-Treiber kann den Controller mitten im Boot
+            /// neu aufziehen — alle eigenen Queues sind dann fort und die
+            /// Tueren ins Leere geklingelt (Schreib timeout). Bewiesen: ein
+            /// kompletter Treiber-Neubau bringt die Bahn zurueck. Gilt der
+            /// Fehlschlag als fremder Reset, wird genau einmal aufgebaut.
+            fn erneuaufbau(&self) -> bool {
+                let neu = Treiber::initialisieren(
+                    UefiGeraet {
+                        pci: self.pci,
+                        bs: self.bs,
+                    },
+                    Konfig::default(),
+                )
+                .and_then(besorge_namespace);
+                match neu {
+                    Ok(t) => {
+                        *self.treiber.borrow_mut() = t;
+                        true
+                    }
+                    Err(_) => false,
+                }
             }
         }
 
@@ -3044,15 +3435,29 @@ mod efi {
                     return;
                 }
             };
-            let mut platte = NvmePlatte {
-                treiber: RefCell::new(treiber),
-                prall,
-                block: ns.block_groesse,
-                nsze: ns.nsze,
+            let platte: &'static mut NvmePlatte<'static> = unsafe {
+                // M14-2: das Journal braucht ein Schreibgerät bis zum Boot-Ende.
+                // Die Boot-Services-Tabelle und das PciIo-Protokoll gelten bis
+                // ExitBootServices; die 'static-Kappe ist dieselbe bewusste
+                // Lüge wie bei ROSS_TON — sicher, solange nichts zuvor die
+                // Services verlässt (Ross verlässt sie nicht, „Kein Exit").
+                core::mem::transmute::<&mut NvmePlatte<'_>, &'static mut NvmePlatte<'static>>(
+                    alloc::boxed::Box::leak(alloc::boxed::Box::new(NvmePlatte {
+                        treiber: RefCell::new(treiber),
+                        bs,
+                        pci,
+                        prall,
+                        block: ns.block_groesse,
+                        nsze: ns.nsze,
+                    })),
+                )
             };
-            disks::platten_nennen(&platte, "NVMe (eigen)");
-            schreibpfad_feuerprobe(&mut platte, &vid);
-            a_b_bahn(&mut platte, &vid);
+            disks::platten_nennen(&*platte, "NVMe (eigen)");
+            schreibpfad_feuerprobe(&mut *platte, &vid);
+            a_b_bahn(&mut *platte, &vid);
+            // M14-2: die Scheibe wird als Journal-Speicher in Dienst genommen
+            // (Vorläufer geladen, Gerät gemerkt) — ohne State-Rolle ein Ruheklang.
+            super::journal::biete_scheibe_an(platte, &vid);
         }
 
         /// M2-12 Feuerprobe des Schreibwegs: 4 KiB Muster durch Ross'
@@ -3388,7 +3793,11 @@ mod efi {
                 .next()
                 .ok_or(Fehler::KeinNamespace)?;
             treiber.namespace_pruefen(nsid)?;
-            treiber.io_erzeugen(32)?;
+            // Nicht Paar 1: der UEFI-eigene NVMe-Treiber hat es im BDS belegt
+            // und mit unvollendeten Kommandos hinterlassen — dessen Spaetlinge
+            // wuerden unseren Ring verstopfen. Ein frisches Paar (hier 32) hat
+            // keinen Altballast; Set Features hat 32 Paare bewilligt.
+            treiber.io_erzeugen_auf(32, 32)?;
             Ok(treiber)
         }
     }
@@ -6811,6 +7220,13 @@ mod efi {
                     }
                     Err(f) => {
                         abgewiesen += 1;
+                        // M14-2 V1: der Fund wandert ins Journal (die Konsole
+                        // meldet ihn ohnehin). Der Grund bleibt ein roher Text —
+                        // das Journal kuerset nur, wenn er die Kappe uebersteigt.
+                        super::journal::melde_signatur(&format!(
+                            "Paket {quelle} abgewiesen — {}",
+                            verwalt_text(&f)
+                        ));
                         uefi::println!(
                             "Paket: {quelle} abgewiesen — {grund}",
                             grund = verwalt_text(&f)

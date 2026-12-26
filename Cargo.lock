@@ -81,6 +81,7 @@ dependencies = [
  "rosshda",
  "rosshyp",
  "rossinstall",
+ "rossjournal",
  "rosslib",
  "rossmedia",
  "rossmod",

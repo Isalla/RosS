@@ -289,6 +289,18 @@ impl<G: Geraet> Treiber<G> {
     /// Erzeugt die IO-Queue-Paar 1 (Set Features + Create CQ + Create SQ).
     /// Ross faehrt mit genau einem Paar — Synchronverkehr braucht nicht mehr.
     pub fn io_erzeugen(&mut self, tiefe: usize) -> Result<(), Fehler> {
+        self.io_erzeugen_auf(1, tiefe)
+    }
+
+    /// Wie `io_erzeugen`, aber auf einer frei waehlbaren Queue-ID. Noetig,
+    /// wenn der UEFI-eigene NVMe-Treiber das Paar 1 bereits belegt und mit
+    /// unvollendeten Kommandos hinterlassen hat: deren Spaetlings-Antworten
+    /// wuerden in einem darueber wiedererzeugten Ring landen und die Bahn
+    /// verstopfen. Ein Paar auf frischer ID hat keinen Altballast.
+    pub fn io_erzeugen_auf(&mut self, qid: u16, tiefe: usize) -> Result<(), Fehler> {
+        if qid == 0 {
+            return Err(Fehler::QueueZuGross); // 0 ist die Veraltungsqueue.
+        }
         let tiefe = queue_tiefe(tiefe, self.cap.mqes)?;
         // Angebotsrunde (NVMe 1.4 §5.21.1.7): FID in DW10 Bits 7:0, die
         // gewuenschten Zahlen stehen in DW11 (NCQR Bits 15:0, NSQR Bits
@@ -313,7 +325,7 @@ impl<G: Geraet> Treiber<G> {
         self.admin(Sqe {
             opc: admin::ERZEGNE_IO_CQ,
             prp1: cq_adr,
-            cdw10: 1 | (((tatsaechlich - 1) as u32) << 16),
+            cdw10: qid as u32 | (((tatsaechlich - 1) as u32) << 16),
             cdw11: 1, // PC gesetzt, Polled Mode (IEN=0, IV=0)
             ..Sqe::default()
         })?;
@@ -322,11 +334,11 @@ impl<G: Geraet> Treiber<G> {
         self.admin(Sqe {
             opc: admin::ERZEGNE_IO_SQ,
             prp1: sq_adr,
-            cdw10: 1 | (((tatsaechlich - 1) as u32) << 16),
-            cdw11: 1 | (1u32 << 16), // PC, CQID = 1
+            cdw10: qid as u32 | (((tatsaechlich - 1) as u32) << 16),
+            cdw11: 1 | ((qid as u32) << 16), // PC, CQID = qid
             ..Sqe::default()
         })?;
-        self.io = Some(Ring::neu(1, sq_adr, cq_adr, tatsaechlich));
+        self.io = Some(Ring::neu(qid, sq_adr, cq_adr, tatsaechlich));
         Ok(())
     }
 
@@ -578,6 +590,7 @@ fn abschicken<G: Geraet>(
     g.reg_schreiben(cap.tueren_offset(r.qid, true), r.tail as u32);
 
     let mut schritte = 0;
+    let mut fremde = 0usize;
     let antwort = loop {
         let c = g.reg_lesen(regs::CSTS);
         if c & csts::CFS != 0 {
@@ -586,13 +599,32 @@ fn abschicken<G: Geraet>(
         let mut roh = [0u8; 16];
         g.phys_lesen(r.cq_adr + (r.head as u64) * 16, &mut roh);
         let e = Cqe::lesen(&roh);
-        if e.phase() == r.phase {
+        if e.phase() != r.phase {
+            schritte += 1;
+            if schritte > MAX_POLL_SCHRITTE {
+                return Err(Fehler::Zeitueberschreitung("Antwort"));
+            }
+            continue;
+        }
+        if e.cid == erwartete_cid {
             break e;
         }
-        schritte += 1;
-        if schritte > MAX_POLL_SCHRITTE {
-            return Err(Fehler::Zeitueberschreitung("Antwort"));
+        // Bereiter Eintrag, aber nicht unserer: NVMe darf Antworten in
+        // beliebiger Folge ablegen (Out-of-Order, Mehrfachantwort nach
+        // Urlauber-Kommando). Wir verbrauchen die fremde Antwort — der Kopf
+        // muss weiter, sonst verstopft eine einzige Antwort den ganzen Ring.
+        // Kappende: hoechstens ein voller Umlauf fremder Antworten.
+        fremde += 1;
+        if fremde > r.groesse {
+            return Err(Fehler::CidFremd(e.cid));
         }
+        schritte = 0;
+        r.head += 1;
+        if r.head == r.groesse {
+            r.head = 0;
+            r.phase = !r.phase;
+        }
+        g.reg_schreiben(cap.tueren_offset(r.qid, false), r.head as u32);
     };
     // Kopf eine Stufe weiter, Phase am Umlauf-Ende kippen.
     r.head += 1;
@@ -601,9 +633,6 @@ fn abschicken<G: Geraet>(
         r.phase = !r.phase;
     }
     g.reg_schreiben(cap.tueren_offset(r.qid, false), r.head as u32);
-    if antwort.cid != erwartete_cid {
-        return Err(Fehler::CidFremd(antwort.cid));
-    }
     if !antwort.erfolg() {
         return Err(Fehler::Status {
             sct: antwort.sct(),

@@ -43,6 +43,15 @@ EIN = flag("--in", ".tools/boot/btrfs_v2.img")
 AUS = flag("--out", ".tools/boot/depot.bin")
 NONCE = int(flag("--nonce", "7"))
 FASSUNG = flag("--version", "0.2.0")
+# --falsch (M14-2): signiert den Digest mit einem FREMDEN Samen, bettet aber
+# den echten Verleger-Public-Key ein — ein Abschnitt, der strukturell und von
+# der Depot-Huelle her einwandfrei ist, dessen Ed25519-Signatur aber nicht zum
+# Anker-Schluessel passt. So fuehrt der Weg zu einer echten Signaturentwarnung
+# (Schluessel-Id stimmt, Signatur kaempft), nicht zu einer Laengen- oder
+# Endungsdeutung (§17). Der Selbsttest des Lesers bleibt unangetastet.
+FALSCH = "--falsch" in ARGE
+if FALSCH:
+    ARGE.remove("--falsch")
 
 # ------------------------------------------------------------ .rpp-Paket
 # Manifest nach rossmod::update::parse_descriptor (TOML-lite, ein Ziel).
@@ -66,7 +75,13 @@ body += DATEI_DATEN
 # (hash-then-sign), sig = Ed25519 ueber diesem Digest, key_id = Public-Key des
 # RosS-Verlegers — derselbe Anker wie im Kernel und in mkpaket.py.
 digest = hashlib.sha256(bytes(body)).digest()
-sig = ed25519.sign(ed25519.ROSS_SAAMEN, digest)
+# Mit --falsch: gleicher Digest, gleicher eingebetteter Schluessel — nur der
+# Signatur-Same ist ein anderer. Die Signatur gilt damit nicht fuer diesen
+# Public-Key: eine echte kryptographische Abweisung, kein Formfehler.
+saamen = ed25519.ROSS_SAAMEN
+if FALSCH:
+    saamen = hashlib.sha256(b"Fremder Schluessel - keine Ross-Werkstatt").digest()
+sig = ed25519.sign(saamen, digest)
 schluessel = ed25519.ROSS_PKEY
 sig_block = struct.pack("<H", len(schluessel)) + schluessel + sig
 paket = bytes(body) + struct.pack("<I", len(sig_block)) + sig_block

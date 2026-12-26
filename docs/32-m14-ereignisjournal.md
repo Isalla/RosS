@@ -11,7 +11,7 @@ vorher war „unauslöschlich gemeldet" nur ein Versprechen, kein Beweis.
 Grundregel 5 des Sicherheitsmodells lautet: *„Jeder Fehlweg wird benannt und bleibt
 spürbar. Kein verschluckter Exit, keine verworfene Signatur **ohne Eintrag ins
 Ereignisjournal (S-3)**."* Diese Regel gilt seit dem Entwurf — aber das **Journal
-selbst existiert nicht**. today wird ein Fund (abgewiesene Signatur, fremde
+selbst existiert nicht**. heute wird ein Fund (abgewiesene Signatur, fremde
 Ausführungsquelle, EPT-Verletzung) auf Konsole/Seriellog gemeldet und ist danach
 **flüchtig**: kein Boot-historischer, manipulationssicherer Beleg. Damit ist
 weder V3 („Fund geht ins Journal") noch S-8 (Behörden-Übergabe) noch S-9
@@ -47,11 +47,40 @@ S-Pakete einspeisen.
 | Paket | Inhalt | Abnahme | Stand |
 |---|---|---|---|
 | **M14-1** · **Journal-Kern** | `rossjournal` (no_std, `forbid(unsafe_code)`, nur `rosslib`): fester 256-Byte-Datensatz (explizite `Art`/`Quelle`-Codes, `zeit` optional, `text` ≤ 166 B mit Kürzungs-Flag), **Hashkette** über `rosslib::sha` (SHA-256, Genesis-Anker), gespeicherter Scheiben-Fort gegen Inhalt (`ist_unversehrt`), `pruefen`/`pruefen_gegen` (Lücke/Verkettung/Fort/Fall/Genesis/KopfVerloren), fester Ring (ältester weicht, Kopf bleibt prüfbar) | Host-Unit-Tests (18 grün): Anhängen↔Lesen-Rundlauf; Bit-Kipp im alten Eintrag ⇒ Kette nennt exakt die Bruchstelle; Ring voll ⇒ ältester weicht, `pruefen_gegen` findet Rollback/Abschneiden als `KopfVerloren`; leeres Journal ⇒ „0 Einträge", kein Panic; Clippy `-D warnings` + `fmt --check` clean | ✅ |
-| **M14-2** · **Erste Einspeiser** | V1-Absagen (Signatur ungültig / `KeinVerlag`), V3-Funde (Start aus fremder Quelle — von M15 vorgesehen, hier die Schnittstelle), V7-EPT-Verletzungen (`rosshyp::ept`) rufen `journal::schreibe` statt nur zu drucken | QEMU: ein absichtlich falsch signiertes Paket und eine provozierte EPT-Verletzung erscheinen nach Boot **im Journal** (Serien-Report listet sie mit Verkettungsstatus `ok`); Host-Test: `rosshyp`-Ereignis → ein Journal-Datensatz | ⏳ |
+| **M14-2** · **Erste Einspeiser + NVMe-Persistenz** | V1-Absagen (Signatur ungültig / `KeinVerlag`), V3-Funde (Start aus fremder Quelle — von M15 vorgesehen, hier die Schnittstelle), V7-EPT-Verletzungen (`rosshyp::ept`) rufen `journal::schreibe` statt nur zu drucken. **Persistenz:** der Ring liegt als Header (`ROJ1`) + fester Ring auf der State-Partition (LBA `state.first_lba+3`); Boot-Ende sichert, Boot-Anfang liest den Vorläufer und setzt die Folge fort | **Zwei-Boot-QEMU-Beweis (echtes KVM):** Boot 1 speist V1 (echt falsch signiertes Depot ⇒ „Depot abgewiesen — Signatur verworfen — Stufe 1") + V7 (EPT) und meldet „Verkettung ok (EPT, Signatur)", gesichert „seq 2 (Rücklesung ok)"; Boot 2 auf demselben Bild findet „Vorläufer von der Scheibe — 3 Sätze, seq 2 (**Kopf bestätigt**)" und wächst auf seq 5, Verkettung weiter `ok` ⇒ **Überleben des Neustarts bewiesen**. Host-Tests: `rossjournal`-Rundlauf (Anhängen↔Lesen, Bit-Kipp nennt Bruchstelle, Rollback ⇒ `KopfVerloren`); `rossnvme` 13 Tests inkl. fremde Spaetlingsantwort ⇒ Bahn bleibt frei | ✅ |
 | **M14-3** · **Beweiskette & Übergabe (S-8)** | signierter **Akte-Export** (Ed25519 über Kettenkopf, M13-`Ed25519Signer`) auf Wechseldatenträger/Cloud-Ordner, **nur auf ausdrücklichen Nutzerbefehl**; Verifizierer prüft Kette + Signatur | Host: exportierte Akte gegen fremden Anker ⇒ abgelehnt; Manipulation eines Eintrags ⇒ Verifizierer nennt Brichtstelle; kein Pfad schreibt/verschickt ohne Nutzerbefehl (Test: ohne Befehl bleibt die Partition unverändert) | ⏳ |
 
 **Reihenfolge:** M14-1 (Kette ist Fundament) → M14-2 (Einspeiser brauchen den Kern)
 → M14-3 (Akte braucht volle Kette). Jedes Paket einzeln abnehmbar.
+
+## Abnahme-Notiz M14-2 (2026-12-27, echter KVM-Boot)
+
+- **Persistenz bewiesen** mit `scripts/journal-qemu.sh` (Zwei-Boot-Harness auf einer
+  Ross-Platte mit State-Partition + bewusst **falsch signiertem** Depot
+  `mkupdate.py --falsch`): Boot 1 speist V1 (echte Signaturentwarnung) + V7 (EPT) und
+  sichert den Ring auf NVMe (Rücklesung bestätigt `seq`); Boot 2 auf demselben Bild
+  lädt den Vorläufer, bestätigt den persistierten Kopf (`pruefen_gegen` ⇒
+  „Kopf bestätigt") und setzt die Folge fort (`seq` steigt). Der Endreport prüft die
+  **innere Kette** der ganzen Folge; die Anker-Gleichheit gilt am **Ladezeitpunkt**,
+  bevor neue Sätze den Kopf weiterdrehen. Das Journal bleibt **lokal** — Export und
+  Kopf-Signatur (Ed25519) sind M14-3, hier nicht behauptet.
+- **Nebenbefund NVMe-Schreibbahn (behoben):** Der **UEFI-eigene** NVMe-Treiber kann
+  den Controller mitten im Boot zurücksetzen (CC.EN) — damit sind **alle** Queues
+  fort, auch unser eigenes Paar auf Queue-ID 32, und Schreib-/Lesekommandos laufen in
+  Timeout (die CQ zeigt dann strukturierte Fremd-Antworten des UEFI-Paares). Fix:
+  `NvmePlatte::erneuaufbau` baut den Treiber bei einem `Io`-Fehl genau einmal komplett
+  neu auf und wiederholt das Kommando — am echten Boot als „Bahn wieder offen" belegt.
+  Zusätzlich legt der Kernel sein IO-Paar bewusst auf Queue-ID 32 (nicht Paar 1, das
+  der UEFI-Treiber im BDS belegt). Die Treiberantwort überspringt fremde CIDs
+  ohnehin (Test `fremde_spaetlingsantwort_verstopft_den_ring_nicht`).
+- **Voll-Regression `scripts/boot-qemu.sh`:** eine Zeile schlägt fehl — **E39
+  „Desktop-Taste"** (`taste_gesehen` bleibt aus, Phase-2-ConIn-Fenster verpasst die
+  per QMP gesandte Taste). Dieser Fehlschlag ist **vorbestehend**: er tritt auf dem
+  M14-2-A-Commit (`299fe1c`) **identisch** auf und hat **keinen Bezug** zu Journal
+  oder NVMe. Er wird hier **nicht** als M14-Abnahme verbucht und nicht in dieser
+  Baustelle angefasst (M5-3/ConIn-Timing, eigene Baustelle). Die übrigen
+  Abnahmezeilen, `cargo test --workspace`, `clippy --workspace -D warnings`,
+  `fmt --check` und der UEFI-Build/Clippy sind grün.
 
 ## Bezug zu Bestand und Toren
 

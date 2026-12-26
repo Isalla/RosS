@@ -34,6 +34,10 @@ enum Variante {
     FalscheSqe,
     /// Set Features bewilligt nur 4 Eintraege (erzwingt Ringumlauf).
     KnappeQueues,
+    /// Der Controller legt vor jeder IO-Antwort eine ueberzaehlige Antwort
+    /// mit fremder CID ab (Duplikat-/ Spaetling-Muster, NVMe erlaubt
+    /// Out-of-Order-Antworten).
+    FremdeAntwort,
 }
 
 fn mittel_byte(i: usize) -> u8 {
@@ -225,6 +229,12 @@ impl Mock {
             };
             self.setz_verbrauch(qid, (idx + 1) % groesse);
             let kopf = self.verbrauch(qid) as u16;
+            // Fremde-Antwort-Variante: ueberzaehlige Antwort mit fremder CID
+            // VOR der echten ablegen — ein Spaetling/Duplikat, das den Ring
+            // nicht verstopfen darf (NVMe: Antworten duerfen out-of-order kommen).
+            if self.variante == Variante::FremdeAntwort && qid != 0 {
+                self.pflanze_cqe(qid, cid ^ 0x5555, kopf, 0, 0);
+            }
             self.pflanze_cqe(qid, cid, kopf, dw0, status);
         }
     }
@@ -673,6 +683,32 @@ fn schreiben_und_wiederlesen() {
     let ziel = t.geraet().puffer();
     t.leseblocke(100, 4, ziel).unwrap();
     assert_eq!(t.geraet().lese_fenster(ziel, 2048).unwrap(), muster);
+}
+
+#[test]
+fn fremde_spaetlingsantwort_verstopft_den_ring_nicht() {
+    // Der Controller legt vor jeder echten IO-Antwort eine ueberzaehlige
+    // Antwort mit fremder CID ab (Duplikat / Spaetling — NVMe darf Antworten
+    // out-of-order legen). Der Treiber muss die fremde verbrauchen, seinen
+    // eigenen Kopf finden und Erfolg melden — ein einzelner Spaetling darf
+    // nicht alle spaeteren Kommandos blockieren.
+    let mut t = treiber(Variante::FremdeAntwort).expect("baut");
+    t.namespace_pruefen(1).expect("Namespace 1 steht");
+    t.io_erzeugen(8).unwrap();
+    let quelle = t.geraet().puffer();
+    let muster: Vec<u8> = (0..2048).map(|i| (i * 3 % 251) as u8).collect();
+    t.geraet().phys_schreiben(quelle, &muster);
+    t.schreibeblocke(50, 4, quelle)
+        .expect("Schreiben trotzt Spaetlingen");
+    let ziel = t.geraet().puffer();
+    t.leseblocke(50, 4, ziel).expect("Lesen trotzt Spaetlingen");
+    assert_eq!(t.geraet().lese_fenster(ziel, 2048).unwrap(), muster);
+    // Nach dem Spaetling-Raumen laeuft die Bahn weiter (kein verstopfter Ring).
+    let ziel2 = t.geraet().puffer();
+    t.leseblocke(0, 4, ziel2)
+        .expect("zweiter Lesekommand laeuft");
+    let echt: Vec<u8> = (0..2048).map(mittel_byte).collect();
+    assert_eq!(t.geraet().lese_fenster(ziel2, 2048).unwrap(), echt);
 }
 
 #[test]
