@@ -53,6 +53,14 @@ natives Gaming (Vulkan), damit RosS auf einem echten AMD-Rechner läuft.
 | M11-2 (natives Gaming / Vulkan) | **Teilweise** — init/Enum im QEMU-gl; Vollbild nur am echten AMD-GPU | Geräte-Enumeration + Pipeline-Aufbau beweisbar; FPS/Vollbild nur auf echter Maschine |
 | Bare-Metal-Boot auf AMD | **Nein** (QEMU ≠ Ziel) | letzte Station: Boot-Image auf echtem Rechner, von **dir** abgenommen |
 
+> **Taktung 2026-12-26:** Die im QEMU beweisbaren Stationen (M10-1…M10-6, M11-1)
+> sind als eigene Software-Meilensteine geöffnet und **vor** dem echten Blech
+> abnehmbar: **M17** = PCI-/ACPI-Enumeration + Bindung (M10-1/2, `docs/35`),
+> **M18** = AHCI + USB-HID (M10-3/4, `docs/36`), **M19** = Anzeige-Laufzeit +
+> IOMMU + Echtklang (M10-5/6 + M11-1, `docs/37`). Nur M11-2 Vollbild und
+> Bare-Metal bleiben an das echte Blech gebunden. Die Meilentafel unten bleibt
+> die Referenz für die Hardware-Spur; M17–M19 arbeiten ihre QEMU-Zeilen ab.
+
 ## Meilentafel
 
 | Paket | Ergebnis | Status |

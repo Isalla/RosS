@@ -66,7 +66,8 @@ Treiberstart gelesen. Bestand ✅.
 **V3 — Allowliste als Ausführungspforte.** Treiber und Pakete starten
 nur aus beglaubigten Quellen; Nutzerprogramme erben dieselbe Pforte.
 Ein Fund „Startversuch aus fremder Quelle“ geht ins Journal (S-3) und
-ist damit unauslöschlich gemeldet.
+ist damit unauslöschlich gemeldet. **Geplant als M15** (`docs/33`); der
+Journal-Grund (S-3) wird vorher in **M14** (`docs/32`) gelegt.
 
 **V4 — Ransomware-Bremse.** Zwei Teile: (a) Bestand — A/B-Update mit
 Nonce-Boden, State-Partition, Rescue-Werkzeug; (b) **S-2**, der
@@ -291,23 +292,24 @@ für die zweite Akte strukturell bestens gestellt:
 | # | Paket | Fälligkeit |
 |---|---|---|
 | S-1 ✅ | SHA-256 + Ed25519-**Prüfung** in `rosslib` (no_std), Gold gegen RFC-8032-Vektoren | **erfüllt durch M13** (`docs/31`): `rosslib::sha`/`rosslib::ed25519` handimplementiert, Gold FIPS 180-4/RFC 8032, Erfüller in `rossmod::krypto`; QEMU-Abnahme M13-4 (`M0 ERFOLG`, Manipulation fail-closed) |
-| S-2 ⏳ | Änderungsraten-Wächter in der FS-Schicht + Auto-Sperre + Report | vor M6-Tor |
-| S-3 ⏳ | Ereignisjournal auf der State-Partition, erste Einspeiser: V1-Absagen, V3-Funde, V7-EPT-Verletzungen | mit S-1 zusammen sinnvoll |
-| S-4 ⏳ | HTTP-Mount: Client-only-Regel festgenagelt, Receive-/Listen-Quoten | Teil von M6-4 |
-| S-5 ⏳ | Vorfall-Meldung durch den Nutzer: bewusst gewählt, verschleiert, **kein Auto-Upload** | Antrag V2 |
-| S-6 ⏳ | Köderfeld: Lockvögel in FS und Explorer, Tarpits, Einspeiser ins Journal (V8) | vor M6-Tor, mit S-2 |
+| S-2 ⏳ | Änderungsraten-Wächter in der FS-Schicht + Auto-Sperre + Report | **gebaut als M16** (`docs/34`) |
+| S-3 ⏳ | Ereignisjournal auf der State-Partition, erste Einspeiser: V1-Absagen, V3-Funde, V7-EPT-Verletzungen | **geöffnet als M14** (`docs/32`, aktive Baustelle) |
+| S-4 ⏳ | HTTP-Mount: Client-only-Regel festgenagelt, Receive-/Listen-Quoten | Teil von M6-4 (Quoten ✅; Regel-Festnageln offen) |
+| S-5 ⏳ | Vorfall-Meldung durch den Nutzer: bewusst gewählt, verschleiert, **kein Auto-Upload** | Antrag V2; Grenze in M14 verankert (kein Auto-Upload) |
+| S-6 ⏳ | Köderfeld: Lockvögel in FS und Explorer, Tarpits, Einspeiser ins Journal (V8) | **gebaut als M16** (`docs/34`) |
 | S-7 ⏳ | Riegel-Modus: einfrieren → isolieren → Riegel-Countdown mit Warnung (V9) | Antrag M7 |
-| S-8 ⏳ | Beweiskette: hashverkettete Angriffs-Akte auf der State-Partition + Behörden-Übergabe | mit S-3 |
-| S-9 ⏳ | Vorfalls-Analyse: Zeitlinie + Schadensinventur (Snapshot-Differenz) + Vorfalls-Karte | mit S-8, Antrag V2 |
+| S-8 ⏳ | Beweiskette: hashverkettete Angriffs-Akte auf der State-Partition + Behörden-Übergabe | **geöffnet als M14-3** (`docs/32`) |
+| S-9 ⏳ | Vorfalls-Analyse: Zeitlinie + Schadensinventur (Snapshot-Differenz) + Vorfalls-Karte | mit S-8, Antrag V2; liest M14-Journal |
 
-Die Tafel in §13/docs-00 bleibt in der Reihenfolge M2→…→V2; die
-S-Pakete sind keine neuen Meilensteine, sondern eingetaktete Arbeit
-*in* den bestehenden (S-1 vor M6-4, S-2 vor dem M6-Tor, S-3 mit S-1,
-S-4 in M6-4, S-6 mit S-2; S-5/S-7/S-8/S-9 sind Anträge, die erst nach
-dem laufenden Meilenstein an der Reihe sind — kein S-Paket überholt die
-Meilensteintafel). Das Meilenstein-Gate (§13) prüft von nun an zusätzlich
-gegen dieses Modell: jeder neue Pfad nennt, welche Impfungen ihn
-decken — oder benennt die Lücke ehrlich.
+Die Tafel in §13/docs-00 bleibt in der Reihenfolge M2→…→V2.
+**Fortschreibung 2026-12-26 (nach M13):** Die S-Pakete, die an echter Krypto
+oder am Journal hingen, sind nun als **eigene Meilensteine getaktet** — S-3/S-8
+als **M14** (Journal + Beweiskette, aktive Baustelle), V3 als **M15**
+(Ausführungspforte, `docs/33`), S-2/S-6 als **M16** (Ransomware-Abwehr,
+`docs/34`); die QEMU-abnehmbare Hälfte der V2-Hardware-Spur (M10/M11) als
+**M17–M19** (`docs/35`–`docs/37`). S-5/S-7/S-9 bleiben Anträge. Das
+Meilenstein-Gate (§13) prüft von nun an zusätzlich gegen dieses Modell: jeder
+neue Pfad nennt, welche Impfungen ihn decken — oder benennt die Lücke ehrlich.
 
 ## Prüfung Meilensteinarbeit (M6)
 

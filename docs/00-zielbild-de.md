@@ -291,6 +291,30 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   kein Panic; `rosslib`-Gold gegen FIPS 180-4/RFC 8032, Workspace-Tests grün.
   Arbeitspakete + Tor → [`docs/31`](31-m13-krypto-wurzel.md); Sicherheitspunkt
   S-1 → [`docs/23`](23-sicherheits-modell.md).
+- **M14 — Ereignisjournal & Beweiskette (S-3 + S-8)** *(aktuelle Software-Baustelle,
+  QEMU/Host, direkt nach M13)*: ein **anhängendes, mit echter Krypto (SHA-256, M13)
+  verkettetes Journal** auf der bestehenden State-Partition (`rossblk::zustand`);
+  erste Einspeiser sind V1-Absagen und V7-EPT-Verletzungen; **Behörden-Übergabe
+  nur auf Nutzerbefehl** (kein Auto-Upload). Macht „jeder Fehlweg bleibt spürbar"
+  (Grundregel 5) erstmals zum manipulationssicheren Beweis. → [`docs/32`](32-m14-ereignisjournal.md).
+- **M15 — Ausführungspforte (V3)** *(geplant, nach M14)*: verkettet Signatur →
+  Verleger-Allowliste → Zweck zu **einer** Pforte im Produktionspfad; nichts
+  Unbeglaubigtes startet, jeder Fund geht ins Journal. → [`docs/33`](33-m15-ausfuehrungspforte.md).
+- **M16 — Ransomware-Abwehr: Änderungswächter + Köderfeld (S-2 + S-6; V4/V8)**
+  *(geplant, nach M15)*: Änderungsraten-Wächter in Ross' **eigener** FS-Schicht
+  mit Auto-Sperre (Rescue bleibt offen) plus Lockvögel/Tarpits; Beweis ist ein
+  Ross-Skript mit 1000 Schreibvorgängen. → [`docs/34`](34-m16-ransomware-abwehr.md).
+- **M17 — Geräte-Grundlage: PCI-/ACPI-Enumeration + Treiber-Bindung (M10-1/2)**
+  *(geplant — entkoppelt die QEMU-abnehmbare Hälfte der V2-Spur vom echten Blech)*:
+  prüfsummengeprüfte ACPI-/PCI-Enumeration, Bindung nach Vendor/Device/Class,
+  Gerätetausch-Beweis; alles in **QEMU (q35)** abnehmbar. → [`docs/35`](35-m17-geraete-enumeration.md).
+- **M18 — Echte Block-/Eingabegeräte: AHCI + USB-HID (M10-3/4)** *(geplant, nach M17)*:
+  pollender `ich9-ahci`-Zugriff mit **Hash-Identitäts-Beweis** gegen den virtio-Pfad,
+  USB-Tastatur über `qemu-xhci`; QEMU-abnehmbar. → [`docs/36`](36-m18-echte-block-eingabe.md).
+- **M19 — Anzeige-Laufzeit + IOMMU + echter Klang (M10-5/6 + M11-1)** *(geplant, nach M18)*:
+  Anzeige per PCI-BAR zur Laufzeit, DMA-Isolation-Nachweis via `intel-iommu`,
+  echtes `intel-hda`-Backend am selben `rossaudio`-Mixer; danach bleibt nur echtes
+  Blech (Vulkan-Vollbild, Blank-Metal, AMD-V/M9) geparkt. → [`docs/37`](37-m19-anzeige-iommu-klang.md).
 - **M9 (geparkt) — AMD-V/SVM-Backend für `rosshyp`**: `rosshyp` ist Intel-VMX-only;
   der AMD-Pfad (VMCB statt VMCS) ist ein eigener großer Meilenstein nach M8.
 - **V2 — natives Gaming in Ross** *(geparkt: Trigger = belastbare AMD-GCN+-Karte
