@@ -8,8 +8,8 @@
 use rossblk::BlockDevice;
 use rossbtrfs::{Art, Btrfs};
 use rosslib::{Class, Scope};
-use rossmod::container::{Digester, SignatureVerifier};
 use rossmod::identity::{Role, User};
+use rossmod::{Ed25519Verifier, Sha256Digester};
 use rosspaket::verwaltung::{VerwaltFehler, Verwaltung};
 use rossshell::{Fehler, Ziel};
 
@@ -45,32 +45,15 @@ impl BlockDevice for Ram {
 /// rosspaket/testfixtures/pakete_gold.img`.
 const BILD: &[u8] = include_bytes!("../testfixtures/pakete_gold.img");
 
-// ------------------------------------------------------------- Toy-Backend
+// -------------------------------------------------------------- Echte Krypto
 
-fn fnv1a(d: &[u8]) -> [u8; 32] {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for &b in d {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x1000_0000_01b3);
-    }
-    let mut out = [0u8; 32];
-    out[..8].copy_from_slice(&h.to_le_bytes());
-    out
-}
-
-struct Spielzeug;
-impl Digester for Spielzeug {
-    fn digest(&self, data: &[u8]) -> [u8; 32] {
-        fnv1a(data)
-    }
-}
-
-struct SpielzeugPruefer;
-impl SignatureVerifier for SpielzeugPruefer {
-    fn verify(&self, key_id: &[u8], digest: &[u8; 32], sig: &[u8]) -> bool {
-        key_id == b"verlag-1" && sig == digest
-    }
-}
+/// Der RosS-Verleger-Public-Key (Ed25519), mit dem `scripts/mkpaket.py` die
+/// Fixtures signiert — derselbe Anker wie im Kernel. `mkbtrfs.py --pakete`
+/// erzeugt die Pakete mit exakt diesem Schluessel.
+const ROSS_VERLAG: [u8; 32] = [
+    0xc5, 0x2a, 0x7d, 0x6f, 0x85, 0x05, 0x65, 0xf8, 0xc8, 0x2e, 0x17, 0xa4, 0xb7, 0x6c, 0xd4, 0xcd,
+    0x0f, 0x59, 0x99, 0x2f, 0xc2, 0x24, 0x5d, 0x6d, 0x00, 0x81, 0xc9, 0x7a, 0x04, 0x2c, 0x68, 0xec,
+];
 
 // -------------------------------------------------------------------- Beweise
 
@@ -123,7 +106,7 @@ fn platte_angebot_huelle_konsent_runderlauf() {
 
     let mut v = Verwaltung::neu();
     v.verleger
-        .aufnehmen(b"verlag-1", "Ross-Werkstatt")
+        .aufnehmen(&ROSS_VERLAG, "Ross-Werkstatt")
         .expect("Verlag");
     v.huelle.anmelden(
         User::new("berta", Role::Standard).expect("Nutzer"),
@@ -133,8 +116,8 @@ fn platte_angebot_huelle_konsent_runderlauf() {
     let spiele = v
         .vorrat_hinlegen(
             &lies("/Pakete/spiele.raider.rpp"),
-            &SpielzeugPruefer,
-            &Spielzeug,
+            &Ed25519Verifier,
+            &Sha256Digester,
         )
         .expect("spiele.raider aufnehmen");
     assert_eq!(spiele.name, "spiele.raider");
@@ -152,8 +135,8 @@ fn platte_angebot_huelle_konsent_runderlauf() {
     let werkzeug = v
         .vorrat_hinlegen(
             &lies("/Pakete/werkzeug.platte.rpp"),
-            &SpielzeugPruefer,
-            &Spielzeug,
+            &Ed25519Verifier,
+            &Sha256Digester,
         )
         .expect("werkzeug.platte aufnehmen");
     assert_eq!(werkzeug.klasse, Class::System);

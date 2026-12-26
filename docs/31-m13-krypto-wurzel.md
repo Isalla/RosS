@@ -45,7 +45,7 @@ verwechseln" — kein Angreifer, der das Toy-Backend kennt, wird aufgehalten.
 | **M13-1** · **SHA-2-Familie** | `rosslib::sha` mit `sha256(data) -> [u8; 32]` und `sha512(data) -> [u8; 64]` (FIPS 180-4, reine `core`-Arithmetik, no_std). Fundament für Digest *und* Ed25519-`H` | `rosslib`-Unit-Tests: Gold gegen NIST/FIPS-Muster („", „abc", 56-/64-Byte-Fallgrenzen, Mehrblock, lange Eingabe) für **beide** Breiten | ✅ |
 | **M13-2** · **Ed25519-Kern** | `rosslib::ed25519`: Feldarithmetik mod 2²⁵⁵−19 (Limbs `[u64;4]`), Twisted-Edwards-Punkte (extended), Skalarmultiplikation (Double-and-Add, auf **Korrektheit** ausgelegt — Seitenkanal-Härtung bewusst S-2 vorbehalten), `public_key`/`sign`/`verify` nach RFC 8032 | `rosslib`-Unit-Tests: **Gold gegen RFC 8032 §7.1** (Seed→PublicKey→Sig der Vektoren 1–3; Vektor 3 zusätzlich gegen OpenSSL validiert), `[L]·B = Identität`, Negativproben (ein Bit in `R`/`S`/Nachricht/fremder PubKey ⇒ `verify` false), nicht-kanonischer PubKey ⇒ fail-closed | ✅ |
 | **M13-3** · **An die Traits andocken** | Erfüller `Sha256Digester`/`Ed25519Signer`/`Ed25519Verifier` in `rossmod::krypto` (dunsten nach `rosslib::sha`/`rosslib::ed25519` — bewusst in `rossmod`, weil die Erfüller *beide* Crates sehen müssen und `rosslib` `rossmod` nicht sieht) auf den `rossmod::container`-Traits; `Verlegerliste` nimmt echte **Public Keys** (rohe Bytes) als `key_id` auf (ASCII-Zwang nur noch für den Anzeigenamen) | `rossmod`/`rosspaket`-Tests: echter `pack`→`verify_signature`-Umlauf; ein Bit-Fehler im signierten Bereich ⇒ `SignatureInvalid`; Signatur + fremder Public-Key ⇒ Abweisung; unvertrauter `key_id` ⇒ `KeinVerlag`; roher 32-Byte-Key aufnehmbar, leer/>32 ⇒ abgelehnt; **bestehende Toy-Goldproben bleiben grün** (Backend austauschbar) | ✅ |
-| **M13-4** · **Vertrauenskette real (Abnahme)** | Mount-Aufnahme und A/B-Update-Payload fahren **echte** Krypto; Toy nur noch Test-Fixture; Fälschung fail-closed. Ergebnis `docs/23` (S-1 ✅, V1-Backend real) | **QEMU/Host-Abnahme**: ein Paket/Update nur mit echter Signatur durch die Kette; Manipulation ⇒ abgelehnt; kein `[PANIC]`; §13-Tor M13 | ⏳ |
+| **M13-4** · **Vertrauenskette real (Abnahme)** | Mount-Aufnahme und A/B-Update-Payload fahren **echte** Krypto; Toy nur noch Test-Fixture; Fälschung fail-closed. Ergebnis `docs/23` (S-1 ✅, V1-Backend real) | **QEMU/Host-Abnahme**: ein Paket/Update nur mit echter Signatur durch die Kette; Manipulation ⇒ abgelehnt; kein `[PANIC]`; §13-Tor M13 bestanden | ✅ |
 
 **Reihenfolge:** M13-1 (Hashes sind Fundament) → M13-2 (Ed25519 braucht SHA-512)
 → M13-3 (Erfüller brauchen die Primitive) → M13-4 (Andocken braucht Erfüller).
@@ -79,6 +79,17 @@ Jedes Paket ist **einzeln abnehmbar**, bevor das nächste beginnt.
    eines **Unbekannt**-Schlüssels wird von `verlag` trotzdem abgelehnt (V3).
 6. **fail-closed:** kürzere/längere Signatur als 64 Byte, abgeschnittener
    Public-Key, Nicht-Kanonizität ⇒ `verify` = false, nie Panic.
+
+> **Abnahme (M13-4, 2026-12-26):** Punkte 1–6 bestanden. **Host:**
+> `cargo test --workspace` grün (95 Suiten — u. a. `rosslib`-Gold gegen
+> FIPS 180-4/RFC 8032, `rossmod::update::echter_krypto`,
+> `rossmod::krypto::beglaubigter_verifizierer`, und die Toy-Goldproben
+> unverändert grün); `cargo fmt` sauber, `clippy --workspace --all-targets`
+> 0/0; `rosslib` bleibt `#![forbid(unsafe_code)]` + `no_std`, `Cargo.lock`
+> unverändert (Punkt 1). **QEMU:** zwei Läufe hintereinander `M0 ERFOLG`
+> (`Fehlschläge: 0`) — A/B-Depot und Paketkette laufen über echte
+> Ed25519-Signatur gegen den Verleger-Anker, Manipulation fail-closed, kein
+> `[PANIC]`; Hauptdisplay-Pixel der Medienkarte im Screenshot bewiesen.
 
 ## Leitplanken (RosS-Kurs — unverrückbar)
 

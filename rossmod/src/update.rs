@@ -594,3 +594,87 @@ mod tests {
         );
     }
 }
+
+// Abnahme M13-4: der A/B-Update-Pfad mit der ECHTEN Krypto-Wurzel. Die
+// Toy-Tests oben bleiben als Fixture (Backend ist austauschbar); dieser
+// Beweis zeigt, dass ein Kernel-Update nur mit echter Ed25519-Signatur durch
+// `stage` kommt und Manipulation/Unbekannt-Schluessel fail-closed abfallen.
+#[cfg(test)]
+mod echter_krypto {
+    use super::*;
+    use crate::container::{ContainerError, Entry};
+    use crate::krypto::{BeglaubigterVerifizierer, Ed25519Signer, Sha256Digester};
+
+    // RFC 8032 §7.1 Samen.
+    const SAAMEN: [u8; 32] = [
+        0x9d, 0x61, 0xb1, 0x9d, 0xef, 0xfd, 0x5a, 0x60, 0xba, 0x84, 0x4a, 0xf4, 0x92, 0xec, 0x2c,
+        0xc4, 0x44, 0x49, 0xc5, 0x69, 0x7b, 0x32, 0x69, 0x19, 0x70, 0x3b, 0xac, 0x03, 0x1c, 0xae,
+        0x7f, 0x60,
+    ];
+    const SAAMEN_FREMD: [u8; 32] = [
+        0x4c, 0xcd, 0x08, 0x9b, 0x28, 0xff, 0x96, 0xda, 0x9d, 0xb6, 0xc3, 0x46, 0xec, 0x11, 0x4e,
+        0x0f, 0x5b, 0x8a, 0x31, 0x9f, 0x35, 0xab, 0xa6, 0x24, 0xda, 0x8c, 0xf6, 0xed, 0x4f, 0xb8,
+        0xa6, 0xfb,
+    ];
+
+    fn echt_kernel_pkg(version: &str, nonce: u64, signer: &Ed25519Signer) -> Vec<u8> {
+        let manifest =
+            alloc::format!("target = \"kernel\"\nversion = \"{version}\"\nnonce = {nonce}\n");
+        let p = Package {
+            manifest: manifest.as_bytes(),
+            entries: alloc::vec![Entry {
+                path: b"kernel.efi".to_vec(),
+                data: b"kernel-bytes".to_vec(),
+            }],
+        };
+        p.pack(&Sha256Digester, signer).expect("pack")
+    }
+
+    #[test]
+    fn kernel_update_nur_mit_echter_signatur() {
+        let signer = Ed25519Signer::from_seed(&SAAMEN);
+        let anker = BeglaubigterVerifizierer::ein_verleger(signer.public_key());
+        let mut u = Updater::new(Bootset {
+            active: Slot::A,
+            good: Slot::A,
+        });
+        let pkg = echt_kernel_pkg("0.2.0", 1, &signer);
+        u.stage(&pkg, &anker, &Sha256Digester)
+            .expect("echtes Update staged");
+        u.activate().expect("aktiviert");
+    }
+
+    #[test]
+    fn manipulierte_bytes_fallen_fail_closed() {
+        let signer = Ed25519Signer::from_seed(&SAAMEN);
+        let anker = BeglaubigterVerifizierer::ein_verleger(signer.public_key());
+        let mut u = Updater::new(Bootset {
+            active: Slot::A,
+            good: Slot::A,
+        });
+        let mut pkg = echt_kernel_pkg("0.2.0", 1, &signer);
+        pkg[8] ^= 0x01; // Bit in der signierten Region
+        assert!(matches!(
+            u.stage(&pkg, &anker, &Sha256Digester),
+            Err(UpdateError::Package(ContainerError::SignatureInvalid))
+        ));
+    }
+
+    #[test]
+    fn unknown_schluessel_trotz_gueltiger_signatur_abgelehnt() {
+        // Signatur ist kryptografisch einwandfrei, aber vom fremden Samen —
+        // der Anker kennt nur SAAMEN ⇒ Beglaubigung fehlt ⇒ Abweisung (§13 Pkt 5).
+        let fremder = Ed25519Signer::from_seed(&SAAMEN_FREMD);
+        let anker =
+            BeglaubigterVerifizierer::ein_verleger(Ed25519Signer::from_seed(&SAAMEN).public_key());
+        let mut u = Updater::new(Bootset {
+            active: Slot::A,
+            good: Slot::A,
+        });
+        let pkg = echt_kernel_pkg("0.2.0", 1, &fremder);
+        assert!(matches!(
+            u.stage(&pkg, &anker, &Sha256Digester),
+            Err(UpdateError::Package(ContainerError::SignatureInvalid))
+        ));
+    }
+}

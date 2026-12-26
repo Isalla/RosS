@@ -13,6 +13,7 @@ use rossmod::container::{Digester, Package, SignatureVerifier, Signer};
 use rossmod::depot;
 use rossmod::identity::Role;
 use rossmod::update::Target;
+use rossmod::{Ed25519Verifier, Sha256Digester};
 use rossrecovery::paket;
 use rossrecovery::sperren::{SperrFehler, Sperren, MAX_SPERREN, SPERR_LBA_ABSTAND};
 use rossrecovery::{bericht, bestand, inventur, rollback, rollen_text};
@@ -320,8 +321,10 @@ fn depot_paket() -> &'static [u8] {
 
 #[test]
 fn paket_pruefung_ergibt_die_gold_freigabe() {
-    let f =
-        paket::pruefen(depot_paket(), "depot_v2", &SpielzeugPruefer, &Spielzeug).expect("Freigabe");
+    // Das Depot-Gold ist seit M13 echt Ed25519-signiert — die Pruefung laeuft
+    // auf dem echten Backend gegen den Verleger-Anker (Schluessel ist korrekt).
+    let f = paket::pruefen(depot_paket(), "depot_v2", &Ed25519Verifier, &Sha256Digester)
+        .expect("Freigabe");
     assert_eq!(f.name, "depot_v2");
     assert_eq!(f.ziel, Target::Kernel);
     assert_eq!(
@@ -334,12 +337,12 @@ fn paket_pruefung_ergibt_die_gold_freigabe() {
 #[test]
 fn paket_pruefung_faelschung_zaehlt_bis_zur_stufe() {
     // Signatur zuerst: ein gebogenes Byte faellt an der Bindung, nicht
-    // irgendwo spaeter.
+    // irgendwo spaeter (echtes Backend, M13).
     let mut verbogen = depot_paket().to_vec();
     let letzte = verbogen.len() - 1;
     verbogen[letzte] ^= 0x01;
     assert_eq!(
-        paket::pruefen(&verbogen, "depot_v2", &SpielzeugPruefer, &Spielzeug)
+        paket::pruefen(&verbogen, "depot_v2", &Ed25519Verifier, &Sha256Digester)
             .map(|_| ())
             .unwrap_err(),
         paket::PaketFehler::Signatur
@@ -351,9 +354,9 @@ fn paket_pruefung_faelschung_zaehlt_bis_zur_stufe() {
             key_id == b"andere" && sig == digest
         }
     }
-    assert!(paket::pruefen(depot_paket(), "depot_v2", &Anderer, &Spielzeug).is_err());
+    assert!(paket::pruefen(depot_paket(), "depot_v2", &Anderer, &Sha256Digester).is_err());
     // Muell hat weder Signatur noch Struktur.
-    assert!(paket::pruefen(b"kein paket", "muell", &SpielzeugPruefer, &Spielzeug).is_err());
+    assert!(paket::pruefen(b"kein paket", "muell", &Ed25519Verifier, &Sha256Digester).is_err());
 }
 
 #[test]

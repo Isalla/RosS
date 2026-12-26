@@ -35,13 +35,13 @@ Test gegen fremde Systeme, nur gegen Ross' eigene.
 
 | Klasse | Prinzip des Angriffs | Ross' Gegenmittel | Status |
 |---|---|---|---|
-| Viren/Würmer | ausführbarer Code verbreitet sich | V1 Signaturpflicht + V3 Allowliste: ohne Verleger-Bindung startet nichts | V1 ✅-Kette (Trait), Backend Antrag S-1; V3 ⏳ |
-| Trojaner | täuscht Legitimität vor | V1/V3 — Beglaubigung ist der Schlüssel, nicht der Name; V2 `protected` verbietet Austausch von Kernstücken | V2 ✅ (§5, lifecycle), V1/S-1 ⏳ |
+| Viren/Würmer | ausführbarer Code verbreitet sich | V1 Signaturpflicht + V3 Allowliste: ohne Verleger-Bindung startet nichts | V1 ✅-Kette (Trait), Backend real (S-1, M13); V3 ⏳ |
+| Trojaner | täuscht Legitimität vor | V1/V3 — Beglaubigung ist der Schlüssel, nicht der Name; V2 `protected` verbietet Austausch von Kernstücken | V2 ✅ (§5, lifecycle), V1/S-1 ✅ (echtes Backend seit M13) |
 | Ransomware | verschlüsselt Nutzerdaten massenhaft | V4: änderungsraten-Wächter am FS (S-2), A/B-Zustand + Nonce-Boden, State-Partition + Rescue als letztes Mittel | Anteil ✅ (A/B, Rescue), S-2 ⏳ |
 | Exploit (Speicher) | Überlauf/Use-after-free im Ziel | Rust `no_std`-Kern, `forbid(unsafe_code)` wo möglich, Handprüfpfade nur an Treibern; §13-Tore prüfen unsichere Pfade, Ganzzahl-/Index-Überläufe, Fehlerpfade | ✅ (Haltung), Tore ✅ je Meilenstein |
 | Privilege Escalation | kleiner Fehler → ganze Maschine | V2 kleinste Rechte; V7 Hypervisor: selbst ein voll kompromittierter Gast sieht nur seine Fenster | V7 ✅-Muster seit M6-1b |
 | DDoS | Überlastung von außen | V5: im V1 lauscht nichts (client-only Stapel); wer je lauscht, bekommt Rate-Limit und SYN-Cookies, bevor die Pforte öffnet | V5 ✅ (nichts lauscht), Regel für später ⏳ |
-| Supply-Chain | Build/Abhängigkeit vergiftet | Zweitbau-Politik: kein Fremd-Binärblock, Werkzeuge im Repo (mkguest, mkbtrfs, mkupdate); Signaturen binden Verlage | ✅ (Haltung), S-1 verschließt sie kryptografisch |
+| Supply-Chain | Build/Abhängigkeit vergiftet | Zweitbau-Politik: kein Fremd-Binärblock, Werkzeuge im Repo (mkguest, mkbtrfs, mkupdate); Signaturen binden Verlage | ✅ (Haltung), S-1 ✅ verschließt sie kryptografisch (M13) |
 | Update-/Rollback-Angriff | böses Update oder Downgrade auf löchrige Version | V6: A/B-Slots, Signatur vor Flash, **Nonce-Boden** gegen Rückspiel (seit NVMe-A/B bewiesen) | ✅ (Beweislauf M2) |
 | Gast-Ausbruch (Hypervisor) | Gast schreibt Wirts-RAM | V7: EPT-Fenster (Postkasten, Gast-Bild) als einzige gemeinsame Seiten; Einlass-Vorprüfung `pruefe_eingang`; Exit-Gründe nie verschluckt | ✅-Entwurf, Audit im M6-Tor |
 | KI-gesteufter Angriff | maschinelles Tempo: Schwachstellen-Suche, Diebeszug, Malware-Tausch in Sekunden | V8 Täuschungsfeld: Lockvögel und Tarpits bremsen und melden; S-2/S-6 Wächter sehen das Muster; V9 Riegel-Modus als letzte Stufe | S-6/S-7 ⏳ (Entwurf 2026-12-23) |
@@ -50,11 +50,12 @@ Test gegen fremde Systeme, nur gegen Ross' eigene.
 
 **V1 — Signaturpflicht für ausführbaren Code.** Die Kette
 Signatur → Struktur → Verlag → Sperrliste läuft in `rosspaket` und
-`rossrecovery` bereits; der Krypto-Backend ist ein Trait mit
-Ersatz-Implementierung. **S-1** ist der eigene Zweitbau: SHA-256 und
-Ed25519-**Prüfung** (nicht Signierung) in `rosslib`, no_std, Goldtests
+`rossrecovery` bereits; der Krypto-Backend ist ein Trait. **S-1** hat
+ihn mit echtem Zweitbau gefüllt (M13): SHA-256 und
+Ed25519-**Prüfung** in `rosslib`, no_std, Goldtests
 gegen die Testvektoren aus RFC 8032 — Vektoren sind Daten, kein
-Fremdwerkzeug. Grund, warum zuerst: jede andere Impfstation hängt an
+Fremdwerkzeug. Die Signierung folgt demselben Kern (`Ed25519Signer`).
+Grund, warum zuerst: jede andere Impfstation hängt an
 echter Krypto.
 
 **V2 — Mindestrechte und Schutzklassen.** `core`/`system`-Module sind
@@ -289,7 +290,7 @@ für die zweite Akte strukturell bestens gestellt:
 
 | # | Paket | Fälligkeit |
 |---|---|---|
-| S-1 ⏳→M13 | SHA-256 + Ed25519-**Prüfung** in `rosslib` (no_std), Gold gegen RFC-8032-Vektoren | **als M13 eröffnet** (`docs/31`, 2026-12-26); vor M6-4 (die Mount-Aufnahme braucht echte Krypto) |
+| S-1 ✅ | SHA-256 + Ed25519-**Prüfung** in `rosslib` (no_std), Gold gegen RFC-8032-Vektoren | **erfüllt durch M13** (`docs/31`): `rosslib::sha`/`rosslib::ed25519` handimplementiert, Gold FIPS 180-4/RFC 8032, Erfüller in `rossmod::krypto`; QEMU-Abnahme M13-4 (`M0 ERFOLG`, Manipulation fail-closed) |
 | S-2 ⏳ | Änderungsraten-Wächter in der FS-Schicht + Auto-Sperre + Report | vor M6-Tor |
 | S-3 ⏳ | Ereignisjournal auf der State-Partition, erste Einspeiser: V1-Absagen, V3-Funde, V7-EPT-Verletzungen | mit S-1 zusammen sinnvoll |
 | S-4 ⏳ | HTTP-Mount: Client-only-Regel festgenagelt, Receive-/Listen-Quoten | Teil von M6-4 |

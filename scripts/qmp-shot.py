@@ -93,7 +93,7 @@ def main():
     # den zweiten Ausgang (QEMU screendump sucht die Geraete-id, nicht
     # den QOM-Pfad — am Spiegel verifiziert).
     argv = sys.argv[1:]
-    device, head, stelle = None, None, []
+    device, head, freeze, stelle = None, None, False, []
     i = 0
     while i < len(argv):
         if argv[i] == "--device":
@@ -102,6 +102,13 @@ def main():
         elif argv[i] == "--head":
             head = int(argv[i + 1])
             i += 2
+        elif argv[i] == "--freeze":
+            # Gast anhalten (QMP stop), bevor der Frame gedumpt wird. Haelt
+            # das aktuelle Bild fest, damit ein spaeterer uebermalender Blt
+            # (z. B. der Start von game.raider nach den Medienkarten) den
+            # Screenshot-Beweis nicht verwischen kann.
+            freeze = True
+            i += 1
         else:
             stelle.append(argv[i])
             i += 1
@@ -113,7 +120,8 @@ def main():
     sock_path = stelle[0]
     quit_only = len(stelle) >= 2 and stelle[1] == "--quit"
     sendkey = len(stelle) >= 2 and stelle[1] == "--sendkey"
-    if not quit_only and not sendkey and len(stelle) != 3:
+    freeze_only = freeze and len(stelle) == 1
+    if not quit_only and not sendkey and not freeze_only and len(stelle) != 3:
         sys.exit("usage: qmp-shot.py <qmp.sock> <out.ppm> <out.png> [--device GERAT] [--head N]")
     s = socket.socket(socket.AF_UNIX)
     s.settimeout(20)
@@ -122,6 +130,14 @@ def main():
     w = s.makefile("w")
     json.loads(r.readline())  # Beguessigungszeile
     qmp_call(w, r, "qmp_capabilities")
+    if len(stelle) == 1 and freeze:
+        # Nur einfrieren: der Gast wird angehalten (QMP stop), damit ein
+        # schneller Aufrufer den Frame exakt beim Serial-Ereignis festhaelt,
+        # bevor die langsamere Screendump+PNG-Pipeline dran ist.
+        qmp_try(w, r, "stop")
+        s.close()
+        print("Gast eingefroren (QMP stop).")
+        return
     if quit_only:
         try:
             qmp_call(w, r, "quit")
@@ -149,6 +165,8 @@ def main():
         s.close()
         return
     ppm_path, png_path = stelle[1], stelle[2]
+    if freeze:
+        qmp_try(w, r, "stop")  # Frame halten, bevor QEMU ihn dumpft
     zeuge = {"filename": ppm_path}
     if device:
         zeuge["device"] = device

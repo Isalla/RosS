@@ -1,41 +1,17 @@
-//! Goldbild-Test der Update-Bahn (M2-13): das von `scripts/mkupdate.py`
-//! (unabhaengige Zweit-Implementierung) gebaute Depot muss der Rust-Leser
-//! Paket fuer Paket verstehen — Kopf, Pruefsumme, Signatur, Deskriptor.
-//! Treffen sich beide an denselben Bytes, sitzt das Format.
+//! Goldbild-Test der Update-Bahn (M2-13, Krypto real seit M13): das von
+//! `scripts/mkupdate.py` (unabhaengige Zweit-Implementierung) gebaute Depot
+//! muss der Rust-Leser Paket fuer Paket verstehen — Kopf, Pruefsumme, echte
+//! Ed25519-Signatur, Deskriptor. Treffen sich beide an denselben Bytes, sitzt
+//! das Format; und kreuzen Python-Signatur und Rust-Pruefung dieselbe Kette,
+//! sitzt die Vertrauenswurzel (Zweit-Implementierungstest ueber Sprachen).
 
-use rossmod::container::{Digester, Package, SignatureVerifier};
+use rossmod::container::Package;
 use rossmod::depot;
 use rossmod::manifest::Version;
 use rossmod::update::{parse_descriptor, Target};
+use rossmod::{Ed25519Verifier, Sha256Digester};
 
 const DEPOT: &[u8] = include_bytes!("../testfixtures/depot_v2.bin");
-
-/// Derselbe dokumentierte Platzhalter-Backend wie die Container-Tests:
-/// FNV-1a-64 als Digest, Signatur = Digest, Schluessel „verlag-1".
-fn fnv1a(data: &[u8]) -> [u8; 32] {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for &b in data {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x1000_0000_01b3);
-    }
-    let mut out = [0u8; 32];
-    out[..8].copy_from_slice(&h.to_le_bytes());
-    out
-}
-
-struct Spielzeug;
-impl Digester for Spielzeug {
-    fn digest(&self, data: &[u8]) -> [u8; 32] {
-        fnv1a(data)
-    }
-}
-
-struct SpielzeugPruefer;
-impl SignatureVerifier for SpielzeugPruefer {
-    fn verify(&self, key_id: &[u8], digest: &[u8; 32], sig: &[u8]) -> bool {
-        key_id == b"verlag-1" && sig == digest
-    }
-}
 
 #[test]
 fn depot_goldbild_kopf_an_kopf() {
@@ -52,7 +28,7 @@ fn depot_paket_ist_signiertes_kernel_update() {
     let kopf = depot::kopf_lesen(&DEPOT[..depot::KOPF_GROESSE], DEPOT.len() as u64).expect("kopf");
     let paket = &DEPOT[depot::KOPF_GROESSE..depot::KOPF_GROESSE + kopf.paket_len as usize];
     // Reihenfolge wie im Kernel: erst Signatur, dann Struktur, dann Sinn.
-    Package::verify_signature(paket, &SpielzeugPruefer, &Spielzeug).expect("Signatur");
+    Package::verify_signature(paket, &Ed25519Verifier, &Sha256Digester).expect("Signatur");
     let inhalt = Package::inspect(paket).expect("Struktur");
     let m = parse_descriptor(core::str::from_utf8(&inhalt.manifest).expect("utf8"))
         .expect("deskriptor");
@@ -81,7 +57,7 @@ fn manipulation_am_goldbild_bricht_die_pruefung() {
     let paket = &entstellt[depot::KOPF_GROESSE..depot::KOPF_GROESSE + kopf.paket_len as usize];
     assert!(
         !depot::paket_passt(&kopf, paket) || {
-            Package::verify_signature(paket, &SpielzeugPruefer, &Spielzeug).is_err()
+            Package::verify_signature(paket, &Ed25519Verifier, &Sha256Digester).is_err()
         }
     );
 }

@@ -25,6 +25,10 @@ import struct
 import sys
 import zlib
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ed25519  # noqa: E402  reine Python-Kurve (RFC 8032), nur hashlib
+import hashlib  # noqa: E402
+
 # ------------------------------------------------------------ argumente
 ARGE = sys.argv[1:]
 
@@ -48,15 +52,6 @@ with open(EIN, "rb") as fh:
     DATEI_DATEN = fh.read()
 
 
-def fnv1a64(data: bytes) -> bytes:
-    """FNV-1a 64-bit — Digest wie der Toy-Backend der Container-Tests."""
-    h = 0xcbf2_9CE4_8422_2325
-    for b in data:
-        h ^= b
-        h = (h * 0x1000_0000_01B3) & 0xFFFF_FFFF_FFFF_FFFF
-    return struct.pack("<Q", h) + bytes(24)  # 32 Byte: Hash vorn, Nullen nach
-
-
 body = bytearray()
 body += b"RPP1"
 body += struct.pack("<I", len(MANIFEST))
@@ -67,9 +62,13 @@ body += DATEI_PFAD
 body += struct.pack("<I", len(DATEI_DATEN))
 body += DATEI_DATEN
 
-digest = fnv1a64(bytes(body))  # ueber alles bisher — wie pack()
-schluessel = b"verlag-1"
-sig_block = struct.pack("<H", len(schluessel)) + schluessel + digest
+# M13: echte Vertrauenskette. Digest = SHA-256 ueber der signierten Region
+# (hash-then-sign), sig = Ed25519 ueber diesem Digest, key_id = Public-Key des
+# RosS-Verlegers — derselbe Anker wie im Kernel und in mkpaket.py.
+digest = hashlib.sha256(bytes(body)).digest()
+sig = ed25519.sign(ed25519.ROSS_SAAMEN, digest)
+schluessel = ed25519.ROSS_PKEY
+sig_block = struct.pack("<H", len(schluessel)) + schluessel + sig
 paket = bytes(body) + struct.pack("<I", len(sig_block)) + sig_block
 
 # ------------------------------------------------------------ Depot-Kopf

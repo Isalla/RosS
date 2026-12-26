@@ -2475,9 +2475,10 @@ mod efi {
         use rossblk::{BlockDevice, BlockError};
         use rossbtrfs::Btrfs;
         use rosslib::Slot;
-        use rossmod::container::{Digester, Package, SignatureVerifier};
+        use rossmod::container::Package;
         use rossmod::depot;
         use rossmod::update::{parse_descriptor, Target};
+        use rossmod::{BeglaubigterVerifizierer, Sha256Digester};
         use rossnvme::{Fehler, Geraet, Konfig, Treiber};
         use uefi::proto::unsafe_protocol;
         use uefi::table::boot::{
@@ -3099,30 +3100,27 @@ mod efi {
             }
         }
 
-        /// Platzhalter-Backend, bis die echten Krypto-Crates freigegeben
-        /// sind: derselbe Toy-Backend wie die Container-Tests (FNV-1a-64,
-        /// Signatur = Digest, Schluessel "verlag-1"). Die MECHANIK —
-        /// Pruefreihenfolge, Pfade, Boden, Rueckfall — ist real und wird
-        /// hier auf echtem Medium bewiesen; die Staerke kommt mit dem
-        /// Backend-Tausch, das Format bleibt (docs/08).
-        pub(super) struct Platzhalter;
-        impl Digester for Platzhalter {
-            fn digest(&self, data: &[u8]) -> [u8; 32] {
-                let mut h = 0xcbf2_9ce4_8422_2325u64;
-                for &b in data {
-                    h ^= b as u64;
-                    h = h.wrapping_mul(0x1000_0000_01b3);
-                }
-                let mut out = [0u8; 32];
-                out[..8].copy_from_slice(&h.to_le_bytes());
-                out
-            }
-        }
+        /// Der Vertrauensanker der A/B-Bahn: der Public-Key des RosS-Verlegers
+        /// (Ed25519), mit dem `scripts/mkupdate.py`/`mkpaket.py` die Depot- und
+        /// Paket-Fixtures signieren — dieselbe Wurzel wie die Goldbild-Tests.
+        /// Fail-closed: nur dieser Schluessel beglaubigt (Pruefung != Beglaubigung,
+        /// §13-Tor M13 Punkt 5); ein Unbekannt-Schluessel mit gueltiger Signatur
+        /// faellt durch den Anker, nicht durch die Krypto allein.
+        pub(super) const VERLAG_ANKER: [u8; 32] = [
+            0xc5, 0x2a, 0x7d, 0x6f, 0x85, 0x05, 0x65, 0xf8, 0xc8, 0x2e, 0x17, 0xa4, 0xb7, 0x6c,
+            0xd4, 0xcd, 0x0f, 0x59, 0x99, 0x2f, 0xc2, 0x24, 0x5d, 0x6d, 0x00, 0x81, 0xc9, 0x7a,
+            0x04, 0x2c, 0x68, 0xec,
+        ];
 
-        pub(super) struct Verlagspruefer;
-        impl SignatureVerifier for Verlagspruefer {
-            fn verify(&self, key_id: &[u8], digest: &[u8; 32], sig: &[u8]) -> bool {
-                key_id == b"verlag-1" && sig == digest
+        /// Der Verifizierer der echten Kette: verlangt beglaubigten Schluessel
+        /// UND echte Ed25519-Signatur. `Digest` ist SHA-256 (`Sha256Digester`).
+        pub(super) fn vertrauens_verifizierer() -> BeglaubigterVerifizierer {
+            // try_from scheitert nur an laenge/Kanonizitaet; der Anker ist ein
+            // echter Public-Key, also fail-safe auf einen leeren Anker (niemand
+            // wird beglaubigt), falls die Konstante je verstuemmelt waere.
+            match rosslib::ed25519::PublicKey::try_from(&VERLAG_ANKER[..]) {
+                Ok(schluessel) => BeglaubigterVerifizierer::ein_verleger(schluessel),
+                Err(_) => BeglaubigterVerifizierer::neu(alloc::vec::Vec::new()),
             }
         }
 
@@ -3176,7 +3174,8 @@ mod efi {
                 uefi::println!("NVMe ({vid}): A/B-Depot: Pruefsumme falsch — Paket ignoriert.");
                 return;
             }
-            if Package::verify_signature(paket, &Verlagspruefer, &Platzhalter).is_err() {
+            let verifizierer = vertrauens_verifizierer();
+            if Package::verify_signature(paket, &verifizierer, &Sha256Digester).is_err() {
                 uefi::println!("NVMe ({vid}): A/B-Depot: Signatur verworfen — Paket ignoriert.");
                 return;
             }
@@ -6775,10 +6774,17 @@ mod efi {
         /// Erststart-Waechter davor und dahinter.
         pub fn paket_nachweis(st: &mut SystemTable<Boot>, sperren: &rossrecovery::Sperren) {
             let mut v = Verwaltung::neu();
-            if v.verleger.aufnehmen(b"verlag-1", "Ross-Werkstatt").is_err() {
+            // Der Verlag ist seit M13 durch seinen echten Public-Key beglaubigt
+            // (nicht mehr der Toy-Schluessel "verlag-1"); der Anker-Verifizierer
+            // verlangt denselben Schluessel plus echte Ed25519-Signatur.
+            if v.verleger
+                .aufnehmen(&super::nvme::VERLAG_ANKER, "Ross-Werkstatt")
+                .is_err()
+            {
                 uefi::println!("Paket: Verlegerliste ablehnend — Paketverwaltung ruht.");
                 return;
             }
+            let anker = super::nvme::vertrauens_verifizierer();
             let funde = platten_bytes(st.boot_services(), sperren);
             if funde.is_empty() {
                 uefi::println!(
@@ -6788,11 +6794,7 @@ mod efi {
             }
             let mut abgewiesen = 0usize;
             for (quelle, bytes) in &funde {
-                match v.vorrat_hinlegen(
-                    bytes,
-                    &super::nvme::Verlagspruefer,
-                    &super::nvme::Platzhalter,
-                ) {
+                match v.vorrat_hinlegen(bytes, &anker, &rossmod::Sha256Digester) {
                     Ok(a) => {
                         // §9 am Depot-Angebot: die Bytes tragen keinen
                         // Dateinamen, den Namen kennt erst die Aufnahme —

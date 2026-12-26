@@ -27,7 +27,7 @@ pub mod zweckpruefung;
 pub use container::{Digester, Entry, Package, SignatureVerifier, Signer};
 pub use identity::{Role, User};
 pub use katalog::DateiKatalog;
-pub use krypto::{Ed25519Signer, Ed25519Verifier, Sha256Digester};
+pub use krypto::{BeglaubigterVerifizierer, Ed25519Signer, Ed25519Verifier, Sha256Digester};
 pub use lifecycle::{Module, State};
 pub use manifest::{Manifest, Version};
 pub use policy::{AllowList, Grant};

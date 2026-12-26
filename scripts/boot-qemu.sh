@@ -125,22 +125,38 @@ boot_durchlauf() {
   python3 "$ROSS/scripts/qmp-shot.py" "$BOOT/qmp.sock" --sendkey ret \
     || echo "(Taste per QMP nicht uebergeben)"
   # Phase 3 abwarten: Menue-Rahmen malen, bliten, zuruecklesen, melden.
-  # Dann (M3-5) der Player und (M3-6) der Film: die Filmkarte ist der
-  # letzte Blt — also kausal auf ihre Zeile warten, nicht auf Sekunden.
+  # Dann (M3-5) der Player und (M3-6) der Film: die Filmkarte ist der letzte
+  # Blt — aber game.raider malt danach den Schirm neu. Der Hauptdisplay-
+  # Screenshot-Beweis braucht den Karten-Frame, deshalb wird der Gast beim
+  # ersten Auftreten der Filmkarten-Zeile SOFORT eingefroren (QMP stop), ehe
+  # das Spiel uebermalen kann. Ohne Screenshot (Boot 2/3) nur wie bisher
+  # abwarten — deren naechste Bootphase wuerde ein Einfrieren blockieren.
   local waited=0
-  until grep -q "Filmkarte" "$BOOT/serial-$name.log" 2>/dev/null \
-     || [ "$waited" -ge 45 ]; do
-    sleep 1; waited=$(( waited + 1 ))
-  done
+  if [[ "$screenshot" == "screenshot" ]]; then
+    while [ "$waited" -lt 450 ]; do
+      if grep -q "Filmkarte gemalt" "$BOOT/serial-$name.log" 2>/dev/null; then
+        python3 "$ROSS/scripts/qmp-shot.py" "$BOOT/qmp.sock" --freeze \
+          || echo "(Gast nicht eingefroren — Dumpf erwischt evtl. einen spaeteren Frame)"
+        break
+      fi
+      sleep 0.1; waited=$(( waited + 1 ))
+    done
+  else
+    until grep -q "Filmkarte" "$BOOT/serial-$name.log" 2>/dev/null \
+       || [ "$waited" -ge 45 ]; do
+      sleep 1; waited=$(( waited + 1 ))
+    done
+  fi
   if [[ "$screenshot" == "screenshot" ]]; then
     # Screenshot ist Beiwerk — ein Fehler hier darf den Boot-Nachweis nicht kippen.
-    python3 "$ROSS/scripts/qmp-shot.py" "$BOOT/qmp.sock" "$BOOT/screen.ppm" "$BOOT/screen.png" \
+    # --freeze haelt den Gast angehalten; stop ist idempotent (bereits gestoppt ⇒ okay).
+    python3 "$ROSS/scripts/qmp-shot.py" "$BOOT/qmp.sock" "$BOOT/screen.ppm" "$BOOT/screen.png" --freeze \
       || echo "(Screenshot fehlgeschlagen — Boot-Prüfung läuft trotzdem)"
     # Zweiter Kopf (M5-1b): QEMU dumpft den Zweitkopf gezielt, wenn man
     # ihm die Geraete-id mitgibt (am eigenen Schema verifiziert). Auch
     # dies ist Beiwerk — es darf den Boot-Nachweis nicht kippen.
     python3 "$ROSS/scripts/qmp-shot.py" "$BOOT/qmp.sock" "$BOOT/zweitkopf.ppm" "$BOOT/zweitkopf.png" \
-      --device vgz0 --head 0 \
+      --device vgz0 --head 0 --freeze \
       || echo "(Zweitkopf-Screenshot fehlgeschlagen — Boot-Prüfung läuft trotzdem)"
   fi
   # Kernel laeuft in Endlosschleife, also QEMU gezielt beenden: QMP quit, dann Signale.
@@ -716,92 +732,121 @@ fi
 echo "KI-Antwort-Gold (chat.completion ueber die Schiene, bitgleich): $ki_gold"
 
 # jede Zeile hat genau einen Urheber-Boot — Pruefung pro Datei, nicht gegeneinander verrechnet.
-if grep -q "Long Mode erreicht" "$S1" \
-  && grep -q "Modul-Mechanismus: Selbsttest OK" "$S1" \
-  && grep -q "Speicher/GPT: Selbsttest OK (gpt+slot-plan+read-only-root+zram+scratch+btrfs)" "$S1" \
-  && grep -q "Ross-Layout" "$S1" \
-  && grep -q "MS basic data (Windows) — NTFS" "$S1" \
-  && grep -q "Linux-Daten (ext/xfs/btrfs ...) — ext2/3/4" "$S1" \
-  && grep -q "Inhalt: FAT" "$S1" \
-  && grep -q "eigener Treiber steht" "$S1" \
-  && grep -q "NVMe (eigen):.*Ross-Layout" "$S1" \
-  && grep -q "Btrfs-Root (Slot A)" "$S1" \
-  && grep -q "Schreibpfad OK" "$S1" \
-  && grep -q "A/B-System: Slot A traegt das Bild ('Hallo Ross!')" "$S1" \
-  && grep -q "nonce 7 ueber Boden 0" "$S1" \
-  && grep -q "Slot B geschrieben und zurueckgelesen" "$S1" \
-  && grep -q "Slot B vorgemerkt (3 Versuche)" "$S1" \
-  && grep -q "Slot B traegt das Bild ('Hallo Ross! v2')" "$S2" \
-  && grep -q "Slot B bestaetigt (Boden 7)" "$S2" \
-  && grep -q "Slot B bootet nicht" "$S3" \
-  && grep -q "Rueckfall" "$S3" \
-  && grep -q "Rettungsstand A uebernommen (Boden 9)" "$S3" \
-  && grep -q "A/B-System: Slot A traegt das Bild ('Hallo Ross!')" "$S3" \
-  && grep -q "eigener Treiber steht — Codec 1af4:0022" "$S3" \
-  && grep -q "Wiedergabe rollt — LPIB" "$S3" \
-  && grep -q "eigener Treiber steht — MAC" "$S3" \
-  && grep -q "Austausch rollt — ARP-Antwort von 10.0.2.2" "$S3" \
-  && grep -q "UDP-Rahmen draht" "$S3" \
-  && grep -q "Medien (.*ton.wav gespielt" "$S3" \
-  && grep -q "Medien: Film gespielt — 3 Blenden synchron" "$S3" \
-  && grep -q "Als Nächstes: Interrupts, erster Task." "$S3" \
-  && grep -q "Desktop (rossdisplay):.*Goldring" "$S1" \
-  && grep -q "Desktop: Startmenue offen" "$S1" \
-  && grep -q "Desktop zweiter Kopf (rossgpu):.*zurueckgelesen" "$S1" \
-  && grep -q "VMX-Sonde (M6-1):" "$S1" \
-  && { [[ "${ROSS_KVM:-0}" != "1" ]] || grep -q "VMX-Sonde (M6-1): Steuerpaare" "$S1"; } \
-  && { [[ "${ROSS_KVM:-0}" != "1" ]] || grep -q "Ross meldet VMXON geglueckt" "$S1"; } \
-  && { [[ "${ROSS_KVM:-0}" != "1" ]] || grep -q "Ross meldet Gast-Schlag" "$S1"; } \
-  && grep -q "Desktop Hotplug: Kopf 'rossgpu' abgemeldet — 1 Fenster geborgen" "$S1" \
-  && grep -q "Rueckgabe an die Konsole" "$S1" \
-  && grep -q "auf Tastendruck" "$S1" \
-  && grep -q "Login: Kontentop gelesen" "$SL" \
-  && grep -q "Login: anna (Admin) angemeldet" "$SL" \
-  && grep -q "Medien (.*login.wav gespielt" "$SL" \
-  && grep -q "Login: Schlusskarte gemalt" "$SL" \
-  && grep -q "Login: keine Anmeldung — gesperrt" "$SS" \
-  && grep -q "Login (Konsole): anna (Admin)" "$SK" \
-  && grep -q "Paket: /Pakete/spiele.raider.rpp — spiele.raider 0.2.1 von Ross-Werkstatt" "$SL" \
-  && grep -q "Paket: Vorrat gebaut — 2 Paket(e), 0 abgewiesen" "$SL" \
-  && grep -q "Paket: Sitzung — bob (Standard)" "$SL" \
-  && grep -q "nein: systemweiter Eingriff braucht Admin" "$SL" \
-  && grep -q "installiert: spiele.raider 0.2.1" "$SL" \
-  && grep -q "Erststart: spiele.raider bleibt zu — Konsent fehlt" "$SL" \
-  && grep -q "Paket: Konsent beantwortet — spiele.raider: ja" "$SL" \
-  && grep -q "Erststart: spiele.raider frei" "$SL" \
-  && grep -q "Paket: Startmenue — 1 App(s) bereit" "$SL" \
-  && grep -q "entfernt: spiele.raider." "$SL" \
-  && grep -q "Paket: Startmenue nach Entfernung — 0 App(s)" "$SL" \
-  && grep -q "Paket: Pixelprobe der Konsent-Karte: ja" "$SL" \
-  && grep -q "Modul-Sperrliste — 1 Modul(e): netz.e1000" "$SL" \
-  && grep -q "Netz: netz.e1000 steht auf der Sperrliste — Treiber bleibt zu" "$SL" \
-  && grep -q "Netz: netz.e1000 steht auf der Sperrliste — Treiber bleibt zu" "$SK" \
-  && grep -q "Modul-Sperrliste — 2 Modul(e): netz.e1000, werkzeug.platte" "$SF" \
-  && grep -q "Modul steht auf der Sperrliste — gelesen wird es nicht (§9)" "$SF" \
-  && grep -q "Paket: Vorrat gebaut — 1 Paket(e), 0 abgewiesen" "$SF" \
-  && grep -q "Paket: Konsent ohne Antwort — spiele.raider bleibt zu" "$SS" \
-  && grep -q "Paket (Konsole): spiele.raider 0.2.1 von Ross-Werkstatt" "$SK" \
-  && grep -q "Konsent erteilt — spiele.raider ist startbereit" "$SK" \
-  && grep -q "Rescue: Ross-Platte .*Rettungsstand A" "$SR" \
-  && grep -q "Boot: aktiv B, gut A, Versuche 2/3, Boden 7, anhaengig 9 (Gen 5)" "$SR" \
-  && grep -q "Konten: 2" "$SR" \
-  && grep -q "Gesperrte Module: netz.e1000" "$SR" \
-  && grep -q "Rescue: Inventur (ro)" "$SR" \
-  && grep -q "Rescue:   login.wav" "$SR" \
-  && grep -q "Rescue: Sperrliste — 1 Modul(e): netz.e1000" "$SR" \
-  && grep -q "Rescue: Rollback auf A — gut A (Gen 6)" "$SR" \
-  && grep -q "Rescue: Mini-Build endet" "$SR" \
-  && grep -q "Modell-Lager: 1 Modell(e)" "$SM" \
-  && grep -q "Redner steht — mini mit 11 Woertern.*auf der Schiene, Rechner 'cpu-referenz'" "$SM" \
-  && grep -q "KI-Beweis: 200" "$SM" \
-  && [ "$ki_gold" = ja ] \
-  && printf '%s\n' "$sr_rueckgabe" | grep -q "aktiv=A gut=A versuche=0 boden=7 anhaenge=9 gen=6" \
-  && printf '%s\n' "$sr_sperren" | grep -q "netz.e1000" \
-  && [ "$pixel_ok" = ja ] \
-  && [ "$zweit_ok" = ja ] \
-  && [ "$login_pixel" = ja ]; then
+FAILS=""
+NFAIL=0
+# pw-Auswertung: Zeile fuer Zeile; ein Fehler kippt NICHT mehr die ganze
+# Kette, sondern sammelt Code + Boot-Ereignis + Grund. Erfolg = NFAIL 0.
+while IFS=$'\t' read -r pflicht code file ereignis muster grund; do
+  case "$pflicht" in
+    kvm) [[ "${ROSS_KVM:-0}" == "1" ]] || continue ;;
+    *) : ;;
+  esac
+  path="${!file}"
+  if [[ ! -f "$path" ]]; then
+    FAILS="$FAILS"$'\n'"  FEHLER $code [$ereignis]: $grund — Ausgabedatei fehlt: $(basename "$path")"
+    NFAIL=$(( NFAIL + 1 ))
+    continue
+  fi
+  if ! grep -q "$muster" "$path" 2>/dev/null; then
+    FAILS="$FAILS"$'\n'"  FEHLER $code [$ereignis]: $grund — Muster '$muster' fehlt in $(basename "$path")"
+    NFAIL=$(( NFAIL + 1 ))
+  fi
+done <<'ROESS_TAB'
+immer	E01	S1	Boot 1 — Kernel-Start	Long Mode erreicht	Kernel schwenkt in den Long Mode
+immer	E02	S1	Boot 1 — Modul-Mechanismus	Modul-Mechanismus: Selbsttest OK	Modul-Selbsttest nicht gruuen
+immer	E03	S1	Boot 1 — Speicher/GPT	Speicher/GPT: Selbsttest OK (gpt+slot-plan+read-only-root+zram+scratch+btrfs)	Speicher-Selbsttest nicht gruuen
+immer	E04	S1	Boot 1 — Ross-Layout	Ross-Layout	Ross-Partitionslayout nicht erkannt
+immer	E05	S1	Boot 1 — Fremdplatte NTFS	MS basic data (Windows) — NTFS	NTFS-Partition nicht erkannt
+immer	E06	S1	Boot 1 — Fremdplatte ext	Linux-Daten (ext/xfs/btrfs ...) — ext2/3/4	ext-Partition nicht erkannt
+immer	E07	S1	Boot 1 — Fremdplatte FAT	Inhalt: FAT	FAT-Inhalt (ESP) nicht erkannt
+immer	E08	S1	Boot 1 — Treiber steht	eigener Treiber steht	Eigener Treiber meldet nicht
+immer	E09	S1	Boot 1 — NVMe	NVMe (eigen):.*Ross-Layout	NVMe mit Ross-Layout nicht gelesen
+immer	E10	S1	Boot 1 — NVMe/Btrfs	Btrfs-Root (Slot A)	Btrfs-Root Slot A nicht gemountet
+immer	E11	S1	Boot 1 — NVMe-Schreibpfad	Schreibpfad OK	NVMe-Schreibpfad nicht bewiesen
+immer	E12	S1	Boot 1 — A/B Slot A	A/B-System: Slot A traegt das Bild ('Hallo Ross!')	Slot-A-Bild nicht bestaetigt
+immer	E13	S1	Boot 1 — A/B Depot-Signatur (M13)	nonce 7 ueber Boden 0	Depot-Signatur/Nonce-Pruefung nicht erreicht
+immer	E14	S1	Boot 1 — A/B Slot B	Slot B geschrieben und zurueckgelesen	Slot B nicht geschrieben/zurueckgelesen
+immer	E15	S1	Boot 1 — A/B Vormerkung	Slot B vorgemerkt (3 Versuche)	Slot B nicht vorgemerkt
+immer	E16	S2	Boot 2 — Slot B Bild	Slot B traegt das Bild ('Hallo Ross! v2')	Boot 2 zeigt nicht Slot-B-Bild
+immer	E17	S2	Boot 2 — Slot B bestaetigt	Slot B bestaetigt (Boden 7)	Slot B nicht als gut bestaetigt
+immer	E18	S3	Boot 3 — Slot B faellt aus	Slot B bootet nicht	Boot 3 zeigt nicht den Slot-B-Ausfall
+immer	E19	S3	Boot 3 — Rueckfall	Rueckfall	Rueckfall nicht eingeleitet
+immer	E20	S3	Boot 3 — Rettungsstand	Rettungsstand A uebernommen (Boden 9)	Rettungsstand A nicht uebernommen
+immer	E21	S3	Boot 3 — A/B Slot A nach Rueckfall	A/B-System: Slot A traegt das Bild ('Hallo Ross!')	Slot A nach Rueckfall nicht tragend
+immer	E22	S3	Boot 3 — Audio-Treiber	eigener Treiber steht — Codec 1af4:0022	Audio-Codec nicht gefunden
+immer	E23	S3	Boot 3 — Audio-DMA	Wiedergabe rollt — LPIB	Audio-Wiedergabe rollt nicht
+immer	E24	S3	Boot 3 — Netz-Treiber	eigener Treiber steht — MAC	Netz-MAC/Treiber nicht stehend
+immer	E25	S3	Boot 3 — Netz ARP	Austausch rollt — ARP-Antwort von 10.0.2.2	ARP-Austausch nicht rollend
+immer	E26	S3	Boot 3 — Netz UDP	UDP-Rahmen draht	UDP-Datagramm nicht gedrahtet
+immer	E27	S3	Boot 3 — Medien ton.wav	Medien (.*ton.wav gespielt	ton.wav nicht gespielt
+immer	E28	S3	Boot 3 — Medien Film	Medien: Film gespielt — 3 Blenden synchron	Film nicht synchron gespielt
+immer	E29	S3	Boot 3 — Ende Boot 3	Als Nächstes: Interrupts, erster Task.	Boot 3 endet nicht an der erwarteten Stelle
+immer	E30	S1	Boot 1 — Desktop	Desktop (rossdisplay):.*Goldring	Desktop/Goldring nicht zurueckgelesen
+immer	E31	S1	Boot 1 — Startmenue	Desktop: Startmenue offen	Startmenue nicht offen
+immer	E32	S1	Boot 1 — Multihead	Desktop zweiter Kopf (rossgpu):.*zurueckgelesen	Zweiter Kopf nicht zurueckgelesen
+immer	E33	S1	Boot 1 — VMX-Sonde	VMX-Sonde (M6-1):	VMX-Sonde meldet nicht
+kvm	E34	S1	Boot 1 — VMX/KVM Steuerpaare	VMX-Sonde (M6-1): Steuerpaare	KVM: VMX-Steuerpaare fehlen
+kvm	E35	S1	Boot 1 — VMX/KVM VMXON	Ross meldet VMXON geglueckt	KVM: VMXON nicht geglueckt
+kvm	E36	S1	Boot 1 — VMX/KVM Gast	Ross meldet Gast-Schlag	KVM: Gast-Schlag fehlt
+immer	E37	S1	Boot 1 — Hotplug	Desktop Hotplug: Kopf 'rossgpu' abgemeldet — 1 Fenster geborgen	Hotplug-Bergung nicht bewiesen
+immer	E38	S1	Boot 1 — Konsole-Rueckgabe	Rueckgabe an die Konsole	Keine Rueckgabe an die Konsole
+immer	E39	S1	Boot 1 — Desktop-Taste	auf Tastendruck	Desktop wartet/Pixel nicht auf Tastendruck
+immer	E40	SL	Login — Kontentop	Login: Kontentop gelesen	Kontentop nicht gelesen
+immer	E41	SL	Login — Anmeldung	Login: anna (Admin) angemeldet	anna nicht angemeldet
+immer	E42	SL	Login — Audio login.wav	Medien (.*login.wav gespielt	login.wav nicht gespielt
+immer	E43	SL	Login — Schlusskarte	Login: Schlusskarte gemalt	Schlusskarte nicht gemalt
+immer	E44	SS	Sperre — Verriegelung	Login: keine Anmeldung — gesperrt	Verriegelung nach Fehlschlaegen fehlt
+immer	E45	SK	Konsole — Anmeldung	Login (Konsole): anna (Admin)	anna nicht auf Konsole angemeldet
+immer	E46	SL	Login — Paket signiert (M13)	Paket: /Pakete/spiele.raider.rpp — spiele.raider 0.2.1 von Ross-Werkstatt	Echt signiertes Paket nicht durch die Kette
+immer	E47	SL	Login — Vorrat gebaut	Paket: Vorrat gebaut — 2 Paket(e), 0 abgewiesen	Vorrat (2 Pakete) nicht gebaut
+immer	E48	SL	Login — Sitzung	Paket: Sitzung — bob (Standard)	Paket-Sitzung nicht gestartet
+immer	E49	SL	Login — Rechtegrenze	nein: systemweiter Eingriff braucht Admin	Rechtegrenze nicht bewiesen
+immer	E50	SL	Login — Installation	installiert: spiele.raider 0.2.1	spiele.raider nicht installiert
+immer	E51	SL	Login — Erststart aus	Erststart: spiele.raider bleibt zu — Konsent fehlt	Erststart-Waechter (ohne Konsent) nicht bewiesen
+immer	E52	SL	Login — Konsent ja	Paket: Konsent beantwortet — spiele.raider: ja	Konsent-Antwort nicht erfasst
+immer	E53	SL	Login — Erststart frei	Erststart: spiele.raider frei	Erststart nach Konsent nicht frei
+immer	E54	SL	Login — Startmenue 1 App	Paket: Startmenue — 1 App(s) bereit	Startmenue zeigt nicht 1 App
+immer	E55	SL	Login — Entfernung	entfernt: spiele.raider.	spiele.raider nicht entfernt
+immer	E56	SL	Login — Startmenue 0 Apps	Paket: Startmenue nach Entfernung — 0 App(s)	Startmenue nach Entfernung nicht leer
+immer	E57	SL	Login — Konsent-Pixel	Paket: Pixelprobe der Konsent-Karte: ja	Konsent-Karten-Pixel nicht bewiesen
+immer	E58	SL	Login — Sperrliste 1	Modul-Sperrliste — 1 Modul(e): netz.e1000	Sperrliste (1 Modul) nicht gelesen
+immer	E59	SL	Login — Sperrfilter Treiber	Netz: netz.e1000 steht auf der Sperrliste — Treiber bleibt zu	Sperrfilter (Karte) nicht wirksam
+immer	E60	SK	Konsole — Sperrfilter Treiber	Netz: netz.e1000 steht auf der Sperrliste — Treiber bleibt zu	Sperrfilter (Konsole) nicht wirksam
+immer	E61	SF	Sperrfilter — Sperrliste 2	Modul-Sperrliste — 2 Modul(e): netz.e1000, werkzeug.platte	Sperrliste (2 Module) nicht gelesen
+immer	E62	SF	Sperrfilter — §9 Lesesperre	Modul steht auf der Sperrliste — gelesen wird es nicht (§9)	§9-Lesesperre nicht bewiesen
+immer	E63	SF	Sperrfilter — Vorrat gefiltert	Paket: Vorrat gebaut — 1 Paket(e), 0 abgewiesen	Gefilterter Vorrat (1 Paket) nicht gebaut
+immer	E64	SS	Sperre — Konsent offen	Paket: Konsent ohne Antwort — spiele.raider bleibt zu	Konsent-Offenhaltung (Sperre) nicht bewiesen
+immer	E65	SK	Konsole — Paketangebot	Paket (Konsole): spiele.raider 0.2.1 von Ross-Werkstatt	Paketangebot auf Konsole fehlt
+immer	E66	SK	Konsole — Konsent erteilt	Konsent erteilt — spiele.raider ist startbereit	Konsent auf Konsole nicht erteilt
+immer	E67	SR	Rescue — Ross-Platte	Rescue: Ross-Platte .*Rettungsstand A	Rettungsstand A nicht erkannt
+immer	E68	SR	Rescue — haengende Lage	Boot: aktiv B, gut A, Versuche 2/3, Boden 7, anhaengig 9 (Gen 5)	Haengende A/B-Lage nicht erkannt
+immer	E69	SR	Rescue — Konten	Konten: 2	Konten nicht gezählt
+immer	E70	SR	Rescue — Gesperrte Module	Gesperrte Module: netz.e1000	Gesperrte Module nicht gemeldet
+immer	E71	SR	Rescue — Inventur ro	Rescue: Inventur (ro)	Inventur nicht read-only gemountet
+immer	E72	SR	Rescue — login.wav Inventur	Rescue:   login.wav	login.wav in Inventur fehlt
+immer	E73	SR	Rescue — Sperrliste Bild	Rescue: Sperrliste — 1 Modul(e): netz.e1000	Sperrliste am Bild nicht gelesen
+immer	E74	SR	Rescue — Rollback	Rescue: Rollback auf A — gut A (Gen 6)	Rollback B→A nicht bewiesen
+immer	E75	SR	Rescue — Mini-Build Ende	Rescue: Mini-Build endet	Rescue-Mini-Build endet nicht
+immer	E76	SM	KI-Cloud — Modell-Lager	Modell-Lager: 1 Modell(e)	Modell-Lager nicht gefuellt
+immer	E77	SM	KI-Cloud — Redner	Redner steht — mini mit 11 Woertern.*auf der Schiene, Rechner 'cpu-referenz'	Redner steht nicht auf der Schiene
+immer	E78	SM	KI-Cloud — HTTP 200	KI-Beweis: 200	chat.completion nicht mit 200 beantwortet
+ROESS_TAB
+# pf: FLAG-Vergleich | pv: grep in Variablenwert. Beide zaehlen in dasselbe FAILS.
+pf() { if [[ "$3" == "$4" ]]; then return 0; fi;
+  FAILS="$FAILS"$'\n'"  FEHLER $1 [$2]: $5 — ist '$3', erwartet '$4'"; NFAIL=$(( NFAIL + 1 )); return 0; }
+pv() { if printf '%s\n' "$3" | grep -q "$4"; then return 0; fi;
+  FAILS="$FAILS"$'\n'"  FEHLER $1 [$2]: $5 — Muster '$4' fehlt im Zustand"; NFAIL=$(( NFAIL + 1 )); return 0; }
+pf E79 "KI-Antwort-Gold" "$ki_gold" "ja" "KI-Antwort bitgleich zum direkten Pfad"
+pv E80 "Rescue-Zustand" "$sr_rueckgabe" "aktiv=A gut=A versuche=0 boden=7 anhaenge=9 gen=6" "Zustand nach Rollback (Rueckgabe)"
+pv E81 "Rescue-Zustand" "$sr_sperren" "netz.e1000" "Sperrliste im zurueckgegebenen Zustand"
+pf E82 "Hauptdisplay-Pixel" "$pixel_ok" "ja" "Screenshot-Pixelprobe Hauptdisplay (Goldring/Rand/Karte/Film)"
+pf E83 "Zweitkopf-Pixel" "$zweit_ok" "ja" "Screenshot-Pixelprobe Zweitkopf (Doppel-Puffer)"
+pf E84 "Login-Pixel" "$login_pixel" "ja" "Screenshot-Pixelprobe Login-Schlusskarte"
+echo "== Abnahme-Kette geprueft — Fehlschlaege: $NFAIL =="
+if [ "$NFAIL" -eq 0 ]; then
   echo ">>> M0 ERFOLG: Ross-Kernel bootet unter UEFI, Selbsttests gruen, Ross-Testplatte + Fremd-Platte (Windows/Linux) erkannt, NVMe per eigenem Treiber gelesen und geschrieben, Btrfs-Root gemountet, A/B-Update-Bahn beweisen: Depot signiert, Slot B vorgemerkt, Versuch bestaetigt, Rueckfall auf Rettungsstand, Audio-Geraet per eigenem Treiber: Codec 1af4:0022 gefunden und Wiedergabe-DMA rollt (LPIB + Positionspuffer), Desktop (M3-3): rossdisplay-Rahmen auf echtem GOP zurueckgelesen, Startmenue auf echten Tastendruck geoeffnet, Goldring im Screenshot-Pixel bewiesen (Bildschirm: $BOOT/screen.png), Netzwerk (M3-4): IPv4/UDP-Datagramm per eigenem Treiber durch den echten Ring gedrahtet (DD quittiert), Medien (M3-5): ton.wav von der Btrfs-Root durch Decoder, Mischer und HDA-DMA gespielt (LPIB verzeichnet vollen Verzehr), Film (M3-6): drei JPEG-Blenden per eigenem Intra-Decoder, Blendenwechsel am Audio-Verzehrszaehler synchron, Filmkarte als letzter Blt im Screenshot-Pixel bewiesen, Anmeldung (M3-7): Zielplatte durch den Installer (Fluss + Kontentop) gebaut, Anschlagtafel gegen das Kontentop der State-Partition — Karte UND Konsole angemeldet, login.wav durch den HDA-DMA gespielt, Schlusskarte im Screenshot-Pixel bewiesen, fuenf Fehlschlaege verriegelt, Rescue (M3-8): Mini-Build als zweites EFI auf echtem Medium — haengende Lage erkannt, Inventur read-only gemountet, Sperrliste am Bild gelesen und Rollback B→A mit Ruecklesung bewiesen, Paketverwaltung (M3-9): Modulpakete von der Scheibe durch die Pruefkette — §10-Ablehnung mit lesbarem Grund, Konsent an der Karte per echter Taste (Pixel rueckgelesen) UND als Konsolenbefehl, Erststart-Waechter vor und nach dem Ja, ohne Antwort bleibt es zu, KI-Dienst (M4-8): volles GGUF-Bild (Python-Zweitbau) von der Scheibe als Redner aufgerichtet, POST /v1/chat/completions durch den eigenen Stapel — TCP-Lausch, HTTP-Leser, JSON-Endpunkt, Dienstpforte mit Consent und Vorwaertspfad — Antwort mit generierten Silben beim Wirt angekommen, Bildwerk (M5-1b): zweiter Kopf am eigenen Bochs-VBE-Treiber — echtes EDID gelesen, Maß verhandelt und nachgelesen, Doppel-Puffer-Wechsel am Zweitkopf-Pixel bewiesen, Multihead (M5-3): Kopf-Register im Compositor — Zweitkopf-Fenster auf der Streifen-Tapete, Koerper und Ring aus dem Linearspeicher zurueckgelesen, Hotplug-Bergung und Rueckgabe an die Konsole bewiesen, KI am Geraet (M5-4): chat.completion laeuft ueber die Compute-Schiene — die Maschine 'cpu-referenz' fuehrt jeden Schritt als Zug aus und die Antwort ist bitgleich zum direkten Pfad (Geraet-Maschine folgt mit M6), VMX-Sonde (M6-1a): Faehigkeits-MSRs (Basic, Steuer, EPT-Kappe, CR0/CR4-Rastungen) per rdmsr gelesen und von rosshyp gedeutet — Kennung, Groesse, EPT-Faehigkeit und Steuerpaare oder benannte Absage auf der Konsole, VMXON (M6-1b): Eintritt in die VMX-Root — Kennung ins VMXON-Blatt, Kr4.VMXE an, VMXON, VMXOFF, Kr4 zurueck — Beweiszeile auf der Konsole, Gastlauf (M6-1b): VMCS aus dem Fuellplan gefuellt (EPT 3 GiB WB / 64 GiB UC, Gast-Tafel, Vorwegnahme-Timer), VMLAUNCH in den Demo-Gast aus /guest.bin — der Herzschlag-Takt wuchs ueber zwei Ausstaege (Beweiszeile auf der Konsole) <<<"
 else
-  echo ">>> Banner oder Selbsttest nicht gefunden — Kernel nicht korrekt gestartet <<<"
+  echo ">>> M0-ABBRUCH: $NFAIL Pruefung(en) fehlgeschlagen — Code [Boot-Ereignis]: Grund <<<"
+  printf '%s\n' "$FAILS"
   exit 1
 fi

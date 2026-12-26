@@ -278,7 +278,7 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   Engine-Anbindung als dokumentierter Downstream-Handoff.
   Spezifikation → [`docs/29`](29-datei-paket-konzept.md); Arbeitspakete + Tor →
   [`docs/30`](30-m12-datei-paket-zweck.md).
-- **M13 — Echte Krypto-Wurzel (S-1)** *(aktuelle Software-Baustelle, QEMU/Host)*:
+- **M13 — Echte Krypto-Wurzel (S-1)** ✅ *(abgeschlossen, Software, QEMU/Host)*:
   ersetzt im ganzen Repo den dokumentierten FNV-1a-Platzhalter durch
   **handimplementierte** Krypto in `rosslib` (`no_std`, `forbid(unsafe_code)`,
   **keine Fremd-Crates**): **SHA-256/512** (FIPS 180-4) + **Ed25519** (RFC 8032),
@@ -286,6 +286,9 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   (`Digester`/`Signer`/`SignatureVerifier`) an — keine Grenze verschiebt sich;
   das Toy-Backend bleibt als Test austauschbar grün. Macht die Vertrauenskette
   (V1-Signaturpflicht, A/B-Update, M12-Zweck-Unterschrift) erstmals **real**.
+  Abgenommen in QEMU/Host: zwei Läufe `M0 ERFOLG` mit A/B-Depot und Paketkette
+  über echte Ed25519-Signatur gegen den Verleger-Anker, Manipulation fail-closed,
+  kein Panic; `rosslib`-Gold gegen FIPS 180-4/RFC 8032, Workspace-Tests grün.
   Arbeitspakete + Tor → [`docs/31`](31-m13-krypto-wurzel.md); Sicherheitspunkt
   S-1 → [`docs/23`](23-sicherheits-modell.md).
 - **M9 (geparkt) — AMD-V/SVM-Backend für `rosshyp`**: `rosshyp` ist Intel-VMX-only;

@@ -33,19 +33,21 @@ import os
 import struct
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ed25519  # noqa: E402  reine Python-Kurve (RFC 8032), nur hashlib
+import hashlib  # noqa: E402
+
 # ------------------------------------------------------------ Bausteine
 
 
-def fnv1a64(datens: bytes) -> bytes:
-    """Digest des dokumentierten Platzhalter-Backend — Bit fuer Bit
-    identisch zu `mkupdate.py` und `nvme::Platzhalter` (docs/08): derselbe
-    Multiplikator, dasselbe Ergebnis. Echtes Krypto ersetzt das Backend,
-    nie diese Regel."""
-    h = 0xcbf2_9CE4_8422_2325
-    for b in datens:
-        h ^= b
-        h = (h * 0x1000_0000_01B3) & 0xFFFF_FFFF_FFFF_FFFF
-    return struct.pack("<Q", h) + bytes(24)  # 32 Byte: Hash vorn, Nullen nach
+def signatur(body: bytes) -> tuple:
+    """Echte Signatur der signierten Region (M13): Digest = SHA-256 ueber
+    `body` (hash-then-sign, exakt wie `rossmod::container::Signer::sign`),
+    Signatur = Ed25519 ueber diesem 32-Byte-Digest, key_id = Public-Key.
+    Zweite unabhaengige Implementierung zu `rosslib::ed25519`/`rosslib::sha`."""
+    digest = hashlib.sha256(body).digest()
+    sig = ed25519.sign(ed25519.ROSS_SAAMEN, digest)
+    return digest, sig
 
 
 # Platzhalter-Binary: ELF64-Kennung vorn, dann Nullen — die Signatur
@@ -53,8 +55,13 @@ def fnv1a64(datens: bytes) -> bytes:
 PROGRAMM = b"\x7fELF" + bytes(60)
 
 
-def modul_rpp(name, version, nonce, klasse, caps=(), schluessel=b"verlag-1"):
-    """Ein signiertes Modulpaket: Deskriptor + Manifest + Programm."""
+def modul_rpp(name, version, nonce, klasse, caps=()):
+    """Ein signiertes Modulpaket: Deskriptor + Manifest + Programm.
+
+    M13: echte Vertrauenskette — key_id ist der 32-Byte-Public-Key des
+    RosS-Verlegers, sig die 64-Byte-Ed25519-Signatur ueber dem SHA-256-Digest
+    der signierten Region. Kein Schluessel-Parameter mehr: alle Fixtures
+    teilen denselben Anker wie der Kernel."""
     deskriptor = 'target = "{}"\nversion = "{}"\nnonce = {}\n'.format(name, version, nonce).encode()
     manifest = 'name = "{}"\nversion = "{}"\nclass = "{}"\nabi = "ross/1"\n'.format(
         name, version, klasse
@@ -69,8 +76,9 @@ def modul_rpp(name, version, nonce, klasse, caps=(), schluessel=b"verlag-1"):
     for pfad, daten in eintraege:
         body += struct.pack("<H", len(pfad)) + pfad
         body += struct.pack("<I", len(daten)) + daten
-    digest = fnv1a64(bytes(body))  # ueber alles bisher — wie pack()
-    sig_block = struct.pack("<H", len(schluessel)) + schluessel + digest
+    _, sig = signatur(bytes(body))  # Digest ueber alles bisher — wie pack()
+    key_id = ed25519.ROSS_PKEY
+    sig_block = struct.pack("<H", len(key_id)) + key_id + sig
     return bytes(body) + struct.pack("<I", len(sig_block)) + sig_block
 
 

@@ -326,14 +326,26 @@ fn kernel_paket_wird_nicht_zur_app() {
     // Dasselbe Depot-Gold wie im Rescue (M3-8): target=kernel — die
     // Paketverwaltung weist es ab, der Update-Weg (§8) ist der Besitzer.
     const DEPOT: &[u8] = include_bytes!("../../rossmod/testfixtures/depot_v2.bin");
+    // Das Depot-Gold ist seit M13 echt Ed25519-signiert (Verleger-Anker). Die
+    // Aufnahme des Kernel-Pakets braucht deshalb das echte Backend; der
+    // Manifest-Zusatz unten bleibt beim Spielzeug-Backend (Toy-Signatur).
+    use rossmod::{Ed25519Verifier, Sha256Digester};
+    const ROSS_VERLAG: [u8; 32] = [
+        0xc5, 0x2a, 0x7d, 0x6f, 0x85, 0x05, 0x65, 0xf8, 0xc8, 0x2e, 0x17, 0xa4, 0xb7, 0x6c, 0xd4,
+        0xcd, 0x0f, 0x59, 0x99, 0x2f, 0xc2, 0x24, 0x5d, 0x6d, 0x00, 0x81, 0xc9, 0x7a, 0x04, 0x2c,
+        0x68, 0xec,
+    ];
     let mut v = werkstatt(Role::Admin);
+    v.verleger
+        .aufnehmen(&ROSS_VERLAG, "Ross-Werkstatt")
+        .expect("Verlag-Anker");
     let kopf =
         rossmod::depot::kopf_lesen(&DEPOT[..rossmod::depot::KOPF_GROESSE], DEPOT.len() as u64)
             .expect("Kopf");
     let paket = &DEPOT
         [rossmod::depot::KOPF_GROESSE..rossmod::depot::KOPF_GROESSE + kopf.paket_len as usize];
     let a = v
-        .vorrat_hinlegen(paket, &SpielzeugPruefer, &Spielzeug)
+        .vorrat_hinlegen(paket, &Ed25519Verifier, &Sha256Digester)
         .expect("Angebot");
     assert!(a.ist_kernel);
     assert_eq!(v.installieren("kernel"), Err(VerwaltFehler::KernelPaket));

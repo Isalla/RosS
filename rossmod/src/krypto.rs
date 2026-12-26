@@ -84,6 +84,47 @@ impl SignatureVerifier for Ed25519Verifier {
     }
 }
 
+/// Produktions-Vertrauensanker: prüft **zwei** Dinge — der `key_id` muss in
+/// der Liste beglaubigter Public Keys stehen, **und** die Signatur muss echte
+/// Ed25519-Krypto bestehen. Ein kryptografisch gültiges Paar eines
+/// Unbekannt-Schlüssels wird trotzdem verworfen (§13-Tor M13 Punkt 5:
+/// Prüfung ≠ Beglaubigung). Für Pfade, die die `Verlegerliste` von
+/// `rosspaket` nicht durchlaufen (z. B. A/B-Depot im Kernel).
+#[derive(Clone, Debug)]
+pub struct BeglaubigterVerifizierer {
+    vertrauenswuerdig: Vec<ed25519::PublicKey>,
+}
+
+impl BeglaubigterVerifizierer {
+    /// Anker aus einer Liste beglaubigter Public Keys.
+    pub fn neu(schluessel: Vec<ed25519::PublicKey>) -> BeglaubigterVerifizierer {
+        BeglaubigterVerifizierer {
+            vertrauenswuerdig: schluessel,
+        }
+    }
+
+    /// Ein einzelner beglaubigter Verleger (der häufigste Fall).
+    pub fn ein_verleger(schluessel: ed25519::PublicKey) -> BeglaubigterVerifizierer {
+        BeglaubigterVerifizierer {
+            vertrauenswuerdig: alloc::vec![schluessel],
+        }
+    }
+}
+
+impl SignatureVerifier for BeglaubigterVerifizierer {
+    fn verify(&self, key_id: &[u8], digest: &[u8; 32], sig: &[u8]) -> bool {
+        // Erst Beglaubigung (Ist der Schluessel uns bekannt?), dann Krypto.
+        if !self
+            .vertrauenswuerdig
+            .iter()
+            .any(|k| k.as_slice() == key_id)
+        {
+            return false;
+        }
+        Ed25519Verifier.verify(key_id, digest, sig)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,5 +202,29 @@ mod tests {
         // Signatur != 64 Byte ⇒ false.
         let signer = Ed25519Signer::from_seed(&SAAMEN_A);
         assert!(!Ed25519Verifier.verify(&signer.public_key(), &d, &[0u8; 63]));
+    }
+
+    #[test]
+    fn beglaubigter_verifizierer_trennt_pruefung_von_beglaubigung() {
+        let signer = Ed25519Signer::from_seed(&SAAMEN_A);
+        let fremder = Ed25519Signer::from_seed(&SAAMEN_B);
+        let digest = rosslib::sha256(b"kernel");
+        let sig = signer.sign(&digest);
+
+        // Beglaubigt (Schluessel A in der Liste) UND kryptografisch gueltig.
+        let anker = BeglaubigterVerifizierer::ein_verleger(signer.public_key());
+        assert!(anker.verify(&signer.public_key(), &digest, &sig));
+
+        // Punkt 5: kryptografisch gueltige Signatur, aber Schluessel B steht
+        // nicht auf der Liste ⇒ Beglaubigung fehlt ⇒ ablehnen.
+        let sig_b = fremder.sign(&digest);
+        assert!(
+            !anker.verify(&fremder.public_key(), &digest, &sig_b),
+            "gueltige Signatur eines Unbekannt-Schluessels muss abgewiesen werden"
+        );
+
+        // Leerer Anker vertraut niemandem, auch A nicht.
+        let leer = BeglaubigterVerifizierer::neu(Vec::new());
+        assert!(!leer.verify(&signer.public_key(), &digest, &sig));
     }
 }
