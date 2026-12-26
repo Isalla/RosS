@@ -31,17 +31,13 @@ impl Verlegerliste {
         Verlegerliste::default()
     }
 
-    /// Schluessel aufnehmen. Grenzen sind hart: druckbares ASCII,
-    /// Laengen im Rahmen, kein Doppelschluessel — zwei Namen auf einem
-    /// Schluessel waeren Raten, wem man traute.
+    /// Schluessel aufnehmen. Der Schluessel ist ein echter Public-Key (M13):
+    /// rohe Bytes, Lauge im Rahmen (<= 32 Byte, z. B. Ed25519), nicht leer,
+    /// kein Doppelschluessel — zwei Namen auf einem Schluessel waeren Raten,
+    /// wem man traute. Der Anzeigenamen bleibt auf druckbares ASCII begrenzt
+    /// (Konsole); der Schluessel selbst wird nie angezeigt, nur verglichen.
     pub fn aufnehmen(&mut self, schluessel: &[u8], name: &str) -> Result<(), VerlagFehler> {
         if schluessel.is_empty() || schluessel.len() > VERLAG_SCHLUESSEL_MAX {
-            return Err(VerlagFehler::Schluessel);
-        }
-        if !schluessel
-            .iter()
-            .all(|b| b.is_ascii_graphic() || *b == b' ')
-        {
             return Err(VerlagFehler::Schluessel);
         }
         if name.is_empty()
@@ -77,7 +73,8 @@ impl Verlegerliste {
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum VerlagFehler {
-    /// Schluessel leer, zu lang oder ausserhalb druckbarem ASCII.
+    /// Schluessel leer oder laenger als der Rahmen (kein ASCII-Zwang — es ist
+    /// ein echter Public-Key aus rohen Bytes).
     Schluessel,
     /// Name leer, zu lang oder mit Zeichen, die die Konsole nicht zeigt.
     Name,

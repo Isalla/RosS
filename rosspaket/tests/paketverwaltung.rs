@@ -105,9 +105,19 @@ fn verlaege_sind_streng_und_nur_einmal() {
         liste.aufnehmen(b"", "leer"),
         Err(rosspaket::verlag::VerlagFehler::Schluessel)
     );
-    let unsichtbar = vec![0x7Fu8, 0x01];
+    // Ein echter Public-Key ist 32 rohe Bytes — nicht druckbar und trotzdem
+    // gueltig (M13: der Schluessel wird verglichen, nie angezeigt).
+    let echter_schluessel: Vec<u8> = (0u8..32).collect();
+    assert!(
+        liste
+            .aufnehmen(&echter_schluessel, "Ross-Werkstatt")
+            .is_ok(),
+        "roher 32-Byte-Public-Key muss aufnehmbar sein"
+    );
+    // Ueber den Rahmen (33 Byte) ⇒ abgelehnt.
+    let zu_lang: Vec<u8> = (0u8..33).collect();
     assert_eq!(
-        liste.aufnehmen(&unsichtbar, "binär"),
+        liste.aufnehmen(&zu_lang, "lang"),
         Err(rosspaket::verlag::VerlagFehler::Schluessel)
     );
     assert_eq!(liste.vertrauen(b"verlag-1"), Some("Ross-Werkstatt"));
