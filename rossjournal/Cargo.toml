@@ -1,0 +1,17 @@
+[package]
+name = "rossjournal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "M14 — anhängendes, mit SHA-256 (M13) verkettetes Ereignisjournal: fester Datensatz, Hashkette, Vorwärtsprüfung. no_std, keine Fremd-Crates"
+
+[lib]
+name = "rossjournal"
+path = "src/lib.rs"
+
+# Bewusst NUR rosslib: die Verkettung nutzt dieselbe M13-SHA-256
+# (rosslib::sha), die auch rossmod::krypto::Sha256Digester umschließt —
+# ohne das Modul-Maschinenwerk (Policy/Lifecycle) in ein Speicher-Primitiv
+# zu ziehen. Kein Fremd-Crate, kein unsafe.
+[dependencies]
+rosslib = { path = "../rosslib" }
