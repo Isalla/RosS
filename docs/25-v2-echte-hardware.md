@@ -14,6 +14,11 @@ natives Gaming (Vulkan), damit RosS auf einem echten AMD-Rechner läuft.
   `rossnet`, `rossaudio`/`rosshda` kennen je *ein* virtio-/HDA-Gerät an
   festen Adressen. Es gibt **keine PCI-Enumeration und kein ACPI-Parsing** —
   nichts, das zur Bootzeit fragt „welche Geräte sitzen wirklich im Slot?".
+- **`rossgpu` ist ein Gerätetreiber, kein Sammelbehälter.** `rossgpu` heute =
+  der **Bochs-VBE-Anzeigetreiber** (M5-1, `docs/21`) für QEMU `bochs-display`/
+  std-VGA — ein *Gerät*, nicht „alle Grafikkarten". Echte GPU-Hardware erhält
+  **eigene, hersteller-getrennte Treiber** (unten §14a), gebaut auf demselben
+  Bindungs-Mechanismus (M10-2), nicht in `rossgpu` hinein.
 - **Eindrähtiger, kooperativer Loop.** Der Kernel ist ein UEFI-Loop ohne
   preemption-fähigen Scheduler (§11 nennt SMP/Preemption als Vision). Viele
   echte Geräte (AHCI-Befehls-Completion, USB-Transfers) lassen sich **pollend**
@@ -44,7 +49,51 @@ natives Gaming (Vulkan), damit RosS auf einem echten AMD-Rechner läuft.
    (M11-2 Vulkan am echten GPU, echte Codec-Caps, echtes USB-Gerät, Boot auf
   Blank-Metall) braucht den echten Rechner.
 
-## Beweisbarkeit — die Grenze, offen ausgesprochen
+## §14a — GPU-Hersteller: getrennte Treiber, offenes Wissen (Klarstellung 2026-12-26)
+
+Zwei frühere Sätze werden hier **richtiggestellt**, weil sie sonst als falsche
+Begründung für „geparkt" weiterwirkten:
+
+1. **„NVIDIA ist proprietär, es gibt keine öffentlichen Register wie bei
+   AMD — deshalb nicht machbar."** Das war **für Turing+ überholt**. Das
+   fehlende **Wissen** (Register, Init-Sequenzen, Command-Submission,
+   GSP-RM-Protokoll, UVM-Seitentabellen) ist heute **publiziert**:
+   - **`NVIDIA/open-gpu-kernel-modules`** (MIT/GPLv2) — NVIDIAs eigener
+     Quellcode des RM-/Register-Pfads; die Register sind nicht mehr geheim.
+   - **NVK** (Mesa) + **`nouveau`** — das über Jahre rückentwickelte
+     Register-Wissen, v. a. **pre-GSP** (Kepler/Maxwell/Pascal).
+   - **`nvdriver`** (MIT, **`#![no_std]`-Rust**) — sauber rückentwickelter
+     Kern (`gpu, mmu, fifo, rmapi, uvm`), **OS-unabhängig**, nur die
+     Linux-Ankopplung steckt in einem dünnen C-Shim; dazu Register-`abi/`.
+2. **`rossgpu` ist nicht „der GPU-Treiber".** Er bleibt der Bochs-VBE-
+   Gerätetreiber. Echte Grafikkarten bekommen **vendor-getrennte, eigene
+   Crates**, jedes als Ross-eigener no_std-Treiber auf dem Bindungs-Mechanismus
+   von M10-2 — **kein Fremd-Code im Kern**, die offenen Quellen sind
+   **Nachschlage-Werk / Referenz** (lizenzrein ableiten, nicht übernehmen):
+
+   | Hersteller | Geplanter Treiber (Name festzulegen) | Weg |
+   |---|---|---|
+   | **AMD GPU + APU** | gfx-Radeon (GFX9/…/GFX11) + Display | offenes AMD-Register-/Packet-Wissen; Zielhardware §14 |
+   | **NVIDIA** | eigener no_std-Treiber | pre-GSP (Maxwell–Volta) = weniger Blob-Abhängigkeit; Turing+ = GSP-Firmware nötig |
+   | **Intel ARC + iGPU** | eigener no_std-Treiber | Xe/Gen; Intel-Pfade folgen später (§14) |
+
+   Die Crates teilen **keinen Monolithen**; gemeinsam sind nur Bindung (M10-2),
+   MMIO-BAR-Mapping und die `rossdisplay`-Fläche als Abnehmer.
+
+**Der eine echte Rest — und er ist keine Mauer.** *Code-Wissen* ist offen;
+*GPU-Firmware* ist es nicht: Turing+ braucht den proprietären **GSP-RM-Blob**
+(läuft auf der GPU), pre-GSP braucht **Falcon-uCode-Blobs**. Beide liefert nur
+NVIDIA als Binary, nie quell-offen. Das ist eine **Provenienz-/Lizenz-Entscheidung**
+(Firmware als bewusst konzertiertes Binary nach §15 laden, während der
+Treiber-Code offen/no_std bleibt) — **nicht** mehr „Treiber unmöglich".
+
+**Taktung.** Ein echter GPU-Treiber braucht zuerst **PCI-Enumeration +
+BAR/MMIO (M17)**; er ist also **nach** M17 angesiedelt, aber nicht mehr als
+„weil proprietär unmöglich" geparkt, sondern als **machbarer, hersteller-
+getrennterhardware-Meilenstein** mit einer Firmware-Consent-Entscheidung.
+QEMU-Vulkan bleibt davon unabhängig über **virtio-gpu/venus** beweisbar.
+
+
 
 | Station | Im QEMU beweisbar? | Beweismittel |
 |---|---|---|
