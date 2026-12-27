@@ -1,8 +1,9 @@
 //! Ross-Anker-Verwaltung (M21, S-10) — Vertrauen ist eine Tafel, keine Person.
 //!
-//! Seit M13 gilt auf einem Ross-Gerät genau **ein** eingebrannter Verlags-
-//! schlüssel (`VERLAG_ANKER`). Das hängt ein Open-Source-Projekt an eine
-//! Person. Dieser Crate löst die Wurzel ab in die in [`docs/39`]
+//! Seit M13 galt auf einem Ross-Gerät genau **ein** eingebrannter Verlags-
+//! schlüssel (`VERLAG_ANKER`); seit M21-2 ist die eingebrannte Wurzel eine
+//! **Starttafel**, die diesen Schlüssel als `update`-Anker trägt. Gelöst wird
+//! die Einzelwurzel in die in [`docs/39`]
 //! (`docs/39-m21-anker-tafel-und-pruefer-nachweis.md`) beschriebenen Teile:
 //!
 //! - [`tafel`] — die **Anker-Tafel**: eine zweckgebundene, fortlaufend

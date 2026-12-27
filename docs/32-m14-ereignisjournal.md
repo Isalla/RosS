@@ -100,7 +100,8 @@ S-Pakete einspeisen.
   passender Seriennummer nie zum Exportziel (`rollenkarte`-Prüfung,
   fail-closed); ohne Medium bleibt der Boot-Ende-Schritt stumm (keine neuen
   Marker, Boot bleibt Byte für Byte wie vorher). Der Anlagen-Anker ist ein
-  **eigenes** Schlüsselpaar — der Verlags-Anker aus M13/Update (`VERLAG_ANKER`)
+  **eigenes** Schlüsselpaar — der Verlags-Anker aus M13/Update (seit M21-2
+  der `update`-Anker der eingebrannten `STARTTAFEL`)
   wird bewusst **nicht** zweckentfremdet (§17: Zweck ≠ Recht).
 - **Offener Punkt — Schlüsselverwahrung (nicht als erledigt ausgebucht):** der
   Anlagen-Saame (`akte::BEWEIS_GEHEIM_ANLAGE`) ist eine **Platzhalter-Konstante

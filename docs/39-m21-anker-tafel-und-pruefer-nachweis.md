@@ -12,14 +12,16 @@ Tafel ist.
 
 ## Warum jetzt (der Befund)
 
-RosS ist Open Source — aber die Vertrauenswurzel ist heute eine **einzelne
-Person**:
+RosS ist Open Source — aber die Vertrauenswurzel war zur Zeit dieses Entwurfs
+eine **einzelne Person**:
 
 ```
 kernel/src/main.rs   VERLAG_ANKER: [u8; 32]   ← eine eingebrannte Konstante
                      PublicKey::try_from(&VERLAG_ANKER[..])
                      Paket-Signatur gegen fremden Schlüssel ⇒ „Depot abgewiesen — KeinVerlag"
 ```
+> Seit M21-2-A ist diese Wurzel die eingebrannte `STARTTAFEL` (ROSTAF, seq 1):
+> der Verlagsanker steht als `update`-Anker darauf, der Schlüssel ist unverändert.
 
 Andere Teams *können* heute schon bauen und signieren (`mkpaket.py` akzeptiert
 jeden Secret) — ihr Paket gilt auf keinem RosS-Gerät. Das Projekt hinge an
@@ -135,7 +137,8 @@ M14-3 bleibt davon unberührt: Export ist **Beweis**, nicht **Zulassung**.
 | Paket | Inhalt | Abnahme | Stand |
 |---|---|---|---|
 | **M21-1** · **Host-Kern** | neuer Crate `rossanker` (`no_std`, `forbid(unsafe_code)`, nur `rosslib`, kein I/O): **`tafel`** — ROSTAF-Format (Kopf mit `seq`/Quorum, zweckgebundene Einträge mit Frist und Flag-Bits, Signatur-Sektion), Parser `lese_tafel` streng fail-closed (fremde Magie/Fassung, Kürzung, Restbytes, unbekannte Kennung/Bits, Duplikate, toter Briefwechsel `N > M` ⇒ Formatfehler); Geltung getrennt davon: `genesis_pruefen` (gegen eingebrannte Startliste, `seq` muss 1 sein) und `tausch_pruefen` (nur Signaturen quorumfähiger, nicht gesperrter `tafel`-Anker der **alten** Tafel, Schwelle `alt.quorum()` — die neue senkt sich nicht selbst); unechte Signatur ⇒ benannter `SignaturFalsch(j)`, nie verpuffendes „zu wenige”. **`urkunde`** — ROSPRV-Urkunde (144 B: Paket-Digest, Prüfzweck, Zeitstempel, Prüfer-Schlüssel, Ed25519 über Marker ‖ Felder); `pruefen` in beweisender Reihenfolge (Bindung → Echtheit → Autoren-Ausschluss → Grundlage Zweck `pruefung`/Sperre/Frist); `zaehle_pruefen` zählt unabhängig (Duplikat ⇒ `Doppeleintrag`, jede Absage nennt Grund und Index). Fristen **nur** bei mitgegebener echter Zeit (`Option<u64>` — Ross hat keine vertrauenswürdige Uhr) | **Host-Unit-Tests (20 grün):** 3 von 5 gilt / 2 von 5 abgelehnt; fremder Unterzeichner unterschreibt echt, zählt aber nicht; `seq`-Rücklauf benannt; Wechsel nimmt neuen Anker auf; Quorum senkt sich nicht selbst; Gesperrter zählt nicht; gekippeltes Signatur-Byte ⇒ `SignaturFalsch(2)`; Urkunden: Zweck/Digest-Bindung, Autor ≠ Prüfer, Fremd/Gesperrt/ZweckFehlt je benannt, Zeitstempel-Tausch bricht Signatur, Digest-Tausch bricht Signatur **und** Bindung; Format-Grenzen (Kürzung, Rest, Magie, Kennung, Bits, Duplikat, Frist `ab ≥ bis`) ⇒ Ablehnung. Clippy Host **und** UEFI `-D warnings` clean; UEFI-Build läuft (`no_std`-fähig bewiesen); Workspace-Tests grün; rustfmt clean | ✅ |
-| **M21-2** · **Kernel-Pforte + QEMU** | Starttafel im Kernel-Vertrauensroot (Austausch von `VERLAG_ANKER` als **einzige** Wurzel, TOFU-Betreiber-Anker nach S-5), Pforten-Prüfung gegen Tafel + Urkunden-Zählung, Journal-Satz bei jeder Zulassung/Absage | QEMU-Doppelboot wie M14-3 (fremder Anker + zwei echte Urkunden ⇒ Einlass; ein Prüfer fehlt / widerrufen ⇒ benannte Absage + Journal-Satz; defekte Starttafel ⇒ nichts Fremdes startet) | ⬜ |
+| **M21-2-A** · **Starttafel als Root** | eingebrannte `STARTTAFEL` (ROSTAF seq 1) ersetzt `VERLAG_ANKER` als **einzige** Wurzel: `update`-Anker = Verlagschlüssel (unverändert), `tafel`-Anker = Verwaltung (Platzhalter-Saame, s. offene Punkte); Verifizierer und Verlegerliste tafel-getrieben, Absagen benannt (§17) | Unit: `rossanker/tests/starttafel.rs` (Wurzel fest verglichen, Zweckbindung, Wechsel braucht Verwaltungssignatur); QEMU: `journal-qemu.sh` + `akte-qemu.sh` grün — fremd-signiertes Depot bleibt abgewiesen, Verkettung ok, seq-Folge über Boot 2 bewiesen | ✅ |
+| **M21-2-B** · **Wechsel-Pforte + QEMU** | TOFU-Betreiber-Anker nach S-5, Pforten-Prüfung gegen Tafel + Urkunden-Zählung, Journal-Satz bei jeder Zulassung/Absage | QEMU-Doppelboot wie M14-3 (fremder Anker + zwei echte Urkunden ⇒ Einlass; ein Prüfer fehlt / widerrufen ⇒ benannte Absage + Journal-Satz; defekte Starttafel ⇒ nichts Fremdes startet) | ⬜ |
 
 ## Offene Punkte (nicht als erledigt ausgebucht)
 

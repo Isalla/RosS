@@ -305,8 +305,10 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   → [`docs/32`](32-m14-ereignisjournal.md).
 - **M21 — Anker-Tafel & Prüfer-Nachweis (S-10)** *(aktuelle Software-Baustelle —
   **vor** M15 vorgezogen, weil M15s Allowliste **diese** Tafel ist;
-  M21-1 Host-Kern `rossanker` gebaut und host-geprüft, Kernel-Pforte +
-  QEMU-Abnahme = M21-2)*: löst den einzelnen Verlegerschlüssel
+  M21-1 Host-Kern `rossanker` gebaut und host-geprüft; M21-2-A: eingebrannte
+  `STARTTAFEL` ist seitdem das Kernel-Vertrauensroot (Verlagsanker unverändert
+  als `update`-Eintrag, QEMU-Regressionen grün); Pforte + QEMU-Doppelboot =
+  M21-2-B)*: löst den einzelnen Verlegerschlüssel
   durch eine **zweckgebundene Anker-Tafel** (update · modul · akte · pruefung ·
   tafel), Änderungen nur mit **Quorum N von M**, Widerruf über die Sperrliste;
   Pakete tragen **Prüfer-Unterschriften als Urkunden** (Autor zählt nicht als

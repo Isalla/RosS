@@ -3672,27 +3672,82 @@ mod efi {
             }
         }
 
-        /// Der Vertrauensanker der A/B-Bahn: der Public-Key des RosS-Verlegers
-        /// (Ed25519), mit dem `scripts/mkupdate.py`/`mkpaket.py` die Depot- und
-        /// Paket-Fixtures signieren — dieselbe Wurzel wie die Goldbild-Tests.
-        /// Fail-closed: nur dieser Schluessel beglaubigt (Pruefung != Beglaubigung,
-        /// §13-Tor M13 Punkt 5); ein Unbekannt-Schluessel mit gueltiger Signatur
-        /// faellt durch den Anker, nicht durch die Krypto allein.
-        pub(super) const VERLAG_ANKER: [u8; 32] = [
-            0xc5, 0x2a, 0x7d, 0x6f, 0x85, 0x05, 0x65, 0xf8, 0xc8, 0x2e, 0x17, 0xa4, 0xb7, 0x6c,
-            0xd4, 0xcd, 0x0f, 0x59, 0x99, 0x2f, 0xc2, 0x24, 0x5d, 0x6d, 0x00, 0x81, 0xc9, 0x7a,
-            0x04, 0x2c, 0x68, 0xec,
-        ];
+        /// Die Vertrauenswurzel der A/B-Bahn (M21-2, S-10): die **Starttafel**
+        /// (ROSTAF, seq 1) — nicht mehr ein einzelner Schlüssel als Konstante.
+        /// Eingebettet ist genau die Datei, die `rossanker/tests/starttafel.rs`
+        /// prüft: sie trägt den Verlagsanker aus M13 als `update`-Anker
+        /// (Schlüssel unverändert — die Wurzel wird Tafel, das Vertrauen wird
+        /// nicht stillschweigend neu gesetzt) und einen `tafel`-Verwaltungs-
+        /// anker (Platzhalter-Saame bis zur besprochenen Besetzung, docs/39,
+        /// offener Punkt 1). Fail-closed: unlesbare Tafel oder kein gültiger
+        /// `update`-Anker ⇒ niemand wird beglaubigt (Prüfung != Beglaubigung,
+        /// §13-Tor M13 Punkt 5); ein Unbekannt-Schluessel mit gültiger
+        /// Signatur fällt durch die Tafel, nicht durch die Krypto allein.
+        pub(super) const STARTTAFEL: &[u8] =
+            include_bytes!("../../rossanker/fixtures/starttafel.bin");
+
+        /// Alle gültigen `update`-Anker der Starttafel — oder benannt der
+        /// Grund, warum keiner da ist. Gesperrte Einträge zählen nie mit.
+        pub(super) fn update_anker(
+        ) -> Result<alloc::vec::Vec<[u8; 32]>, rossanker::tafel::Tafelfehler> {
+            let t = rossanker::tafel::lese_tafel(STARTTAFEL)?;
+            Ok(t.eintraege()
+                .filter(|e| e.zweck == rossanker::Zweck::Update && e.ist_gueltig(None))
+                .map(|e| *e.schluessel)
+                .collect())
+        }
 
         /// Der Verifizierer der echten Kette: verlangt beglaubigten Schluessel
-        /// UND echte Ed25519-Signatur. `Digest` ist SHA-256 (`Sha256Digester`).
+        /// (einer, der auf der Tafel gültig als `update`-Anker steht) UND echte
+        /// Ed25519-Signatur. `Digest` ist SHA-256 (`Sha256Digester`).
         pub(super) fn vertrauens_verifizierer() -> BeglaubigterVerifizierer {
-            // try_from scheitert nur an laenge/Kanonizitaet; der Anker ist ein
-            // echter Public-Key, also fail-safe auf einen leeren Anker (niemand
-            // wird beglaubigt), falls die Konstante je verstuemmelt waere.
-            match rosslib::ed25519::PublicKey::try_from(&VERLAG_ANKER[..]) {
-                Ok(schluessel) => BeglaubigterVerifizierer::ein_verleger(schluessel),
-                Err(_) => BeglaubigterVerifizierer::neu(alloc::vec::Vec::new()),
+            match update_anker() {
+                Ok(anker) => BeglaubigterVerifizierer::neu(anker),
+                Err(_) => {
+                    uefi::println!(
+                        "Anker-Tafel: Starttafel unlesbar — niemand beglaubigt (fail-closed)."
+                    );
+                    BeglaubigterVerifizierer::neu(alloc::vec::Vec::new())
+                }
+            }
+        }
+
+        /// Warum scheiterte die Signaturprüfung? Benannt (§17: nicht alles
+        /// ist „Signatur”). Der eingebettete Schlüssel wird nur **berichtet**
+        /// — aus einem abgewiesenen Paket fließt keinerlei Vertrauen.
+        fn signatur_absage(paket: &[u8]) -> String {
+            let inhalt = match Package::inspect(paket) {
+                Ok(i) => i,
+                Err(_) => return String::from("Signaturblock unlesbar"),
+            };
+            let b = &inhalt.sig_block;
+            if b.len() < 2 {
+                return String::from("Signaturblock zu kurz");
+            }
+            let idlen = u16::from_le_bytes([b[0], b[1]]) as usize;
+            let Some(kid) = b.get(2..2 + idlen) else {
+                return String::from("Schlüsselkennung abgeschnitten");
+            };
+            let Ok(k32) = <[u8; 32]>::try_from(kid) else {
+                return alloc::format!(
+                    "Signaturschluessel fremde Laenge ({} B) — nicht auf der Tafel",
+                    kid.len()
+                );
+            };
+            match rossanker::tafel::lese_tafel(STARTTAFEL) {
+                Err(_) => String::from("Starttafel unlesbar — niemand beglaubigt"),
+                Ok(t) => {
+                    let eintrag = t.findet(&k32);
+                    if eintrag
+                        .is_some_and(|e| e.zweck == rossanker::Zweck::Update && e.ist_gueltig(None))
+                    {
+                        String::from("Signatur passt nicht zum Anker")
+                    } else if eintrag.is_some() {
+                        String::from("Anker steht auf der Tafel, doch nicht für update gültig")
+                    } else {
+                        String::from("Signaturschluessel nicht auf der Tafel")
+                    }
+                }
             }
         }
 
@@ -3748,7 +3803,8 @@ mod efi {
             }
             let verifizierer = vertrauens_verifizierer();
             if Package::verify_signature(paket, &verifizierer, &Sha256Digester).is_err() {
-                uefi::println!("NVMe ({vid}): A/B-Depot: Signatur verworfen — Paket ignoriert.");
+                let grund = signatur_absage(paket);
+                uefi::println!("NVMe ({vid}): A/B-Depot: {grund} — Paket ignoriert.");
                 return;
             }
             let Ok(inhalt) = Package::inspect(paket) else {
@@ -7350,15 +7406,36 @@ mod efi {
         /// Erststart-Waechter davor und dahinter.
         pub fn paket_nachweis(st: &mut SystemTable<Boot>, sperren: &rossrecovery::Sperren) {
             let mut v = Verwaltung::neu();
-            // Der Verlag ist seit M13 durch seinen echten Public-Key beglaubigt
-            // (nicht mehr der Toy-Schluessel "verlag-1"); der Anker-Verifizierer
-            // verlangt denselben Schluessel plus echte Ed25519-Signatur.
-            if v.verleger
-                .aufnehmen(&super::nvme::VERLAG_ANKER, "Ross-Werkstatt")
-                .is_err()
-            {
-                uefi::println!("Paket: Verlegerliste ablehnend — Paketverwaltung ruht.");
-                return;
+            // Die Verlegerliste kommt seit M21-2 aus der **Starttafel** (S-10):
+            // jeder gültige `update`-Anker der Tafel wird aufgenommen; die
+            // Kette verlangt später denselben Schlüssel plus echte Signatur.
+            // Fail-closed: unlesbare Tafel oder leere Liste ⇒ Verwaltung ruht.
+            match super::nvme::update_anker() {
+                Ok(anker) => {
+                    if anker.is_empty() {
+                        uefi::println!(
+                            "Paket: Starttafel ohne gültigen update-Anker — Paketverwaltung ruht."
+                        );
+                        return;
+                    }
+                    for (i, k) in anker.iter().enumerate() {
+                        if v.verleger
+                            .aufnehmen(&k[..], &format!("Starttafel {i}"))
+                            .is_err()
+                        {
+                            uefi::println!(
+                                "Paket: Verlegerliste ablehnend — Paketverwaltung ruht."
+                            );
+                            return;
+                        }
+                    }
+                }
+                Err(_) => {
+                    uefi::println!(
+                        "Paket: Starttafel unlesbar — Paketverwaltung ruht (fail-closed)."
+                    );
+                    return;
+                }
             }
             let anker = super::nvme::vertrauens_verifizierer();
             let funde = platten_bytes(st.boot_services(), sperren);
