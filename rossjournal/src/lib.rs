@@ -36,6 +36,7 @@ pub use satz::{
 };
 
 pub mod ablage;
+pub mod akte;
 pub mod einspeis;
 
 /// Der vertraute Kopf einer Kette: letzte Folge-Nummer und ihr Fort.
@@ -120,6 +121,29 @@ impl Journal {
             saetze: Vec::new(),
             verlorener_vor: None,
             gesamt: 0,
+        }
+    }
+
+    /// (crate-intern) Baut ein Journal aus einem rohen Satzfenster **ohne** die
+    /// Kette zu prüfen oder zu verkürzen — nur für die Akten-Verifikation
+    /// ([`akte`]). Die Scheiben-Lader [`Journal::lade`] / [`Journal::lade_fenster`]
+    /// schneiden fail-closed hinter einem Bruch ab und lassen ihn damit
+    /// unauffällig werden; die Aktenprüfung dagegen muss einen manipulierten
+    /// Eintrag **benennen**. Deshalb nimmt dieser Konstruktor jeden Satz, der
+    /// strukturell lesbar ist (auch mit falsch gespeichertem Fort), und überlässt
+    /// es [`Journal::pruefen`], die Bruchstelle zu melden.
+    pub(crate) fn aus_rohem_fenster(saetze: Vec<Satz>) -> Journal {
+        // Beginnt das Fenster nicht an der Genesis, ist der Vorgänger aus dem
+        // Ring gefallen — als Anker vermerken, damit die innere Kette nicht als
+        // Bruch fehlgelesen wird (wie [`Journal::lade_fenster`]).
+        let verlorener_vor = saetze.first().filter(|s| s.seq != 0).map(|s| s.vor);
+        let gesamt = saetze.last().map(|s| s.seq.saturating_add(1)).unwrap_or(0);
+        let kapazitaet = saetze.len();
+        Journal {
+            kapazitaet,
+            saetze,
+            verlorener_vor,
+            gesamt,
         }
     }
 
