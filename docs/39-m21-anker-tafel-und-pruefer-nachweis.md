@@ -102,6 +102,51 @@ Zeitstempel-Ehrlichkeit: Ross hat **keine vertrauenswürdige Uhr**; der
 Zeitstempel in einer Urkunde ist eine **Behauptung des Prüfers**, kein Beweis.
 Der Beweis ist das Tripel *(Schlüssel, Digest, Signatur)*.
 
+## Der Stand auf der Scheibe (M21-2-B) — Wechsel nur auf Befehl
+
+Die aktive Tafel liegt **persistiert auf der State-Partition, direkt neben dem
+Journal** (Abstand 36 LBA, also hinter dem Journal-Ring); ihr
+**Anti-Rollback-Boden** liegt bei Abstand 68. Beide Gebiete und den Kandidaten
+des Wechselmediums beschreibt ein einziger Rahmen-Codec in
+`rossanker::datei`: 20 Byte Kopf (`Magie | Fassung 1 | seq | Leiblänge`), Leib =
+die ROSTAF-Tafel, die Magie nennt den Zweck des Rahmens.
+
+| Rahmen | Magie | Ort | Inhalt |
+|---|---|---|---|
+| Kandidat | `ROSSAFK1` | Wechselmedium, LBA 2048 (nackt, kein Dateisystem) | Tafel + Wechsel-Signaturen |
+| Stand | `ROSSAFV1` | State-Partition, Abstand 36 | die zuletzt **befohlene** Tafel |
+| Boden | `ROSSAFB1` | State-Partition, Abstand 68 | Leib-Byte `0xA1` + seq (kein Rahmen) |
+
+Die Regeln, und nur diese:
+
+- **Stand laden** (`tafel_stand_laden`): erst der Boden, dann der Stand. Kein
+  Stand, aber ein gemerkter Boden ⇒ **Stand unlesbar** — der Rückbau wird nicht
+  durch stillschweigendes Wegwerfen belohnt, die Starttafel gilt in diesem Fall
+  ausdrücklich **nicht** weiter. Kein Stand und kein Boden ⇒ die eingebrannte
+  Starttafel gilt weiter (Erstinstallation). Stand-`seq` unter dem gemerkten
+  Boden ⇒ verworfen.
+- **Pforte** (`tafel_pforte`): nur wenn ein Kandidat lesbar ist und **gegen die
+  aktive (alte) Tafel** gilt (`tausch_pruefen`, Schwelle = Quorum der alten
+  Tafel), fragt die Konsole — `Taste T fuer Wechsel`. Kein Tastendruck ⇒
+  Wechsel unterbleibt und das Wechselmedium bleibt **unbeschrieben** (S-5:
+  Schweigen ist kein Befehl). Jeder Fehlweg (fremde Magie, zu lang, Leib fehlt,
+  Quorum verfehlt, eigene Wurzel unwirksam) ist benannt und steht im Journal
+  (S-3).
+- **Vollzug** (`wechsel_vollziehen`): Stand schreiben → zurücklesen → **Boden
+  merken** (der höhere von gemerktem und neuem seq) → Journal-Satz
+  `gewechselt seq A -> B`. Ein Kandidat, dessen seq nicht über der aktiven
+  Tafel liegt, wird als Wiederholung abgelehnt — ein liegengebliebenes Medium
+  wechselt nie zweimal.
+- **Wurzellose Wurzel**: ist die aktive Tafel unwirksam, bürgt **niemand**:
+  Absagen bleiben benannt, die Paketverwaltung ruht, und die Pforte handelt
+  nicht mehr (`Wechsel nicht möglich (Rescue)`) — sonst baute der Rückbau sich
+  selbst ein neues Vertrauen.
+- **Zweckbindung der Absage** (§17): die Signatur-Stufe unterscheidet jetzt
+  „Signatur passt nicht zum Anker”, „Anker gilt als modul, doch nicht als
+  update — er buergt nicht”, „Anker auf der Tafel, doch nicht gültig (Frist
+  oder Sperre)” und „Signaturschluessel nicht auf der Tafel”. Das A/B-Depot
+  verlangt den `update`-Anker, die Modul-Sonde `update` **oder** `modul`.
+
 ## Nutzer-Souveränität (S-5) — niemand importiert still Vertrauen
 
 Der Betreiber eines Geräts kann **eigene Anker** setzen (TOFU wie bei SSH):
@@ -127,10 +172,15 @@ M14-3 bleibt davon unberührt: Export ist **Beweis**, nicht **Zulassung**.
   alte `seq` ⇒ abgelehnt; gesperrter Anker ⇒ abgelehnt und genannt;
   Urkunden-Prüfung: Digest-Abweichung, Prüfer == Autor, fremder Zweck ⇒ je
   benannter Grund.
-- **QEMU-Boot (Doppelboot wie M14-3):** Paket von **fremdem Team-Anker**
-  signiert, mit zwei echten Prüfer-Urkunden ⇒ Pforte lässt zu; ein Prüfer
-  fehlt / Schlüssel widerrufen ⇒ Absage benennt den Grund und **schreibt
-  Journal-Satz**. Starttafel defekt ⇒ nichts Fremdes startet (fail-closed).
+- **QEMU-Boot (M21-2-B, bewiesen):** Kandidat liegt bereit, keine Taste ⇒
+  Wechsel unterbleibt, Wechselmedium bytegleich; Taste `T` ⇒ Wechsel auf seq 2,
+  Boden gemerkt, **dasselbe** Paket-Bytes gilt; nächster Boot ⇒ Stand von der
+  Scheibe, Wiederholung abgelehnt; Stand gelöscht bei gemerktem Boden ⇒
+  niemand beglaubigt (fail-closed, Rescue).
+- **QEMU-Boot (M21-2-C, offen):** Paket von **fremdem Team-Anker** signiert mit
+  zwei echten Prüfer-**Urkunden** ⇒ Pforte lässt zu; ein Prüfer fehlt /
+  Schlüssel widerrufen ⇒ Absage benennt den Grund und **schreibt Journal-Satz**
+  (dazu fehlt die Urkunden-Zählung in der Pforte, siehe offene Punkte).
 
 ## Stand — Meilensteinarbeit
 
@@ -138,7 +188,7 @@ M14-3 bleibt davon unberührt: Export ist **Beweis**, nicht **Zulassung**.
 |---|---|---|---|
 | **M21-1** · **Host-Kern** | neuer Crate `rossanker` (`no_std`, `forbid(unsafe_code)`, nur `rosslib`, kein I/O): **`tafel`** — ROSTAF-Format (Kopf mit `seq`/Quorum, zweckgebundene Einträge mit Frist und Flag-Bits, Signatur-Sektion), Parser `lese_tafel` streng fail-closed (fremde Magie/Fassung, Kürzung, Restbytes, unbekannte Kennung/Bits, Duplikate, toter Briefwechsel `N > M` ⇒ Formatfehler); Geltung getrennt davon: `genesis_pruefen` (gegen eingebrannte Startliste, `seq` muss 1 sein) und `tausch_pruefen` (nur Signaturen quorumfähiger, nicht gesperrter `tafel`-Anker der **alten** Tafel, Schwelle `alt.quorum()` — die neue senkt sich nicht selbst); unechte Signatur ⇒ benannter `SignaturFalsch(j)`, nie verpuffendes „zu wenige”. **`urkunde`** — ROSPRV-Urkunde (144 B: Paket-Digest, Prüfzweck, Zeitstempel, Prüfer-Schlüssel, Ed25519 über Marker ‖ Felder); `pruefen` in beweisender Reihenfolge (Bindung → Echtheit → Autoren-Ausschluss → Grundlage Zweck `pruefung`/Sperre/Frist); `zaehle_pruefen` zählt unabhängig (Duplikat ⇒ `Doppeleintrag`, jede Absage nennt Grund und Index). Fristen **nur** bei mitgegebener echter Zeit (`Option<u64>` — Ross hat keine vertrauenswürdige Uhr) | **Host-Unit-Tests (20 grün):** 3 von 5 gilt / 2 von 5 abgelehnt; fremder Unterzeichner unterschreibt echt, zählt aber nicht; `seq`-Rücklauf benannt; Wechsel nimmt neuen Anker auf; Quorum senkt sich nicht selbst; Gesperrter zählt nicht; gekippeltes Signatur-Byte ⇒ `SignaturFalsch(2)`; Urkunden: Zweck/Digest-Bindung, Autor ≠ Prüfer, Fremd/Gesperrt/ZweckFehlt je benannt, Zeitstempel-Tausch bricht Signatur, Digest-Tausch bricht Signatur **und** Bindung; Format-Grenzen (Kürzung, Rest, Magie, Kennung, Bits, Duplikat, Frist `ab ≥ bis`) ⇒ Ablehnung. Clippy Host **und** UEFI `-D warnings` clean; UEFI-Build läuft (`no_std`-fähig bewiesen); Workspace-Tests grün; rustfmt clean | ✅ |
 | **M21-2-A** · **Starttafel als Root** | eingebrannte `STARTTAFEL` (ROSTAF seq 1) ersetzt `VERLAG_ANKER` als **einzige** Wurzel: `update`-Anker = Verlagschlüssel (unverändert), `tafel`-Anker = Verwaltung (Platzhalter-Saame, s. offene Punkte); Verifizierer und Verlegerliste tafel-getrieben, Absagen benannt (§17) | Unit: `rossanker/tests/starttafel.rs` (Wurzel fest verglichen, Zweckbindung, Wechsel braucht Verwaltungssignatur); QEMU: `journal-qemu.sh` + `akte-qemu.sh` grün — fremd-signiertes Depot bleibt abgewiesen, Verkettung ok, seq-Folge über Boot 2 bewiesen | ✅ |
-| **M21-2-B** · **Wechsel-Pforte + QEMU** | TOFU-Betreiber-Anker nach S-5, Pforten-Prüfung gegen Tafel + Urkunden-Zählung, Journal-Satz bei jeder Zulassung/Absage | QEMU-Doppelboot wie M14-3 (fremder Anker + zwei echte Urkunden ⇒ Einlass; ein Prüfer fehlt / widerrufen ⇒ benannte Absage + Journal-Satz; defekte Starttafel ⇒ nichts Fremdes startet) | ⬜ |
+| **M21-2-B** · **Wechsel-Pforte + QEMU** | persistierter Tafel-**Stand** (`ROSSAFV1`, State-Partition Abstand 36) und **Anti-Rollback-Boden** (`ROSSAFB1`, Abstand 68) im gemeinsamen Rahmen-Codec `rossanker::datei`; Boot-Reihenfolge Boden → Stand → Pforte; **Kandidat** (`ROSSAFK1`) nackt auf dem Wechselmedium bei LBA 2048, geprüft **gegen die alte Tafel**; Wechsel nur auf echten Tastendruck `T`, Vollzug = schreiben + rücklesen + Boden merken + Journal-Satz; Stand-`seq` unter dem Boden ⇒ verworfen, Stand fehlt bei gemerktem Boden ⇒ niemand beglaubigt (kein Rückfall auf die Starttafel); Pforte ruht bei wurzelloser Wurzel (Rescue); Signatur-Absagen nach Pflicht benannt (§17: `update` fürs Depot, `update`/`modul` für Modul-Sonde) | QEMU-Vierfachstart unter KVM (`scripts/tafel-qemu.sh`, Bilder bleiben zwischen den Läufen erhalten): **Lauf 1** Kandidat seq 2 liegt, keine Taste ⇒ „keine Taste — Wechsel unterbleibt”, Wechselmedium per SHA-256 bytegleich, Fremd-Paket benannt abgewiesen („Signaturschluessel nicht auf der Tafel”); **Lauf 2** Taste `T` per QMP ⇒ „gewechselt seq 1 -> 2”, „gesichert”, Boden gemerkt, **dasselbe Fremd-Paket** (Saame „Ross M21 Fremdanker Probe”, `c6950869…`) jetzt angenommen; **Stand-Prüfung** mit derselben Lesebahn (`kernel/examples/tafel_stand.rs`): seq 2, drei Anker, Boden seq 2 und Journal-Satz „Anker-Tafel: gewechselt seq 1 -> 2” (S-3); **Lauf 3** ohne Befehl ⇒ „Stand von der Scheibe — seq 2”, liegengebliebener Kandidat als Wiederholung abgelehnt, Fremd-Paket gilt weiter; **Lauf 4** Stand-Gebiet gelöscht, Boden erhalten ⇒ „Tafelstand fehlt, Boden merkt seq 2 — niemand beglaubigt (fail-closed)”, Pforte ruht, Paketverwaltung ruht. Dazu 24 Unit-Tests des Rahmen-Codecs (`rossanker::datei`), Host-Prüfer `tafel_pruefen.rs`, Fremd-Saame in `scripts/mkpaket.py`/`mkbtrfs.py --fremdpaket`; Regressionen `journal-qemu.sh` und `akte-qemu.sh` grün; Workspace-Tests und Clippy (Host **und** UEFI) `-D warnings` clean, rustfmt clean | ✅ |
 
 ## Offene Punkte (nicht als erledigt ausgebucht)
 
@@ -146,7 +196,9 @@ M14-3 bleibt davon unberührt: Export ist **Beweis**, nicht **Zulassung**.
    ihr Saamen verwahrt (Offline-Saamen, Papier-Fingerabdruck)?
 2. **Quorum-Zahlen** je Zweck (3/5-Vorschlag nur für `tafel`).
 3. **Zählregel der Zulassung** (wie viele `pruefung`-Urkunden je Paketklasse)
-   — gehört in die M15-Pforte.
+   — gehört in die M15-Pforte und ist **M21-2-C** vorgemerkt: die Pforte von
+   M21-2-B prüft Anker und Signatur, zählt aber **noch keine Urkunden**; die
+   Zählbaustein-Funktion `zaehle_pruefen` liegt seit M21-1 im Host-Kern.
 4. Der **Platzhalter-Anlagen-Saame** aus M14-3 (`BEWEIS_GEHEIM_ANLAGE`) wird
    von M21 abgelöst: `akte`-Anker kommen dann **aus der Tafel**, nicht aus
    Quelltext-Konstanten.

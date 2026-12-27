@@ -21,7 +21,8 @@ Layout (alles SINGLE, ein Geraet, CRC32C, unkomprimiert):
 Deterministisch: feste Ids, Zeiten null, keine Zufallszahlen — dasselbe
 Skript baut bei jedem Aufruf bytegleich dasselbe Bild.
 
-Nutzung:  python3 scripts/mkbtrfs.py [--v2] [--login <login.wav>] [--pakete] [<out.img>]
+Nutzung:  python3 scripts/mkbtrfs.py [--v2] [--login <login.wav>] [--pakete]
+          [--fremdpaket] [<out.img>]
 (Default: .tools/boot/btrfs.img)
 
 Mit --login wandert eine echte WAV-Datei (PCM, Ross' login.wav von M3-7)
@@ -49,6 +50,9 @@ if "--login" in ARGE:
 # M3-9c: --pakete betaettet die Modulpakete-Ablage /Pakete ein (Inodes
 # 266-268, inline). Nur die Login-Platte der Pruefung braucht sie; Gold-
 # und V2-Bilder bleiben byte-fuer-byte die alten.
+FREMDEPAKET = "--fremdpaket" in ARGE
+if FREMDEPAKET:
+    ARGE.remove("--fremdpaket")
 PAKETE = "--pakete" in ARGE
 if PAKETE:
     ARGE.remove("--pakete")
@@ -422,17 +426,18 @@ if LOGIN is not None:
         ]
     )
 
-if PAKETE:
-    # M3-9c: die Ablage /Pakete — zwei signierte Modulpakete aus
-    # scripts/mkpaket.py (Zweit-Implementierung des RPP1-Layouts). Das
-    # Kernel-Andock (mod pakete) liest sie ueber rossbtrfs und gibt sie
-    # an die rosspaket-Aufnahme weiter; der Host-Test
-    # rosspaket/tests/paket_bild.haelt diese Bytes an die Kette.
-    # Inodes 266-268: 265 gehoert der login.wav, wenn beide Flaggen stehen.
+if PAKETE or FREMDEPAKET:
+    # M3-9c: die Ablage /Pakete — signierte Modulpakete aus scripts/mkpaket.py
+    # (Zweit-Implementierung des RPP1-Layouts). Das Kernel-Andock (mod pakete)
+    # liest sie ueber rossbtrfs und gibt sie an die rosspaket-Aufnahme weiter;
+    # der Host-Test rosspaket/tests/paket_bild.haelt diese Bytes an die Kette.
+    # Inodes 266-269: 265 gehoert der login.wav, wenn beide Flaggen stehen.
+    import hashlib
+
     import mkpaket  # noqa: E402
 
-    SPIELE = mkpaket.modul_rpp("spiele.raider", "0.2.1", 11, "optional", ["display", "audio"])
-    WERKZEUG = mkpaket.modul_rpp("werkzeug.platte", "1.0.0", 4, "system")
+    # Der Ordner selbst — von beiden Flaggen gemeinsam benutzt. Mit --pakete
+    # sind die Verlagspakete drin, mit --fremdpaket das Fremdpaket (M21-2-B).
     fs_eintraege.extend(
         [
             ((256, T_DIR_ITEM, name_hash(b"Pakete")), dir_item(266, b"Pakete")),
@@ -440,26 +445,56 @@ if PAKETE:
             ((266, T_INODE, 0), inode(S_IFDIR | 0o755, 4096, 2)),
             ((266, T_DIR_ITEM, name_hash(b"..")), dir_item(256, b"..")),
             ((266, T_DIR_ITEM, name_hash(b".")), dir_item(266, b".")),
-            (
-                (266, T_DIR_ITEM, name_hash(b"spiele.raider.rpp")),
-                dir_item(267, b"spiele.raider.rpp"),
-            ),
-            (
-                (266, T_DIR_ITEM, name_hash(b"werkzeug.platte.rpp")),
-                dir_item(268, b"werkzeug.platte.rpp"),
-            ),
             ((266, T_DIR_INDEX, 1), dir_item(266, b".")),
             ((266, T_DIR_INDEX, 2), dir_item(256, b"..")),
-            ((266, T_DIR_INDEX, 3), dir_item(267, b"spiele.raider.rpp")),
-            ((266, T_DIR_INDEX, 4), dir_item(268, b"werkzeug.platte.rpp")),
-            ((267, T_INODE, 0), inode(S_IFREG | 0o644, len(SPIELE), 1)),
-            ((267, T_INODE_REF, 266), inode_ref(3, b"spiele.raider.rpp")),
-            ((267, T_EXTENT_DATA, 0), file_extent_inline(SPIELE)),
-            ((268, T_INODE, 0), inode(S_IFREG | 0o644, len(WERKZEUG), 1)),
-            ((268, T_INODE_REF, 266), inode_ref(4, b"werkzeug.platte.rpp")),
-            ((268, T_EXTENT_DATA, 0), file_extent_inline(WERKZEUG)),
         ]
     )
+
+    if PAKETE:
+        SPIELE = mkpaket.modul_rpp("spiele.raider", "0.2.1", 11, "optional", ["display", "audio"])
+        WERKZEUG = mkpaket.modul_rpp("werkzeug.platte", "1.0.0", 4, "system")
+        fs_eintraege.extend(
+            [
+                (
+                    (266, T_DIR_ITEM, name_hash(b"spiele.raider.rpp")),
+                    dir_item(267, b"spiele.raider.rpp"),
+                ),
+                (
+                    (266, T_DIR_ITEM, name_hash(b"werkzeug.platte.rpp")),
+                    dir_item(268, b"werkzeug.platte.rpp"),
+                ),
+                ((266, T_DIR_INDEX, 3), dir_item(267, b"spiele.raider.rpp")),
+                ((266, T_DIR_INDEX, 4), dir_item(268, b"werkzeug.platte.rpp")),
+                ((267, T_INODE, 0), inode(S_IFREG | 0o644, len(SPIELE), 1)),
+                ((267, T_INODE_REF, 266), inode_ref(3, b"spiele.raider.rpp")),
+                ((267, T_EXTENT_DATA, 0), file_extent_inline(SPIELE)),
+                ((268, T_INODE, 0), inode(S_IFREG | 0o644, len(WERKZEUG), 1)),
+                ((268, T_INODE_REF, 266), inode_ref(4, b"werkzeug.platte.rpp")),
+                ((268, T_EXTENT_DATA, 0), file_extent_inline(WERKZEUG)),
+            ]
+        )
+
+    if FREMDEPAKET:
+        # M21-2-B: ein Paket von FREMDER Hand — signiert mit dem dokumentierten
+        # Saamen "Ross M21 Fremdanker Probe" (dieselbe Ableitung wie
+        # `tafel_bauen --anker-text`). Vor dem Tafel-Wechsel weist die Kette es
+        # ab ("Schluessel nicht auf der Tafel"); ist der Fremd-Anker auf der
+        # Tafel, gilt dasselbe Byte. Inode 269, naechster Verzeichnis-Zeiger.
+        FREMDSAMEN = hashlib.sha256(b"Ross M21 Fremdanker Probe").digest()
+        FREMD_PAKET = mkpaket.modul_rpp("fremd.schub", "1.0.0", 7, "optional", samen=FREMDSAMEN)
+        zeiger = 5 if PAKETE else 3
+        fs_eintraege.extend(
+            [
+                (
+                    (266, T_DIR_ITEM, name_hash(b"fremd.schub.rpp")),
+                    dir_item(269, b"fremd.schub.rpp"),
+                ),
+                ((266, T_DIR_INDEX, zeiger), dir_item(269, b"fremd.schub.rpp")),
+                ((269, T_INODE, 0), inode(S_IFREG | 0o644, len(FREMD_PAKET), 1)),
+                ((269, T_INODE_REF, 266), inode_ref(zeiger, b"fremd.schub.rpp")),
+                ((269, T_EXTENT_DATA, 0), file_extent_inline(FREMD_PAKET)),
+            ]
+        )
 
 if MODELLE:
     # M4-6/M4-8: die Ablage /Modelle — ein volles Mini-GGUF (Fassung 3)

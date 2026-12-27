@@ -27,15 +27,24 @@ sich wie bei der Anschlagtafel (M3-7d): keine Leihgabe ueber die
 Warteschleife — jeder Befehl holt sich das Geraet neu, die Taste wird als
 Copy-Wert herausgenommen.
 
-## Die State-Partition traegt drei Saetze
+## Die State-Partition traegt mehrere Saetze
 
 | LBA (ab `state.first_lba`) | Inhalt | Urheber |
 |---|---|---|
 | 0 | Boot-Zustand (`OZT1`) | `rossblk::zustand` |
 | 1 | Kontentop (`KONT`) | `rossinstall::nutzer` |
 | 2 | Modulsperrliste (`SPER`) | `rossrecovery::sperren` |
+| 3 … 34 | Ereignisjournal (Ring, 64 × 256 B) | `rossjournal::ablage` |
+| 36 … 67 | Anker-Tafel-Stand (`ROSSAFV1`) | `rossanker::datei` (M21-2-B) |
+| 68 … 99 | Anti-Rollback-Boden der Tafel (`ROSSAFB1`) | `rossanker::datei` (M21-2-B) |
 
-Alle drei: Magie + Fassung + CRC ueber den Datensatz + Null-Reservat
+Die Grundzahlen 0 bis 2 sind vergeben und bleiben es: Journal wie Tafel
+schreiben fail-closed nur in ihrem eigenen Gebiet und nie unter ihre Grundzahl.
+Der Rescue **senkt keinen dieser Boeden** — auch nicht den Tafel-Boden: ist der
+Stand weg, obwohl der Boden eine hohere `seq` merkt, gilt die Tafel als
+unlesbar und niemand beglaubigt (docs/39, M21-2-B).
+
+Alle drei urprunglichen Saetze: Magie + Fassung + CRC ueber den Datensatz + Null-Reservat
 dahinter; Null heisst „kein Satz", Muell heisst Fehler — die gefaehrliche
 Antwort im Rescue waere eine falsche Entwarnung. Die Sperrliste haelt bis
 zu 8 Namen (`a-z 0-9 . _ -`, je 40 Byte), Doppelnamen lehnt der Leser ab.

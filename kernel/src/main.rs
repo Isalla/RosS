@@ -105,6 +105,14 @@ mod efi {
             }
         }
 
+        /// **M21-2:** meldet ein Tafel-Ereignis — vollzogener Wechsel oder
+        /// benannte Absage (S-3: jede Vertrauensänderung bleibt spürbar).
+        pub fn melde_tafel(grund: &str) {
+            if let Some(j) = zugriff() {
+                j.melde_tafel_wechsel(Quelle::RossAnker, grund.as_bytes(), None);
+            }
+        }
+
         /// **V7:** meldet einen Gast-Ausstieg, falls sein Grund ein Fund ist
         /// (EPT-Verletzung); jeder andere Grund schreibt nichts (§17).
         pub fn melde_gast(grund: u32, gast_gpe: u64) {
@@ -252,6 +260,19 @@ mod efi {
             }
         }
 
+        /// Das Journal-Gerät und den **Anfang** seiner State-Partition — für
+        /// das Tafel-Gebiet „direkt neben dem Journal“ (docs/39, M21-2-B).
+        /// Ohne Gerät in Dienst (kein NVMe, keine State-Rolle) ⇒ `None`.
+        pub fn tafel_scheibe() -> Option<(&'static mut dyn BlockDevice, u64)> {
+            unsafe {
+                let gerat = SCHEIBE?;
+                if BASIS_LBA <= JOURNAL_ABSTAND {
+                    return None; // kein Fenster geoeffnet — keine Basis zu haben
+                }
+                Some((&mut *gerat, BASIS_LBA - JOURNAL_ABSTAND))
+            }
+        }
+
         /// Kurzname einerfund-Art für den Serien-Report (reines ASCII).
         fn art_kurz(art: Art) -> &'static str {
             match art {
@@ -261,6 +282,7 @@ mod efi {
                 Art::LoeschMuster => "Loeschmuster",
                 Art::JournalNot => "JournalNot",
                 Art::Systemstart => "Systemstart",
+                Art::TafelWechsel => "Tafel",
                 _ => "Sonstiges",
             }
         }
@@ -357,7 +379,7 @@ mod efi {
 
         /// Pollt die Konsole bis `budget_ms` auf eine druckbare Taste (10-ms-
         /// Schritt wie an der Anschlagtafel). Keine Taste ⇒ `None` nach Frist.
-        fn taste_warten(st: &mut SystemTable<Boot>, budget_ms: u64) -> Option<char> {
+        pub fn taste_warten(st: &mut SystemTable<Boot>, budget_ms: u64) -> Option<char> {
             let mut verstrichen: u64 = 0;
             while verstrichen < budget_ms {
                 // Die Taste zuerst als Wert (Key ist Copy) — danach ist `st`
@@ -448,6 +470,14 @@ mod efi {
         // der rossnvme-Treiber den Controller selbst — Register, Ringe,
         // PRPs. Fund und Fehlschlag werden benannt; der Boot kippt nicht.
         nvme::nvme_suche(st.boot_services());
+        // M21-2-B: Die Vertrauenswurzel entscheidet, bevor das erste fremde
+        // Byte geprüft wird: Tafel-Stand von der State-Partition laden, dann
+        // die Wechsel-Pforte fragen (nur bei vorbereitetem Kandidaten auf dem
+        // Wechselmedium — nur Taste `T` wechselt), erst dann laufen die
+        // A/B-Bahnen gegen die so bestimmte aktive Wurzel.
+        nvme::tafel_stand_laden();
+        nvme::tafel_pforte(&mut st);
+        nvme::bahnen_abarbeiten();
         // Ross' eigener Audio-Weg (M2-14): HDA-Controller per PciIo suchen,
         // dann spricht der rosshda-Treiber Controller und Codec selbst —
         // Verb-Ring, Aufzaehlung, Wiedergabe-DMA. Fund wie Fehlschlag
@@ -3604,7 +3634,10 @@ mod efi {
             unsafe {
                 disks::platten_nennen(&*rohpunkt, "NVMe (eigen)");
                 schreibpfad_feuerprobe(&mut *rohpunkt, &vid);
-                a_b_bahn(&mut *rohpunkt, &vid);
+                // M21-2-B: die A/B-Bahn läuft nicht mehr hier — sie wartet,
+                // bis die **aktive** Tafel entschieden ist (Stand geladen,
+                // Wechsel gefragt). Bis dahin ist sie nur vorgemerkt.
+                bahn_merken(rohpunkt, vid.clone());
                 // M14-2: die Scheibe wird als Journal-Speicher in Dienst genommen
                 // (Vorläufer geladen, Gerät gemerkt) — ohne State-Rolle ein Ruheklang.
                 super::journal::biete_scheibe_an(&mut *rohpunkt, &vid);
@@ -3623,6 +3656,30 @@ mod efi {
                             "NVMe ({vid}): Akte-Medium erkannt — nacktes Medium gemerkt, geschrieben wird nur auf Befehl."
                         );
                     }
+                }
+            }
+        }
+
+        /// Die vorgemerkten A/B-Bahnen (Gerätezeiger + Name) — abgearbeitet
+        /// erst, wenn die Vertrauenswurzel dieses Boots feststeht (M21-2-B).
+        static mut BAHNEN: alloc::vec::Vec<(*mut NvmePlatte<'static>, String)> =
+            alloc::vec::Vec::new();
+
+        fn bahn_merken(punkt: *mut NvmePlatte<'static>, wer: String) {
+            unsafe {
+                let liste = core::ptr::addr_of_mut!(BAHNEN);
+                (*liste).push((punkt, wer));
+            }
+        }
+
+        /// Arbeitet alle vorgemerkten A/B-Bahnen ab — der Aufrufer ruft es
+        /// **nach** [`tafel_stand_laden`] und [`tafel_pforte`]: das Depot wird
+        /// gegen die aktive Wurzel geprüft, nicht gegen einen vergangenen Stand.
+        pub fn bahnen_abarbeiten() {
+            unsafe {
+                let liste = core::ptr::addr_of_mut!(BAHNEN);
+                for (punkt, wer) in (*liste).drain(..) {
+                    a_b_bahn(&mut *punkt, &wer);
                 }
             }
         }
@@ -3686,26 +3743,98 @@ mod efi {
         pub(super) const STARTTAFEL: &[u8] =
             include_bytes!("../../rossanker/fixtures/starttafel.bin");
 
+        /// Die **aktive** Wurzel (M21-2-B): `None` = die eingebrannte Starttafel
+        /// gilt, `Some` = eine gewechselte Tafel vom Standgebiet. `WURZEL_LOS`
+        /// ist der Fail-closed-Zustand: der Stand meldete einen neueren Stand,
+        /// der nicht lesbar gilt — dann kommt **auch die Starttafel nicht mehr**
+        /// ins Spiel, denn das wäre ein stilles Rückspiel (docs/39: eine ältere
+        /// Tafel gilt nie; Rescue bleibt der einzige Ausweg). Die `'static`-Kappe
+        /// ist dieselbe bewusste Annahme wie bei `SCHEIBE` und `WECHSEL`.
+        static mut WURZEL: Option<&'static [u8]> = None;
+        static mut WURZEL_LOS: bool = false;
+
+        /// Die Bytes der aktuell gültigen Tafel — `None` bedeutet Fail-closed
+        /// (keine Wurzel, niemand wird beglaubigt).
+        pub(super) fn wurzel_bytes() -> Option<&'static [u8]> {
+            unsafe {
+                if WURZEL_LOS {
+                    return None;
+                }
+                match WURZEL {
+                    Some(stand) => Some(stand),
+                    None => Some(STARTTAFEL),
+                }
+            }
+        }
+
+        /// Macht eine geprüfte Tafel-Bytesfolge zur aktiven Wurzel dieses Boots.
+        fn wurzel_setzen(bytes: alloc::vec::Vec<u8>) {
+            let gesichert: &'static [u8] = alloc::boxed::Box::leak(bytes.into_boxed_slice());
+            unsafe { WURZEL = Some(gesichert) };
+        }
+
+        /// Benannter Fail-closed-Zustand: kein Stand gilt, niemand wird
+        /// beglaubigt; das Ereignis bleibt im Journal (S-3).
+        fn stand_defekt(grund: &str) {
+            unsafe { WURZEL_LOS = true };
+            uefi::println!("Anker-Tafel: {grund} — niemand beglaubigt (fail-closed).");
+            super::journal::melde_tafel(grund);
+        }
+
         /// Alle gültigen `update`-Anker der Starttafel — oder benannt der
         /// Grund, warum keiner da ist. Gesperrte Einträge zählen nie mit.
         pub(super) fn update_anker(
         ) -> Result<alloc::vec::Vec<[u8; 32]>, rossanker::tafel::Tafelfehler> {
-            let t = rossanker::tafel::lese_tafel(STARTTAFEL)?;
+            let wurzel = wurzel_bytes().ok_or(rossanker::tafel::Tafelfehler::Format)?;
+            let t = rossanker::tafel::lese_tafel(wurzel)?;
             Ok(t.eintraege()
                 .filter(|e| e.zweck == rossanker::Zweck::Update && e.ist_gueltig(None))
                 .map(|e| *e.schluessel)
                 .collect())
         }
 
-        /// Der Verifizierer der echten Kette: verlangt beglaubigten Schluessel
-        /// (einer, der auf der Tafel gültig als `update`-Anker steht) UND echte
-        /// Ed25519-Signatur. `Digest` ist SHA-256 (`Sha256Digester`).
+        /// Alle gültigen `update`-**und** `modul`-Anker der aktiven Tafel —
+        /// die Verlegerliste des Vorrats (§17: wer Module liefern darf, darf
+        /// noch nicht das System überschreiben; die Depot-Kette prüft weiter
+        /// ausschließlich `update`).
+        pub(super) fn verleger_anker(
+        ) -> Result<alloc::vec::Vec<[u8; 32]>, rossanker::tafel::Tafelfehler> {
+            let wurzel = wurzel_bytes().ok_or(rossanker::tafel::Tafelfehler::Format)?;
+            let t = rossanker::tafel::lese_tafel(wurzel)?;
+            Ok(t.eintraege()
+                .filter(|e| {
+                    (e.zweck == rossanker::Zweck::Update || e.zweck == rossanker::Zweck::Modul)
+                        && e.ist_gueltig(None)
+                })
+                .map(|e| *e.schluessel)
+                .collect())
+        }
+
+        /// Der Verifizierer der echten Kette für das A/B-Depot: ein Update-Paket
+        /// trägt die `update`-Pflicht, also bürgen nur gültige `update`-Anker
+        /// (Zweckbindung, docs/39) — UND echte Ed25519-Signatur. `Digest` ist
+        /// SHA-256 (`Sha256Digester`).
         pub(super) fn vertrauens_verifizierer() -> BeglaubigterVerifizierer {
             match update_anker() {
                 Ok(anker) => BeglaubigterVerifizierer::neu(anker),
                 Err(_) => {
                     uefi::println!(
-                        "Anker-Tafel: Starttafel unlesbar — niemand beglaubigt (fail-closed)."
+                        "Anker-Tafel: keine gültige Wurzel — niemand beglaubigt (fail-closed)."
+                    );
+                    BeglaubigterVerifizierer::neu(alloc::vec::Vec::new())
+                }
+            }
+        }
+
+        /// Dasselbe für die Paket-Sonde: hier dürfen `update`- **und** `modul`-
+        /// Anker bürgen (die Sonde liest Modul-Pakete beider Herkunft). Ohne
+        /// gültige Wurzel bleibt die Liste leer — niemand beglaubigt.
+        pub(super) fn verleger_verifizierer() -> BeglaubigterVerifizierer {
+            match verleger_anker() {
+                Ok(anker) => BeglaubigterVerifizierer::neu(anker),
+                Err(_) => {
+                    uefi::println!(
+                        "Anker-Tafel: keine gültige Wurzel — niemand beglaubigt (fail-closed)."
                     );
                     BeglaubigterVerifizierer::neu(alloc::vec::Vec::new())
                 }
@@ -3713,9 +3842,11 @@ mod efi {
         }
 
         /// Warum scheiterte die Signaturprüfung? Benannt (§17: nicht alles
-        /// ist „Signatur”). Der eingebettete Schlüssel wird nur **berichtet**
-        /// — aus einem abgewiesenen Paket fließt keinerlei Vertrauen.
-        fn signatur_absage(paket: &[u8]) -> String {
+        /// ist „Signatur”, und Zweck ≠ Recht). `buergen` nennt die Zwecke, die
+        /// für diese Stufe bürgen — das A/B-Depot verlangt `update`, die
+        /// Paket-Sonde `update` **oder** `modul`. Der Schlüssel wird nur
+        /// **berichtet** — aus einem abgewiesenen Paket fließt nichts.
+        pub(super) fn signatur_absage(paket: &[u8], buergen: &[rossanker::Zweck]) -> String {
             let inhalt = match Package::inspect(paket) {
                 Ok(i) => i,
                 Err(_) => return String::from("Signaturblock unlesbar"),
@@ -3734,21 +3865,329 @@ mod efi {
                     kid.len()
                 );
             };
-            match rossanker::tafel::lese_tafel(STARTTAFEL) {
-                Err(_) => String::from("Starttafel unlesbar — niemand beglaubigt"),
+            let wurzel = match wurzel_bytes() {
+                Some(b) => b,
+                None => {
+                    return String::from("Anker-Tafel ohne gültigen Stand — niemand beglaubigt")
+                }
+            };
+            match rossanker::tafel::lese_tafel(wurzel) {
+                Err(_) => String::from("Anker-Tafel unlesbar — niemand beglaubigt"),
                 Ok(t) => {
                     let eintrag = t.findet(&k32);
-                    if eintrag
-                        .is_some_and(|e| e.zweck == rossanker::Zweck::Update && e.ist_gueltig(None))
-                    {
-                        String::from("Signatur passt nicht zum Anker")
-                    } else if eintrag.is_some() {
-                        String::from("Anker steht auf der Tafel, doch nicht für update gültig")
-                    } else {
-                        String::from("Signaturschluessel nicht auf der Tafel")
+                    match eintrag {
+                        // Bürgt der Schluessel für genau diese Pflicht (gültig),
+                        // dann ist die Signatur selbst der Bruch.
+                        Some(e) if e.ist_gueltig(None) && buergen.contains(&e.zweck) => {
+                            String::from("Signatur passt nicht zum Anker")
+                        }
+                        // Er steht auf der Tafel, aber ein anderer Zweck trägt
+                        // diese Pflicht nicht — das ist ein eigener Grund.
+                        Some(e) if e.ist_gueltig(None) => alloc::format!(
+                            "Anker gilt als {}, doch nicht als {} — er buergt nicht",
+                            e.zweck.as_str(),
+                            buergen
+                                .first()
+                                .map_or(String::new(), |z| String::from(z.as_str()))
+                        ),
+                        Some(_) => String::from(
+                            "Anker auf der Tafel, doch nicht gültig (Frist oder Sperre)",
+                        ),
+                        None => String::from("Signaturschluessel nicht auf der Tafel"),
                     }
                 }
             }
+        }
+
+        // ---- M21-2-B: Wechsel-Pforte — Tafel neben dem Journal, Kandidat auf dem Medium ----
+
+        /// LBAs Abstand vom Anfang der State-Partition bis zum Tafel-Rahmen:
+        /// direkt hinter dem Journal (Kopf-LBA + `KAP` Sätze à 256 B).
+        pub const TAFEL_ABSTAND: u64 =
+            super::journal::JOURNAL_ABSTAND + 1 + (super::journal::KAP as u64) / 2;
+
+        /// Größe des Tafel-Gebiets (nach dem Rahmen-Kopf): 16 KiB — größer kann
+        /// eine ROSTAF nicht sein (64 Einträge, 64 Signaturen).
+        const TAFEL_GEBIET: usize = 32 * 512;
+
+        /// Das Kandidatengebiet auf dem Wechselmedium: LBA 2048 (1 MiB) — der
+        /// Akte-Export (M14-3) schreibt ab LBA 0, beide fassen sich nie an.
+        const KANDIDAT_LBA: u64 = 2048;
+
+        /// Wie lange die Pforte auf die Wechsel-Taste wartet — Schweigen ist
+        /// kein Befehl (S-5).
+        const TAFEL_WARTEZEIT_MS: u64 = 8_000;
+
+        /// Der **Boden** direkt hinter dem Tafelgebiet: der gemerkte höchste
+        /// `seq`, der auf diesem Gerät je galt (Anti-Rollback, derselbe Gedanke
+        /// wie `boden_nonce` in `rossblk::zustand`). Er fängt den Rückbau des
+        /// Standgebiets auf eine alte Tafel; er kann einen Rückkopie der
+        /// *ganzen* Partition nicht schlagen — dasselbe ehrliche Maß wie beim
+        /// Journal-Boden (docs/39).
+        const BODEN_ABSTAND: u64 = TAFEL_ABSTAND + 32;
+
+        /// Liest den gemerkten Boden. `Ok(None)` = nie geschrieben (fremde oder
+        /// leere Bytes — auf einem ungewechselten Gerät der Normalfall);
+        /// `Err` = ein Boden ist da, aber unlesbar (fail-closed, nie raten).
+        fn boden_lesen(
+            scheibe: &mut dyn rossblk::BlockDevice,
+            state_anfang: u64,
+        ) -> Result<Option<u64>, rossanker::datei::Rahmenfehler> {
+            let mut b = alloc::vec![0u8; 512];
+            if scheibe
+                .read_blocks(state_anfang + BODEN_ABSTAND, &mut b)
+                .is_err()
+            {
+                return Ok(None); // nicht lesbar == nichts gemerkt
+            }
+            match rossanker::datei::boden_lesen(&b) {
+                Ok(seq) => Ok(Some(seq)),
+                Err(rossanker::datei::Rahmenfehler::MagieFremd) => Ok(None),
+                Err(f) => Err(f),
+            }
+        }
+
+        /// Merkt den Boden (nach einem vollzogenen Wechsel) und bestätigt durch
+        /// Rücklesung. Ein Fehlschlag wird benannt — er schwächt die
+        /// Rückbau-Wehr, aber er widerruft keinen geprüften Wechsel.
+        fn boden_merken(scheibe: &mut dyn rossblk::BlockDevice, state_anfang: u64, seq: u64) {
+            let mut rahmen = rossanker::datei::boden_bauen(seq);
+            rahmen.resize(512, 0);
+            let basis = state_anfang + BODEN_ABSTAND;
+            if scheibe.write_blocks(basis, &rahmen).is_err() {
+                uefi::println!("Anker-Tafel: Boden nicht geschrieben — Rückbau-Wehr ohne Gewähr.");
+                super::journal::melde_tafel("Boden nicht geschrieben — Rückbau-Wehr ohne Gewähr");
+                return;
+            }
+            let mut zurueck = alloc::vec![0u8; 512];
+            if scheibe.read_blocks(basis, &mut zurueck).is_err() || zurueck != rahmen {
+                uefi::println!(
+                    "Anker-Tafel: Boden-Ruecklesung weicht ab — Rückbau-Wehr ohne Gewähr."
+                );
+                super::journal::melde_tafel(
+                    "Boden-Ruecklesung weicht ab — Rueckbau-Wehr ohne Gewähr",
+                );
+            }
+        }
+
+        /// Liest den auf der State-Partition gespeicherten Tafelstand und macht
+        /// ihn zur aktiven Wurzel. Ohne gemerkten Stand gilt die eingebrannte
+        /// Starttafel weiter; ein Stand, der mehr meldet als er hält, setzt die
+        /// Wurzel fail-closed außer Kraft (`stand_defekt`).
+        pub fn tafel_stand_laden() {
+            let Some((scheibe, state_anfang)) = super::journal::tafel_scheibe() else {
+                return; // kein Ross-Träger mit State-Rolle — Starttafel bleibt
+            };
+            // Der Boden zuerst: was hier je galt, schließt einen Rückfall aus.
+            let boden = match boden_lesen(scheibe, state_anfang) {
+                Ok(b) => b,
+                Err(f) => {
+                    return stand_defekt(&alloc::format!("Boden des Tafelstands unlesbar ({f:?})"))
+                }
+            };
+            let basis = state_anfang + TAFEL_ABSTAND;
+            let mut kopf = alloc::vec![0u8; 512];
+            if scheibe.read_blocks(basis, &mut kopf).is_err() {
+                uefi::println!(
+                    "Anker-Tafel: Kopf-LBA des Stands nicht lesbar — Starttafel bleibt."
+                );
+                return;
+            }
+            let (seq, len) =
+                match rossanker::datei::kopf_lesen(&kopf, rossanker::datei::STAND_MAGIE) {
+                    Ok(v) => v,
+                    // Kein Stand — aber einer, der nie geschrieben wurde. Hat der
+                    // Boden einen gemerkt, ist das Fehlen selbst der Rückbau:
+                    // fail-closed, nie still zurück auf die Starttafel.
+                    Err(rossanker::datei::Rahmenfehler::MagieFremd) => match boden {
+                        Some(gemerkt) => {
+                            return stand_defekt(&alloc::format!(
+                                "Tafelstand fehlt, Boden merkt seq {gemerkt}"
+                            ))
+                        }
+                        None => return,
+                    },
+                    Err(_) => return stand_defekt("Kopf des Tafelstands unlesbar"),
+                };
+            if rossanker::datei::KOPF_BYTES + len > TAFEL_GEBIET {
+                return stand_defekt("Tafelstand über der Gebietsgrenze");
+            }
+            let mut rahmen =
+                alloc::vec![0u8; (rossanker::datei::KOPF_BYTES + len).div_ceil(512) * 512];
+            if scheibe.read_blocks(basis, &mut rahmen).is_err() {
+                return stand_defekt("Tafelstand nicht lesbar");
+            }
+            let (wieder, leib) =
+                match rossanker::datei::rahmen_lesen(&rahmen, rossanker::datei::STAND_MAGIE) {
+                    Ok(v) => v,
+                    Err(_) => return stand_defekt("Tafelstand abgeschnitten"),
+                };
+            if wieder != seq {
+                return stand_defekt("Tafelstand nennt eine andere seq als sein Kopf");
+            }
+            if let Some(gemerkt) = boden {
+                if seq < gemerkt {
+                    return stand_defekt(&alloc::format!(
+                        "Tafelstand seq {seq} liegt unter dem gemerkten Boden {gemerkt}"
+                    ));
+                }
+            }
+            match rossanker::tafel::lese_tafel(leib) {
+                Ok(t) if t.seq() == seq => {
+                    uefi::println!(
+                        "Anker-Tafel: Stand von der Scheibe — seq {} ({} Einträge, Quorum {}).",
+                        seq,
+                        t.anzahl(),
+                        t.quorum()
+                    );
+                    // Nur der Leib ist die Wurzel — Kopf und Sektor-Auffüllung
+                    // bleiben draußen (`lese_tafel` prüft ohnehin auf Länge).
+                    wurzel_setzen(leib.to_vec());
+                }
+                Ok(_) => stand_defekt("Tafelstand widerspricht seinem Kopf (seq)"),
+                Err(_) => stand_defekt("Tafelstand unlesbar"),
+            }
+        }
+
+        /// **Die Wechsel-Pforte (M21-2-B, S-5):** liegt auf dem Wechselmedium
+        /// ein Kandidat (`ROSSAFK1`-Rahmen bei LBA 2048), fragt der Kernel an
+        /// der Konsole — **nur die Taste `T`** vollzieht den Wechsel, und nur
+        /// wenn der Kandidat das Quorum der **aktiven** Tafel hat
+        /// (`tausch_pruefen`: je weniger, je gesperrt, fremd ⇒ gilt nicht).
+        /// Ohne Medium, ohne Kandidat, ohne Taste bleibt jedes Byte liegen, wo
+        /// es ist; jede Absage ist benannt und bleibt im Journal (S-3).
+        pub fn tafel_pforte(st: &mut uefi::table::SystemTable<uefi::table::Boot>) {
+            let Some(raw) = (unsafe { WECHSEL }) else {
+                return; // kein Wechselmedium — nichts zu fragen
+            };
+            let platte = unsafe { &mut *raw };
+            let mut kopf = alloc::vec![0u8; 512];
+            if platte.read_blocks(KANDIDAT_LBA, &mut kopf).is_err() {
+                uefi::println!("Anker-Tafel: Medium nicht lesbar — keine Frage.");
+                return;
+            }
+            let (seq_k, len) =
+                match rossanker::datei::kopf_lesen(&kopf, rossanker::datei::KANDIDAT_MAGIE) {
+                    Ok(v) => v,
+                    Err(rossanker::datei::Rahmenfehler::MagieFremd) => return,
+                    Err(_) => {
+                        uefi::println!(
+                            "Anker-Tafel: Kandidaten-Kopf unlesbar — Wechsel abgelehnt."
+                        );
+                        super::journal::melde_tafel("Kandidaten-Kopf unlesbar — Wechsel abgelehnt");
+                        return;
+                    }
+                };
+            if rossanker::datei::KOPF_BYTES + len > TAFEL_GEBIET {
+                uefi::println!("Anker-Tafel: Kandidat über der Gebietsgrenze — Wechsel abgelehnt.");
+                super::journal::melde_tafel("Kandidat über der Gebietsgrenze — Wechsel abgelehnt");
+                return;
+            }
+            let mut rahmen =
+                alloc::vec![0u8; (rossanker::datei::KOPF_BYTES + len).div_ceil(512) * 512];
+            if platte.read_blocks(KANDIDAT_LBA, &mut rahmen).is_err() {
+                uefi::println!("Anker-Tafel: Kandidat nicht lesbar — Wechsel abgelehnt.");
+                return;
+            }
+            let kandidat =
+                match rossanker::datei::rahmen_lesen(&rahmen, rossanker::datei::KANDIDAT_MAGIE) {
+                    Ok((_, leib)) => leib.to_vec(),
+                    Err(_) => {
+                        uefi::println!("Anker-Tafel: Kandidaten-Leib fehlt — Wechsel abgelehnt.");
+                        super::journal::melde_tafel("Kandidaten-Leib fehlt — Wechsel abgelehnt");
+                        return;
+                    }
+                };
+            let Some(wurzel) = wurzel_bytes() else {
+                uefi::println!(
+                    "Anker-Tafel: eigener Stand außer Kraft — Wechsel nicht möglich (Rescue)."
+                );
+                return;
+            };
+            let akutuell = match rossanker::tafel::lese_tafel(wurzel) {
+                Ok(t) => t,
+                Err(_) => return stand_defekt("eigene Wurzel unlesbar — Wechsel nicht möglich"),
+            };
+            let neu = match rossanker::tafel::lese_tafel(&kandidat) {
+                Ok(t) => t,
+                Err(_) => {
+                    uefi::println!(
+                        "Anker-Tafel: Kandidat seq {seq_k} unlesbar — Wechsel abgelehnt."
+                    );
+                    super::journal::melde_tafel("Kandidat unlesbar — Wechsel abgelehnt");
+                    return;
+                }
+            };
+            match rossanker::tafel::tausch_pruefen(&neu, &akutuell, None) {
+                Err(f) => {
+                    uefi::println!(
+                        "Anker-Tafel: Kandidat seq {seq_k} gilt nicht — Wechsel abgelehnt ({f:?})."
+                    );
+                    super::journal::melde_tafel("Kandidat gilt nicht — Wechsel abgelehnt");
+                }
+                Ok(gezahlt) => {
+                    uefi::println!(
+                        "Anker-Tafel: Kandidat seq {} -> {} — Quorum {} von {} der alten Tafel. Taste T fuer Wechsel.",
+                        akutuell.seq(),
+                        seq_k,
+                        gezahlt,
+                        akutuell.quorumgrundlage(None)
+                    );
+                    for i in 0..neu.anzahl() {
+                        if let Some(e) = neu.eintrag(i) {
+                            if akutuell.findet(e.schluessel).is_none() {
+                                let hex: String =
+                                    e.schluessel.iter().map(|b| format!("{b:02x}")).collect();
+                                uefi::println!("  neuer Anker: {} {hex}", e.zweck.as_str());
+                            }
+                        }
+                    }
+                    match super::journal::taste_warten(st, TAFEL_WARTEZEIT_MS) {
+                        Some('t') | Some('T') => {
+                            wechsel_vollziehen(kandidat, seq_k, akutuell.seq(), gezahlt)
+                        }
+                        Some(c) => uefi::println!(
+                            "Anker-Tafel: Taste '{c}' ist nicht der Wechselbefehl — Wechsel unterbleibt."
+                        ),
+                        None => uefi::println!(
+                            "Anker-Tafel: keine Taste — Wechsel unterbleibt (nur auf Befehl)."
+                        ),
+                    }
+                }
+            }
+        }
+
+        /// Der vollzogene Wechsel: Leib und Kopf auf das Standgebiet schreiben,
+        /// durch Rücklesung bestätigen — **erst dann** wird die neue Tafel die
+        /// aktive Wurzel und erst das kommt ins Journal. Ein Riss im Schreibwerk
+        /// bleibt benannt; die alte Wurzel gilt für diesen Boot weiter.
+        fn wechsel_vollziehen(bytes: alloc::vec::Vec<u8>, seq: u64, alt_seq: u64, gezahlt: usize) {
+            let Some((scheibe, state_anfang)) = super::journal::tafel_scheibe() else {
+                uefi::println!("Anker-Tafel: kein Stand-Gerät — Wechsel nicht gesichert.");
+                return;
+            };
+            let mut rahmen =
+                rossanker::datei::rahmen_bauen(rossanker::datei::STAND_MAGIE, seq, &bytes);
+            rahmen.resize(rahmen.len().div_ceil(512) * 512, 0);
+            let basis = state_anfang + TAFEL_ABSTAND;
+            if scheibe.write_blocks(basis, &rahmen).is_err() {
+                uefi::println!("Anker-Tafel: Stand nicht geschrieben — Wechsel unterbleibt.");
+                return;
+            }
+            let mut zurueck = alloc::vec![0u8; rahmen.len()];
+            if scheibe.read_blocks(basis, &mut zurueck).is_err() || zurueck != rahmen {
+                uefi::println!(
+                    "Anker-Tafel: Ruecklesung des Stands weicht ab — neuer Stand gilt nichts (fail-closed)."
+                );
+                stand_defekt("Tafelwechsel geschrieben, Ruecklesung abweichend");
+                return;
+            }
+            wurzel_setzen(bytes);
+            uefi::println!(
+                "Anker-Tafel: gewechselt — seq {alt_seq} -> {seq} (Quorum {gezahlt}, gesichert)."
+            );
+            super::journal::melde_tafel(&alloc::format!("gewechselt seq {alt_seq} -> {seq}"));
+            boden_merken(scheibe, state_anfang, seq);
         }
 
         /// Beweist, dass ein Slot ein bootfaehiges Ross-Bild traegt: Btrfs
@@ -3803,7 +4242,7 @@ mod efi {
             }
             let verifizierer = vertrauens_verifizierer();
             if Package::verify_signature(paket, &verifizierer, &Sha256Digester).is_err() {
-                let grund = signatur_absage(paket);
+                let grund = signatur_absage(paket, &[rossanker::Zweck::Update]);
                 uefi::println!("NVMe ({vid}): A/B-Depot: {grund} — Paket ignoriert.");
                 return;
             }
@@ -7092,7 +7531,9 @@ mod efi {
         use rossdisplay::{Farbe, Flaeche, DUNKEL, FOKUS, KOERPER, RAND, TEXT};
         use rossmod::depot;
         use rossmod::identity::{Role, User};
-        use rosspaket::{ausfuehren, verwalt_text, Angebot, Antwort, Verwaltung};
+        use rosspaket::{
+            ausfuehren, verwalt_text, Angebot, AngebotFehler, Antwort, VerwaltFehler, Verwaltung,
+        };
         use rossshell::Ziel;
         use uefi::prelude::*;
         use uefi::proto::media::block::BlockIO;
@@ -7406,15 +7847,17 @@ mod efi {
         /// Erststart-Waechter davor und dahinter.
         pub fn paket_nachweis(st: &mut SystemTable<Boot>, sperren: &rossrecovery::Sperren) {
             let mut v = Verwaltung::neu();
-            // Die Verlegerliste kommt seit M21-2 aus der **Starttafel** (S-10):
-            // jeder gültige `update`-Anker der Tafel wird aufgenommen; die
-            // Kette verlangt später denselben Schlüssel plus echte Signatur.
-            // Fail-closed: unlesbare Tafel oder leere Liste ⇒ Verwaltung ruht.
-            match super::nvme::update_anker() {
+            // Die Verlegerliste kommt seit M21-2 aus der **aktiven Anker-Tafel**
+            // (S-10): die Verlegerpflicht tragen die gültigen `update`- **und**
+            // `modul`-Anker — die Tafel weist je Schlüssel genau einen Zweck zu,
+            // darum bündelt diese Pflicht beide (docs/39). Die Kette verlangt
+            // später denselben Schlüssel plus echte Signatur. Fail-closed: keine
+            // gültige Wurzel ⇒ Verwaltung ruht.
+            match super::nvme::verleger_anker() {
                 Ok(anker) => {
                     if anker.is_empty() {
                         uefi::println!(
-                            "Paket: Starttafel ohne gültigen update-Anker — Paketverwaltung ruht."
+                            "Paket: Tafel ohne gültige update-/modul-Anker — Verwaltung ruht."
                         );
                         return;
                     }
@@ -7432,12 +7875,12 @@ mod efi {
                 }
                 Err(_) => {
                     uefi::println!(
-                        "Paket: Starttafel unlesbar — Paketverwaltung ruht (fail-closed)."
+                        "Paket: Anker-Tafel unlesbar oder kein Stand — Paketverwaltung ruht (fail-closed)."
                     );
                     return;
                 }
             }
-            let anker = super::nvme::vertrauens_verifizierer();
+            let anker = super::nvme::verleger_verifizierer();
             let funde = platten_bytes(st.boot_services(), sperren);
             if funde.is_empty() {
                 uefi::println!(
@@ -7464,17 +7907,24 @@ mod efi {
                     }
                     Err(f) => {
                         abgewiesen += 1;
-                        // M14-2 V1: der Fund wandert ins Journal (die Konsole
-                        // meldet ihn ohnehin). Der Grund bleibt ein roher Text —
-                        // das Journal kuerset nur, wenn er die Kappe uebersteigt.
-                        super::journal::melde_signatur(&format!(
-                            "Paket {quelle} abgewiesen — {}",
+                        // §17: die Signatur-Stufe nennt den *wirklichen* Grund —
+                        // Schluessel nicht auf der Tafel ist etwas anderes als
+                        // eine unechte Signatur. M14-2 V1: der Fund wandert ins
+                        // Journal (die Konsole meldet ihn ohnehin); das Journal
+                        // kuerset nur, wenn der Text die Kappe uebersteigt.
+                        let grund = if matches!(f, VerwaltFehler::Angebot(AngebotFehler::Signatur))
+                        {
+                            super::nvme::signatur_absage(
+                                bytes,
+                                &[rossanker::Zweck::Update, rossanker::Zweck::Modul],
+                            )
+                        } else {
                             verwalt_text(&f)
+                        };
+                        super::journal::melde_signatur(&format!(
+                            "Paket {quelle} abgewiesen — {grund}"
                         ));
-                        uefi::println!(
-                            "Paket: {quelle} abgewiesen — {grund}",
-                            grund = verwalt_text(&f)
-                        );
+                        uefi::println!("Paket: {quelle} abgewiesen — {grund}");
                     }
                 }
             }

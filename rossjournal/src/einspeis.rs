@@ -102,6 +102,22 @@ impl Journal {
         text.extend_from_slice(grund);
         self.schreibe(Art::FremdeQuelle, quelle, &text, zeit)
     }
+
+    /// **M21-2-Einspeiser.** Meldet ein Tafel-Ereignis: einen vollzogenen
+    /// Wechsel **oder** eine benannte Absage (unlesbarer Kandidat, fehlendes
+    /// Quorum, Rücklauf, defekter Stand). S-3: jede Vertrauensänderung und
+    /// jeder Fehlweg bleibt spürbar (docs/39).
+    pub fn melde_tafel_wechsel(
+        &mut self,
+        quelle: Quelle,
+        grund: &[u8],
+        zeit: Option<u64>,
+    ) -> Option<u64> {
+        let mut text = Vec::with_capacity(14 + grund.len());
+        text.extend_from_slice(b"Anker-Tafel: ");
+        text.extend_from_slice(grund);
+        self.schreibe(Art::TafelWechsel, quelle, &text, zeit)
+    }
 }
 
 #[cfg(test)]

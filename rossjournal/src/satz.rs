@@ -85,6 +85,10 @@ pub enum Art {
     /// Das Journal selbst meldet Not: Partition voll / unkalzbar, Ereignis nur
     /// flüchtig gemeldet (fail-closed, nie stummer Verlust).
     JournalNot,
+    /// M21-2: eine Anker-Tafel hat gewechselt **oder** ein Wechsel/Stand wurde
+    /// benannt abgelehnt — jede Vertrauensänderung und jeder Fehlweg dazu
+    /// bleibt spürbar (S-3, docs/39).
+    TafelWechsel,
     /// Alles Übrige, bewusst als solcher benannt.
     Sonstiges,
     /// Ein Code, den diese Version nicht kennt — unverändert aufbewahrt.
@@ -102,6 +106,7 @@ impl Art {
             Art::LoeschMuster => 4,
             Art::JournalNot => 5,
             Art::Sonstiges => 6,
+            Art::TafelWechsel => 7,
             Art::Unbekannt(c) => c,
         }
     }
@@ -117,6 +122,7 @@ impl Art {
             4 => Art::LoeschMuster,
             5 => Art::JournalNot,
             6 => Art::Sonstiges,
+            7 => Art::TafelWechsel,
             o => Art::Unbekannt(o),
         }
     }
@@ -133,6 +139,8 @@ pub enum Quelle {
     RossNet,
     RossBlk,
     RossJournal,
+    /// M21-2: die Anker-Tafel und ihre Pforte (`rossanker` im Kernel).
+    RossAnker,
     /// Ein Quellcode, den diese Version nicht kennt — unverändert aufbewahrt.
     Unbekannt(u16),
 }
@@ -148,6 +156,7 @@ impl Quelle {
             Quelle::RossNet => 5,
             Quelle::RossBlk => 6,
             Quelle::RossJournal => 7,
+            Quelle::RossAnker => 8,
             Quelle::Unbekannt(c) => c,
         }
     }
@@ -162,6 +171,7 @@ impl Quelle {
             5 => Quelle::RossNet,
             6 => Quelle::RossBlk,
             7 => Quelle::RossJournal,
+            8 => Quelle::RossAnker,
             o => Quelle::Unbekannt(o),
         }
     }

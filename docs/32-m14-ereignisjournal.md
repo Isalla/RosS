@@ -34,6 +34,13 @@ S-Pakete einspeisen.
   bricht die Kette — Vorwärtsprüfung beim Lesen findet die Bruchstelle. Die
   Verkettung nutzt **ausschließlich** `Sha256Digester` aus M13; keine neue
   Krypto, kein Fremd-Crate.
+- **Nachbarschaft ist Grenze.** Seit M21-2-B wohnen auf derselben
+  State-Partition auch der **Anker-Tafel-Stand** (`ROSSAFV1`, Abstand 36 LBA) und
+  sein **Anti-Rollback-Boden** (`ROSSAFB1`, Abstand 68) — direkt hinter dem
+  Journal-Ring. Der Journal-Überzug (`journal::Ueberzug`) erzwingt fail-closed
+  seine Grund- und Obergrenzen und fasst diese Gebiete **nie** an; die Tafel schreibt
+  nie unter ihre Grundzahl. Zwei Schreiber, ein Adressplan, keine Überschneidung
+  (§17: Nachbarschaft ist kein Recht).
 - **Kein Auto-Upload (S-5-Grenze bleibt).** Das Journal ist **lokal**. Behörden-
   Übergabe (S-8) ist ein **vom Nutzer ausgelöster** Export einer signierten
   Akte, nie ein heimlicher Versand (docs/23 Grundregel + S-5-Antrag).

@@ -304,16 +304,25 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   (Persistenz) und Akten-Export-Wehr- + Beweislauf grün (`docs/32`).
   → [`docs/32`](32-m14-ereignisjournal.md).
 - **M21 — Anker-Tafel & Prüfer-Nachweis (S-10)** *(aktuelle Software-Baustelle —
-  **vor** M15 vorgezogen, weil M15s Allowliste **diese** Tafel ist;
-  M21-1 Host-Kern `rossanker` gebaut und host-geprüft; M21-2-A: eingebrannte
-  `STARTTAFEL` ist seitdem das Kernel-Vertrauensroot (Verlagsanker unverändert
-  als `update`-Eintrag, QEMU-Regressionen grün); Pforte + QEMU-Doppelboot =
-  M21-2-B)*: löst den einzelnen Verlegerschlüssel
-  durch eine **zweckgebundene Anker-Tafel** (update · modul · akte · pruefung ·
-  tafel), Änderungen nur mit **Quorum N von M**, Widerruf über die Sperrliste;
-  Pakete tragen **Prüfer-Unterschriften als Urkunden** (Autor zählt nicht als
-  eigener Prüfer) — „keine Übernahme ohne Gegenprüfung" wird maschinell
-  prüfbar und zuschreibbar. Kein Netzwerk-Pfad (S-5). → [`docs/39`](39-m21-anker-tafel-und-pruefer-nachweis.md).
+  **vor** M15 vorgezogen, weil M15s Allowliste **diese** Tafel ist)*: löst den
+  einzelnen Verlegerschlüssel durch eine **zweckgebundene Anker-Tafel**
+  (update · modul · akte · pruefung · tafel), Änderungen nur mit **Quorum N von
+  M**, Widerruf über die Sperrliste; Pakete tragen **Prüfer-Unterschriften als
+  Urkunden** (Autor zählt nicht als eigener Prüfer) — „keine Übernahme ohne
+  Gegenprüfung" wird maschinell prüfbar und zuschreibbar. Kein Netzwerk-Pfad
+  (S-5). Stand der Arbeit: **M21-1** Host-Kern `rossanker` (Tafel-Parser,
+  Tausch- und Urkunden-Prüfung) ✅; **M21-2-A** eingebrannte `STARTTAFEL` als
+  Kernel-Vertrauensroot ✅ (Verlagsanker unverändert als `update`-Eintrag);
+  **M21-2-B Wechsel-Pforte** ✅ — die aktive Tafel liegt persistiert auf der
+  State-Partition (`ROSSAFV1`, dazu ihr Anti-Rollback-Boden `ROSSAFB1`), ein
+  Kandidat auf dem Wechselmedium wird **gegen die alte Tafel** geprüft und der
+  Wechsel geschieht **nur auf echten Tastendruck** (S-5: Schweigen ist kein
+  Befehl); jede Vertrauensänderung steht im Journal (S-3). Bewiesen im
+  QEMU-Vierfachstart (`scripts/tafel-qemu.sh`: Wehr ohne Taste — Wechselmedium
+  bytegleich · Befehl `T` — seq 2, Boden gemerkt, dasselbe Fremd-Paket-Byte gilt
+  · Stand überlebt den Boot, Wiederholung abgelehnt · Rückbau — niemand
+  beglaubigt, Rescue). Offen: **M21-2-C** (Urkunden-Zählung in der Pforte).
+  → [`docs/39`](39-m21-anker-tafel-und-pruefer-nachweis.md).
 - **M15 — Ausführungspforte (V3)** *(geplant, nach M14)*: verkettet Signatur →
   Verleger-Allowliste (= M21-Anker-Tafel, `docs/39`) → Zweck zu **einer** Pforte im Produktionspfad; nichts
   Unbeglaubigtes startet, jeder Fund geht ins Journal. → [`docs/33`](33-m15-ausfuehrungspforte.md).

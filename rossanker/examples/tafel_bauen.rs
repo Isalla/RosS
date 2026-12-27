@@ -8,6 +8,19 @@
 //!     --anker-text "Ross M21 Tafelverwaltung Platzhalter":tafel
 //! ```
 //!
+//! Ein **Wechsel-Kandidat** (M21-2-B) ist dasselbe Werkzeug mit hoherer Folge
+//! und Gegenstueck der alten Tafel; `--rahmen` legt zusaetzlich den
+//! Kandidaten-Rahmen (`ROSSAFK1`) fuer das Wechselmedium ab:
+//!
+//! ```text
+//! cargo run -p rossanker --example tafel_bauen -- \
+//!     --seq 2 --n 1 --gegen rossanker/fixtures/starttafel.bin \
+//!     --out kandidat.bin --rahmen kandidat.rahm \
+//!     --anker-text "Ross Verlagsschluessel M13":update \
+//!     --anker-text "Ross M21 Fremdanker Probe":modul \
+//!     --anker-text "Ross M21 Tafelverwaltung Platzhalter":tafel
+//! ```
+//!
 //! Jeder `--anker`/`--anker-text` ist ein Eintrag: Saame (hex 32 Byte oder
 //! Text — dann `sha256(text)`, dieselbe Ableitung wie `scripts/ed25519.py`)
 //! und Zweck (`update|modul|akte|pruefung|tafel`). Alle `tafel`-Anker
@@ -16,7 +29,10 @@
 //! — gebaut hat es trotzdem, was ihm aufgetragen wurde; die Gegenprobe ist
 //! der fail-closed-Parser, nicht der Erzeuger.
 
-use rossanker::tafel::{eintrag_von, genesis_pruefen, lese_tafel, tafel_bauen, Eintragbau};
+use rossanker::datei;
+use rossanker::tafel::{
+    eintrag_von, genesis_pruefen, lese_tafel, tafel_bauen, tausch_pruefen, Eintragbau,
+};
 use rossanker::Zweck;
 use rosslib::ed25519::{self, SecretKey};
 
@@ -54,6 +70,7 @@ fn usage() -> ! {
     eprintln!(
         "Nutzung: tafel_bauen --seq N --n SCHWELLE --out DATEI \
          (--anker SAAME-HEX:ZWECK | --anker-text TEXT:ZWECK)+\n\
+         [--gegen ALTTAFEL.bin] (ab seq 2 nötig) [--rahmen KANDIDAT.RAHM]\n\
          ZWECK in: update|modul|akte|pruefung|tafel — alle tafel-Anker unterschreiben."
     );
     std::process::exit(2);
@@ -64,6 +81,8 @@ fn main() {
     let mut seq: u64 = 1;
     let mut n: u16 = 0;
     let mut out: Option<String> = None;
+    let mut gegen: Option<String> = None;
+    let mut rahmen: Option<String> = None;
     let mut anker: Vec<(SecretKey, Zweck)> = Vec::new();
 
     /// Holt den Wert hinter einem Flag; ohne Wert: Nutzung.
@@ -99,6 +118,14 @@ fn main() {
             "--out" => {
                 i += 1;
                 out = Some(wert(&args, i));
+            }
+            "--gegen" => {
+                i += 1;
+                gegen = Some(wert(&args, i));
+            }
+            "--rahmen" => {
+                i += 1;
+                rahmen = Some(wert(&args, i));
             }
             "--anker" | "--anker-text" => {
                 i += 1;
@@ -140,8 +167,26 @@ fn main() {
         &unten,
     );
 
-    // Gegenprobe: der fail-closed-Parser muss das Gebaute wiedererkennen,
-    // und die Genesis muss gegen die eigne (tafel-)Grundmenge gelten.
+    // Ausgabe zuerst: gebaut ist, was aufgetragen wurde — auch ein Kandidat,
+    // den die Gegenprobe nicht gelten lässt (den braucht der Absage-Beweis).
+    if let Some(pfad) = &out {
+        std::fs::write(pfad, &bytes).expect("Ausgabe schreibbar");
+        println!("geschrieben: {pfad} ({} Byte)", bytes.len());
+    }
+    if let Some(pfad) = &rahmen {
+        // Wechselmedium-Rahmen (ROSSAFK1): derselbe Leib, vom Kernel per LBA
+        // 2048 gelesen. Der Rahmen entscheidet nichts — er trägt nur Bytes.
+        let gerahmt = datei::rahmen_bauen(datei::KANDIDAT_MAGIE, seq, &bytes);
+        std::fs::write(pfad, &gerahmt).expect("Rahmen-Ausgabe schreibbar");
+        println!(
+            "geschrieben: {pfad} ({} Byte, Kandidaten-Rahmen seq {seq})",
+            gerahmt.len()
+        );
+    }
+
+    // Gegenprobe: der fail-closed-Parser muss das Gebaute wiedererkennen;
+    // seq 1 gilt gegen die eigene Grundmenge (Genesis), seq > 2 nur gegen
+    // die alte Tafel (`--gegen`) — dieselbe Regel, die der Kernel prüft.
     let t = match lese_tafel(&bytes) {
         Ok(t) => t,
         Err(f) => {
@@ -151,16 +196,58 @@ fn main() {
     };
     let vertraut: Vec<[u8; 32]> = unten.iter().map(|(s, _)| ed25519::public_key(s)).collect();
     let noetig = if n == 0 { unten.len() as u16 } else { n };
-    if let Err(f) = genesis_pruefen(&t, &vertraut, noetig, None) {
-        eprintln!("Fehler: Genesis gilt nicht — {f:?}.");
-        std::process::exit(1);
+    let gilt;
+    let wort;
+    if seq == 1 {
+        match genesis_pruefen(&t, &vertraut, noetig, None) {
+            Ok(gezahlt) => {
+                gilt = true;
+                wort = format!("Genesis gilt ({gezahlt} Signatoren)");
+            }
+            Err(f) => {
+                gilt = false;
+                wort = format!("Genesis gilt nicht — {f:?}");
+            }
+        }
+    } else {
+        match &gegen {
+            Some(pfad) => {
+                let alt_bytes = std::fs::read(pfad).expect("Alttafel lesbar");
+                match lese_tafel(&alt_bytes) {
+                    Err(f) => {
+                        eprintln!("Fehler: Alttafel {pfad:?} unlesbar — {f:?}.");
+                        std::process::exit(1);
+                    }
+                    Ok(alt) => match tausch_pruefen(&t, &alt, None) {
+                        Ok(gezahlt) => {
+                            gilt = true;
+                            wort = format!(
+                                "Wechsel gilt — Quorum {gezahlt} gegen seq {} (Schwelle {})",
+                                alt.seq(),
+                                alt.quorum()
+                            );
+                        }
+                        Err(f) => {
+                            gilt = false;
+                            wort = format!("Wechsel gilt nicht — {f:?}");
+                        }
+                    },
+                }
+            }
+            None => {
+                eprintln!(
+                    "Fehler: seq {seq} ist kein Genesis-Stand — --gegen ALTTAFEL fehlt, \
+                     also kann nichts gegengeprüft werden."
+                );
+                std::process::exit(1);
+            }
+        }
     }
     println!(
-        "Tafel: seq {} — quorum {} — {} Einträge, Genesis gilt ({} Signatoren).",
+        "Tafel: seq {} — quorum {} — {} Einträge — {wort}.",
         t.seq(),
         t.quorum(),
-        t.anzahl(),
-        unten.len()
+        t.anzahl()
     );
     for j in 0..t.anzahl() {
         if let Some(e) = t.eintrag(j) {
@@ -168,8 +255,7 @@ fn main() {
             println!("  [{j}] {} — {}", e.zweck.as_str(), hex);
         }
     }
-    if let Some(pfad) = out {
-        std::fs::write(&pfad, &bytes).expect("Ausgabe schreibbar");
-        println!("geschrieben: {pfad} ({} Byte)", bytes.len());
+    if !gilt {
+        std::process::exit(1);
     }
 }

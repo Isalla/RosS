@@ -40,13 +40,18 @@ import hashlib  # noqa: E402
 # ------------------------------------------------------------ Bausteine
 
 
-def signatur(body: bytes) -> tuple:
+def signatur(body: bytes, samen=None) -> tuple:
     """Echte Signatur der signierten Region (M13): Digest = SHA-256 ueber
     `body` (hash-then-sign, exakt wie `rossmod::container::Signer::sign`),
     Signatur = Ed25519 ueber diesem 32-Byte-Digest, key_id = Public-Key.
-    Zweite unabhaengige Implementierung zu `rosslib::ed25519`/`rosslib::sha`."""
+    Zweite unabhaengige Implementierung zu `rosslib::ed25519`/`rosslib::sha`.
+
+    `samen` (M21-2-B): der Signier-Saame. Ohne Angabe der Verlags-Saame wie
+    bisher; mit Angabe ein fremder Saame — noetig, um den Beitritt eines
+    Fremd-Ankers zu zeigen (vor dem Wechsel abgelehnt, danach angenommen)."""
+    samen = ed25519.ROSS_SAAMEN if samen is None else samen
     digest = hashlib.sha256(body).digest()
-    sig = ed25519.sign(ed25519.ROSS_SAAMEN, digest)
+    sig = ed25519.sign(samen, digest)
     return digest, sig
 
 
@@ -55,13 +60,14 @@ def signatur(body: bytes) -> tuple:
 PROGRAMM = b"\x7fELF" + bytes(60)
 
 
-def modul_rpp(name, version, nonce, klasse, caps=()):
+def modul_rpp(name, version, nonce, klasse, caps=(), samen=None):
     """Ein signiertes Modulpaket: Deskriptor + Manifest + Programm.
 
     M13: echte Vertrauenskette — key_id ist der 32-Byte-Public-Key des
-    RosS-Verlegers, sig die 64-Byte-Ed25519-Signatur ueber dem SHA-256-Digest
-    der signierten Region. Kein Schluessel-Parameter mehr: alle Fixtures
-    teilen denselben Anker wie der Kernel."""
+    Signierers, sig die 64-Byte-Ed25519-Signatur ueber dem SHA-256-Digest der
+    signierten Region. Ohne `samen` teilen alle Fixtures den Verlags-Anker wie
+    der Kernel; mit `samen` signiert ein fremder Schluessel (M21-2-B: derselbe
+    Saame wie der Fremd-Anker der Tafel)."""
     deskriptor = 'target = "{}"\nversion = "{}"\nnonce = {}\n'.format(name, version, nonce).encode()
     manifest = 'name = "{}"\nversion = "{}"\nclass = "{}"\nabi = "ross/1"\n'.format(
         name, version, klasse
@@ -76,8 +82,8 @@ def modul_rpp(name, version, nonce, klasse, caps=()):
     for pfad, daten in eintraege:
         body += struct.pack("<H", len(pfad)) + pfad
         body += struct.pack("<I", len(daten)) + daten
-    _, sig = signatur(bytes(body))  # Digest ueber alles bisher — wie pack()
-    key_id = ed25519.ROSS_PKEY
+    _, sig = signatur(bytes(body), samen)  # Digest ueber alles bisher — wie pack()
+    key_id = ed25519.ROSS_PKEY if samen is None else ed25519.public_key(samen)
     sig_block = struct.pack("<H", len(key_id)) + key_id + sig
     return bytes(body) + struct.pack("<I", len(sig_block)) + sig_block
 
