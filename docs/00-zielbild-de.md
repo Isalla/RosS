@@ -301,8 +301,15 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   erste Einspeiser sind V1-Absagen und V7-EPT-Verletzungen; **Behörden-Übergabe
   nur auf Nutzerbefehl** (kein Auto-Upload). Macht „jeder Fehlweg bleibt spürbar"
   (Grundregel 5) erstmals zum manipulationssicheren Beweis. → [`docs/32`](32-m14-ereignisjournal.md).
+- **M21 — Anker-Tafel & Prüfer-Nachweis (S-10)** *(geplant — **vor** M15 vorgezogen,
+  weil M15s Allowliste **diese** Tafel ist)*: löst den einzelnen Verlegerschlüssel
+  durch eine **zweckgebundene Anker-Tafel** (update · modul · akte · pruefung ·
+  tafel), Änderungen nur mit **Quorum N von M**, Widerruf über die Sperrliste;
+  Pakete tragen **Prüfer-Unterschriften als Urkunden** (Autor zählt nicht als
+  eigener Prüfer) — „keine Übernahme ohne Gegenprüfung" wird maschinell
+  prüfbar und zuschreibbar. Kein Netzwerk-Pfad (S-5). → [`docs/39`](39-m21-anker-tafel-und-pruefer-nachweis.md).
 - **M15 — Ausführungspforte (V3)** *(geplant, nach M14)*: verkettet Signatur →
-  Verleger-Allowliste → Zweck zu **einer** Pforte im Produktionspfad; nichts
+  Verleger-Allowliste (= M21-Anker-Tafel, `docs/39`) → Zweck zu **einer** Pforte im Produktionspfad; nichts
   Unbeglaubigtes startet, jeder Fund geht ins Journal. → [`docs/33`](33-m15-ausfuehrungspforte.md).
 - **M16 — Ransomware-Abwehr: Änderungswächter + Köderfeld (S-2 + S-6; V4/V8)**
   *(geplant, nach M15)*: Änderungsraten-Wächter in Ross' **eigener** FS-Schicht

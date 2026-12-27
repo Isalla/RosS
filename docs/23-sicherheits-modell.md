@@ -300,6 +300,7 @@ für die zweite Akte strukturell bestens gestellt:
 | S-7 ⏳ | Riegel-Modus: einfrieren → isolieren → Riegel-Countdown mit Warnung (V9) | Antrag M7 |
 | S-8 ⏳ | Beweiskette: hashverkettete Angriffs-Akte auf der State-Partition + Behörden-Übergabe | **geöffnet als M14-3** (`docs/32`) |
 | S-9 ⏳ | Vorfalls-Analyse: Zeitlinie + Schadensinventur (Snapshot-Differenz) + Vorfalls-Karte | mit S-8, Antrag V2; liest M14-Journal |
+| S-10 ⏳ | Anker-Tafel (zweckgebunden, Quorum N von M, Widerruf) + Prüfer-Urkunden im Paket + TOFU-Betreiberanker | **getaktet als M21** (`docs/39`, vor M15 vorgezogen) |
 
 Die Tafel in §13/docs-00 bleibt in der Reihenfolge M2→…→V2.
 **Fortschreibung 2026-12-26 (nach M13):** Die S-Pakete, die an echter Krypto
@@ -307,7 +308,11 @@ oder am Journal hingen, sind nun als **eigene Meilensteine getaktet** — S-3/S-
 als **M14** (Journal + Beweiskette, aktive Baustelle), V3 als **M15**
 (Ausführungspforte, `docs/33`), S-2/S-6 als **M16** (Ransomware-Abwehr,
 `docs/34`); die QEMU-abnehmbare Hälfte der V2-Hardware-Spur (M10/M11) als
-**M17–M19** (`docs/35`–`docs/37`). S-5/S-7/S-9 bleiben Anträge. Das
+**M17–M19** (`docs/35`–`docs/37`). S-5/S-7/S-9 bleiben Anträge.
+**Fortschreibung 2026-12-27 (nach M14):** Die Vertrauensverwaltung selbst —
+einziger Verlegerschlüssel → Anker-Tafel mit Quorum und Prüfer-Urkunden — ist
+als **S-10/M21** getaktet (`docs/39`) und wird **vor M15** vorgezogen, weil
+dessen Allowliste diese Tafel sein muss. Das
 Meilenstein-Gate (§13) prüft von nun an zusätzlich gegen dieses Modell: jeder
 neue Pfad nennt, welche Impfungen ihn decken — oder benennt die Lücke ehrlich.
 

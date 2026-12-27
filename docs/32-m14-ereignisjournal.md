@@ -108,6 +108,8 @@ S-Pakete einspeisen.
   Anker-Bindung, Befehls-Wehr). Wo echte Geräte-Saamen leben, wer Anker
   ausgibt und widerruft, ist mit M14-3 **nicht** entschieden; eine Behörde muss
   vor echten Übernahmen eigene Anker setzen (`pruefakte --anker <hex>`).
+  **M21 übernimmt das** (Anker-Tafel + Prüfer-Urkunden,
+  [`docs/39`](39-m21-anker-tafel-und-pruefer-nachweis.md)).
 - **Umfang klar gestellt:** der in der Tafel ursprünglich genannte „Cloud-Ordner"
   ist bewusst **nicht** gebaut — Ross hat keinen Netzwerk-Pfad, und ein
   Auto-Upload-Dienst wäre genau das, was S-5/V5 verbieten. Übergabe ist
