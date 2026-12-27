@@ -41,7 +41,10 @@ mod efi {
         use core::ptr;
         use rossblk::BlockDevice;
         use rossjournal::ablage;
+        use rossjournal::akte;
         use rossjournal::{Art, Bruch, Bruchgrund, Journal, Pruefung, Quelle};
+        use uefi::proto::console::text::Key;
+        use uefi::table::{Boot, SystemTable};
 
         /// Abstand des Journal- Headers vom Anfang der State-Partition: die
         /// LBAs 0 (Bootzustand), 1 (Kontentop) und 2 (Sperren) sind vergeben —
@@ -321,6 +324,75 @@ mod efi {
                 Bruchgrund::KopfVerloren => "Kopf verloren",
             }
         }
+
+        // ——— M14-3: signierter Akten-Export — nur auf ausdrücklichen Befehl ———
+
+        /// Zeitspanne (ms), die am Boot-Ende auf eine Export-Taste gewartet
+        /// wird. Niemand antwortet ⇒ nichts geschieht (S-5: Befehl ist keine
+        /// Vermutung, und Schweigen ist keiner).
+        const AKTE_WARTEZEIT_MS: u64 = 8_000;
+
+        /// **M14-3 (S-5/V5):** Die signierte Akte auf Verlangen — niemals als
+        /// Dienst. Gibt es ein erklärtes Akte-Medium (Seriennummer ohne Ross-
+        /// Layout, siehe [`super::nvme`]), fragt dieser Schritt am Boot-Ende
+        /// an der Konsole; **nur der Tastendruck `E`** legt die aktuelle Akte
+        /// (Kette + bescheinigter Kopf + Ed25519 über dieselbe M13-Wurzel) auf
+        /// das Medium. Ohne Medium, ohne Taste und bei jeder anderen Taste
+        /// bleibt jedes Byte liegen, wo es ist — die Wehr ist der Punkt.
+        pub fn akte_auf_befehl(st: &mut SystemTable<Boot>) {
+            if !super::nvme::wechsel_vorhanden() {
+                return; // kein Akte-Medium: nichts zu fragen, nichts zu schreiben.
+            }
+            uefi::println!("Akte: Medium bereit — Taste E fuer signierten Export der Beweiskette.");
+            match taste_warten(st, AKTE_WARTEZEIT_MS) {
+                None => uefi::println!("Akte: keine Taste — Export unterbleibt (nur auf Befehl)."),
+                Some('e') | Some('E') => exportieren(),
+                Some(c) => {
+                    uefi::println!(
+                        "Akte: Taste '{c}' ist nicht der Exportbefehl — Export unterbleibt."
+                    )
+                }
+            }
+        }
+
+        /// Pollt die Konsole bis `budget_ms` auf eine druckbare Taste (10-ms-
+        /// Schritt wie an der Anschlagtafel). Keine Taste ⇒ `None` nach Frist.
+        fn taste_warten(st: &mut SystemTable<Boot>, budget_ms: u64) -> Option<char> {
+            let mut verstrichen: u64 = 0;
+            while verstrichen < budget_ms {
+                // Die Taste zuerst als Wert (Key ist Copy) — danach ist `st`
+                // wieder frei für den Stall.
+                let taste = match st.stdin().read_key() {
+                    Ok(Some(Key::Printable(c))) => Some(c),
+                    _ => None,
+                };
+                if let Some(c) = taste {
+                    return char::from_u32(u16::from(c) as u32);
+                }
+                st.boot_services().stall(10_000);
+                verstrichen += 10;
+            }
+            None
+        }
+
+        /// Die Akte wird erzeugt ([`akte::exportiere`] ist rein — kein I/O) und
+        /// erst hier geschrieben, ausschließlich nachdem die Frage mit `E`
+        /// beantwortet wurde. Rücklesung bestätigt; Abweichung bleibt benannt.
+        fn exportieren() {
+            let Some(j) = anblick() else {
+                uefi::println!("Akte: kein Journal — nichts zu exportieren.");
+                return;
+            };
+            let bytes = akte::exportiere(j, &akte::BEWEIS_GEHEIM_ANLAGE);
+            match super::nvme::akte_schreiben(&bytes) {
+                Ok(()) => uefi::println!(
+                    "Akte: signiert und exportiert — {} Byte, seq {} (Ruecklesung ok).",
+                    bytes.len(),
+                    j.kopf().map_or(0, |k| k.seq)
+                ),
+                Err(grund) => uefi::println!("Akte: Export gescheitert — {grund}."),
+            }
+        }
     }
 
     /// Vom UEFI-Firmware-Loader aufgerufen — bereits im Long Mode (64-Bit).
@@ -494,6 +566,13 @@ mod efi {
         // letzten Fund und noch vor dem Halt — nie in der VMX-Root.
         journal::sichere_auf_scheibe();
         journal::bericht();
+
+        // M14-3: der signierte Akten-Export auf Verlangen — niemals als Dienst.
+        // Nur wenn ein erklärtes Akte-Medium liegt, fragt Ross hier an der
+        // Konsole (Taste `E`); ohne Befehl bleibt das Medium byte-weise
+        // unveraendert (S-5/V5: Uebergabe ist ein Befehl, keine Pflicht).
+        // Noch vor dem Halt, solange Konsole und Medium leben.
+        journal::akte_auf_befehl(&mut st);
 
         // M0 steht bewusst hier: kein Reboot, kein Panic. Der Scheduler-Rahmen
         // (M1) wird spaeter an dieser Stelle aufgespannt; stall() haelt die
@@ -3215,6 +3294,67 @@ mod efi {
             nsze: u64,
         }
 
+        /// Die Seriennummer, die eine NVMe-Platte als Ross' **Akte-Medium**
+        /// erklärt (M14-3): was der Betreiber ihr physisch eingestanzt hat
+        /// (QEMU: `-device nvme,serial=...`) — Geräte-Identität, kein Deuten
+        /// aus Name oder Länge (§17). Nichts folgt aus ihr, insbesondere kein
+        /// Export: der geschieht nur auf ausdrücklichen Nutzerbefehl am
+        /// Boot-Ende (`journal::akte_auf_befehl`, S-5/V5).
+        const WECHSEL_SN: &str = "ROSSJOURNL2";
+
+        /// Die gemerkte Akte-Platte — dieselbe Zeiger-Annahme wie das Journal
+        /// seine `SCHEIBE` merkt: gültig bis `ExitBootServices`; der Export
+        /// geschieht zuvor.
+        static mut WECHSEL: Option<*mut NvmePlatte<'static>> = None;
+
+        /// Gibt es ein erklärtes Akte-Medium? Entscheidet, ob das Boot-Ende
+        /// überhaupt fragt — ohne Medium bleibt der Schritt stumm.
+        pub fn wechsel_vorhanden() -> bool {
+            // Der Wert wird kopiert, nicht referenziert (`static_mut_refs`):
+            // dieselbe Naht-Führung wie das Journal seine `SCHEIBE` liest.
+            unsafe { WECHSEL }.is_some()
+        }
+
+        /// Schreibt die Akte als zusammenhängenden Block an den Anfang des
+        /// erklärten Akte-Mediums (LBA 0 — diese Platte trägt kein Ross-Layout,
+        /// sonst wäre sie kein Medium geworden, siehe `besuche_controller`),
+        /// auf Sektorgröße gepolstert, und bestätigt durch Rücklesung.
+        /// Fail-closed an jeder Naht: kein Medium, fehlende Sektorgröße,
+        /// Kapazitätsüberschreitung, IO-Fehler oder abweichendes Rücklesebild
+        /// ⇒ dann gilt nichts als exportiert (M14-3).
+        pub fn akte_schreiben(bytes: &[u8]) -> Result<(), String> {
+            unsafe {
+                let Some(raw) = WECHSEL else {
+                    return Err("kein Akte-Medium vorhanden".into());
+                };
+                let platte = &mut *raw;
+                if bytes.is_empty() || platte.block == 0 {
+                    return Err("leere Akte oder fehlende Sektorgroesse".into());
+                }
+                let gefuellt = bytes.len().div_ceil(platte.block) * platte.block;
+                if (gefuellt / platte.block) as u64 > platte.nsze {
+                    return Err(format!(
+                        "Akte ist {} Byte — uebersteigt das Medium ({} Byte)",
+                        bytes.len(),
+                        platte.nsze.saturating_mul(platte.block as u64)
+                    ));
+                }
+                let mut gepolstert = bytes.to_vec();
+                gepolstert.resize(gefuellt, 0);
+                if let Err(f) = platte.write_blocks(0, &gepolstert) {
+                    return Err(format!("Schreiben gescheitert — {f:?}"));
+                }
+                let mut zurueck = alloc::vec![0u8; gefuellt];
+                if let Err(f) = platte.read_blocks(0, &mut zurueck) {
+                    return Err(format!("Ruecklesung gescheitert — {f:?}"));
+                }
+                if zurueck != gepolstert {
+                    return Err("Ruecklesebild weicht ab — Akte gilt nicht".into());
+                }
+                Ok(())
+            }
+        }
+
         impl BlockDevice for NvmePlatte<'_> {
             fn block_size(&self) -> usize {
                 self.block
@@ -3404,7 +3544,7 @@ mod efi {
                     return;
                 }
             };
-            {
+            let wechsel = {
                 let karte = treiber.identifikation();
                 uefi::println!(
                     "NVMe ({vid}): eigener Treiber steht — SN '{}' MN '{}' NN {}.",
@@ -3412,7 +3552,11 @@ mod efi {
                     karte.mn,
                     karte.nn
                 );
-            }
+                // M14-3: Die Seriennummer erklärt diese Platte zum Akte-Medium.
+                // Weiteres folgt aus ihr nicht — schon gar nicht die Erlaubnis
+                // zu schreiben (S-5).
+                karte.sn == WECHSEL_SN
+            };
             let treiber = match besorge_namespace(treiber) {
                 Ok(t) => t,
                 Err(f) => {
@@ -3452,12 +3596,35 @@ mod efi {
                     })),
                 )
             };
-            disks::platten_nennen(&*platte, "NVMe (eigen)");
-            schreibpfad_feuerprobe(&mut *platte, &vid);
-            a_b_bahn(&mut *platte, &vid);
-            // M14-2: die Scheibe wird als Journal-Speicher in Dienst genommen
-            // (Vorläufer geladen, Gerät gemerkt) — ohne State-Rolle ein Ruheklang.
-            super::journal::biete_scheibe_an(platte, &vid);
+            // Ab hier läuft alles über den Roh-Zeiger auf dieses geleakte
+            // Objekt: die Journal-In-Dienst-Nahme verbraucht die 'static-Leihgabe
+            // (`biete_scheibe_an`), das Akte-Medium (M14-3) soll sie behalten —
+            // sequenzielle Nutzung, kein gleichzeitiger Alias.
+            let rohpunkt = platte as *mut NvmePlatte<'static>;
+            unsafe {
+                disks::platten_nennen(&*rohpunkt, "NVMe (eigen)");
+                schreibpfad_feuerprobe(&mut *rohpunkt, &vid);
+                a_b_bahn(&mut *rohpunkt, &vid);
+                // M14-2: die Scheibe wird als Journal-Speicher in Dienst genommen
+                // (Vorläufer geladen, Gerät gemerkt) — ohne State-Rolle ein Ruheklang.
+                super::journal::biete_scheibe_an(&mut *rohpunkt, &vid);
+                // M14-3: eine Platte mit Akte-Seriennummer wird nur dann zum
+                // Wechselmedium, wenn sie nackt ist — ein Ross-Layout trägt kein
+                // Wechselmedium (fail-closed: nie wird eine Systemplatte zum
+                // Exportziel, gleich welche Seriennummer sie nennt).
+                if wechsel {
+                    if disks::rollenkarte(&*rohpunkt).is_some() {
+                        uefi::println!(
+                            "NVMe ({vid}): Akte-Medium abgelehnt — Traeger hat ein Ross-Layout."
+                        );
+                    } else {
+                        WECHSEL = Some(rohpunkt);
+                        uefi::println!(
+                            "NVMe ({vid}): Akte-Medium erkannt — nacktes Medium gemerkt, geschrieben wird nur auf Befehl."
+                        );
+                    }
+                }
+            }
         }
 
         /// M2-12 Feuerprobe des Schreibwegs: 4 KiB Muster durch Ross'

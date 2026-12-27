@@ -48,7 +48,7 @@ S-Pakete einspeisen.
 |---|---|---|---|
 | **M14-1** · **Journal-Kern** | `rossjournal` (no_std, `forbid(unsafe_code)`, nur `rosslib`): fester 256-Byte-Datensatz (explizite `Art`/`Quelle`-Codes, `zeit` optional, `text` ≤ 166 B mit Kürzungs-Flag), **Hashkette** über `rosslib::sha` (SHA-256, Genesis-Anker), gespeicherter Scheiben-Fort gegen Inhalt (`ist_unversehrt`), `pruefen`/`pruefen_gegen` (Lücke/Verkettung/Fort/Fall/Genesis/KopfVerloren), fester Ring (ältester weicht, Kopf bleibt prüfbar) | Host-Unit-Tests (18 grün): Anhängen↔Lesen-Rundlauf; Bit-Kipp im alten Eintrag ⇒ Kette nennt exakt die Bruchstelle; Ring voll ⇒ ältester weicht, `pruefen_gegen` findet Rollback/Abschneiden als `KopfVerloren`; leeres Journal ⇒ „0 Einträge", kein Panic; Clippy `-D warnings` + `fmt --check` clean | ✅ |
 | **M14-2** · **Erste Einspeiser + NVMe-Persistenz** | V1-Absagen (Signatur ungültig / `KeinVerlag`), V3-Funde (Start aus fremder Quelle — von M15 vorgesehen, hier die Schnittstelle), V7-EPT-Verletzungen (`rosshyp::ept`) rufen `journal::schreibe` statt nur zu drucken. **Persistenz:** der Ring liegt als Header (`ROJ1`) + fester Ring auf der State-Partition (LBA `state.first_lba+3`); Boot-Ende sichert, Boot-Anfang liest den Vorläufer und setzt die Folge fort | **Zwei-Boot-QEMU-Beweis (echtes KVM):** Boot 1 speist V1 (echt falsch signiertes Depot ⇒ „Depot abgewiesen — Signatur verworfen — Stufe 1") + V7 (EPT) und meldet „Verkettung ok (EPT, Signatur)", gesichert „seq 2 (Rücklesung ok)"; Boot 2 auf demselben Bild findet „Vorläufer von der Scheibe — 3 Sätze, seq 2 (**Kopf bestätigt**)" und wächst auf seq 5, Verkettung weiter `ok` ⇒ **Überleben des Neustarts bewiesen**. Host-Tests: `rossjournal`-Rundlauf (Anhängen↔Lesen, Bit-Kipp nennt Bruchstelle, Rollback ⇒ `KopfVerloren`); `rossnvme` 13 Tests inkl. fremde Spaetlingsantwort ⇒ Bahn bleibt frei | ✅ |
-| **M14-3** · **Beweiskette & Übergabe (S-8)** | signierter **Akte-Export** (Ed25519 über Kettenkopf, M13-`Ed25519Signer`) auf Wechseldatenträger/Cloud-Ordner, **nur auf ausdrücklichen Nutzerbefehl**; Verifizierer prüft Kette + Signatur | Host: exportierte Akte gegen fremden Anker ⇒ abgelehnt; Manipulation eines Eintrags ⇒ Verifizierer nennt Brichtstelle; kein Pfad schreibt/verschickt ohne Nutzerbefehl (Test: ohne Befehl bleibt die Partition unverändert) | ⏳ |
+| **M14-3** · **Beweiskette & Übergabe (S-8)** | signierter **Akte-Export** (ROJA-Akte: Kettenkopf + Ring + Ed25519 über dieselbe M13-Wurzel) auf ein **erklärtes Wechselmedium** (NVMe-Seriennummer, nur ohne Ross-Layout), **nur auf ausdrücklichen Nutzerbefehl** (Taste `E` am Boot-Ende); Host-Verifizierer `pruefakte` prüft Format → Kette → Signatur → Anker → Kopf-Gleichheit | **Echter QEMU-Doppelboot (KVM, `scripts/akte-qemu.sh`):** Lauf A — Medium erkannt, niemand antwortet, Wechselmedium bleibt **byte-weise unverändert** (S-5-Wehr); Lauf B — echter Tastendruck `E` per QMP ⇒ Akte exportiert (`seq 5`, Rücklesung ok); Verifizierer bestätigt die echte Akte (Kette, seq-Gleichheit Boot↔Prüfer, Anlagen-Anker) und **verwirft ein gekippeltes Byte benannt** („Verkettung gebrochen bei seq 5 — Fort gefälscht"). Host: fremder Anker ⇒ abgelehnt; Platte **mit** Ross-Layout wird trotz Akten-SN nie zum Exportziel. Kein Netzwerk-Pfad, kein Dienst | ✅ |
 
 **Reihenfolge:** M14-1 (Kette ist Fundament) → M14-2 (Einspeiser brauchen den Kern)
 → M14-3 (Akte braucht volle Kette). Jedes Paket einzeln abnehmbar.
@@ -81,6 +81,41 @@ S-Pakete einspeisen.
   Baustelle angefasst (M5-3/ConIn-Timing, eigene Baustelle). Die übrigen
   Abnahmezeilen, `cargo test --workspace`, `clippy --workspace -D warnings`,
   `fmt --check` und der UEFI-Build/Clippy sind grün.
+
+## Abnahme-Notiz M14-3 (2026-12-27, echter QEMU-Doppelboot unter KVM)
+
+- **Beweislauf** (`scripts/akte-qemu.sh`, zwei NVMe-Platten + QMP, echtes KVM):
+  **Lauf A** — Ross erkennt das Wechselmedium (`ROSSJOURNL2`, nackter Roh-Ring),
+  fragt an der Konsole, niemand antwortet ⇒ „keine Taste — Export unterbleibt",
+  und das Medium ist danach **weiter lauter Nullbytes** (Host-Prüfung über alle
+  16 MiB): der Export ist **kein Dienst** (S-5/V5 bestanden). **Lauf B** — ein
+  echter Tastendruck `E` (QMP `sendkey`, PS/2 → ConIn) legt die ROJA-Akte ab
+  LBA 0, Rücklesung bestätigt; der Host-Verifizierer
+  (`rossjournal/examples/pruefakte`, **dieselbe** `akte::pruefe`-Bahn wie im
+  Crate) prüft das echte Mediumbild: Akte echt, Kette heil, `seq 5` identisch
+  mit dem Boot-Bericht, Signierer = der aus dem Anlagen-Saamen **geleitete**
+  Anker. Ein gekippeltes Fort-Byte des letzten Satzes wird **benannt**
+  verworfen („Verkettung gebrochen bei seq 5 — Fort gefälscht").
+- **Zwei Wehren, beide belegt:** eine Platte **mit** Ross-Layout wird trotz
+  passender Seriennummer nie zum Exportziel (`rollenkarte`-Prüfung,
+  fail-closed); ohne Medium bleibt der Boot-Ende-Schritt stumm (keine neuen
+  Marker, Boot bleibt Byte für Byte wie vorher). Der Anlagen-Anker ist ein
+  **eigenes** Schlüsselpaar — der Verlags-Anker aus M13/Update (`VERLAG_ANKER`)
+  wird bewusst **nicht** zweckentfremdet (§17: Zweck ≠ Recht).
+- **Offener Punkt — Schlüsselverwahrung (nicht als erledigt ausgebucht):** der
+  Anlagen-Saame (`akte::BEWEIS_GEHEIM_ANLAGE`) ist eine **Platzhalter-Konstante
+  im Quelltext** und beweist damit nur den **Mechanismus** (Export, Signatur,
+  Anker-Bindung, Befehls-Wehr). Wo echte Geräte-Saamen leben, wer Anker
+  ausgibt und widerruft, ist mit M14-3 **nicht** entschieden; eine Behörde muss
+  vor echten Übernahmen eigene Anker setzen (`pruefakte --anker <hex>`).
+- **Umfang klar gestellt:** der in der Tafel ursprünglich genannte „Cloud-Ordner"
+  ist bewusst **nicht** gebaut — Ross hat keinen Netzwerk-Pfad, und ein
+  Auto-Upload-Dienst wäre genau das, was S-5/V5 verbieten. Übergabe ist
+  Datei-Export auf Wechselmedium.
+- **Nebenbefund Harness:** QEMU sperrt seine Bilder; ein Altlauf blockierte
+  einen Testboot still. Der Harness hält jetzt dagegen (Bildsperre-Wacht,
+  QMP-Socket-Erwartung, benannter QEMU-Frühtod, Tasten-Wiederholung) —
+  Werkzeug-Härtung, kein Kernel-Befund.
 
 ## Bezug zu Bestand und Toren
 

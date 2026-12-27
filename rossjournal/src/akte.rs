@@ -61,6 +61,19 @@ const KOEPF_LEN: usize = 81;
 /// Ed25519-Signatur ist immer 64 Bytes.
 const SIGNATUR_LEN: usize = 64;
 
+/// M14-3-B: **Anlagen-Schluessel** des Geräte-Beweises — ein Platzhalter, keine
+/// Verwahrung. Beide Seiten der Anlagen-Bootstraps kennen diesen Saamen: der
+/// Ross-Kernel signiert die Akte damit zur Laufzeit, der Verifizierer
+/// ([`anker_der_anlage`]) vertraut ihren Public Key als Anker. Er beweist damit
+/// **nur den Mechanismus** (Export, Signatur, Anker-Bindung, Befehls-Wehr).
+/// Die Verwahrung echter Geräte-Schluessel — wo der Saame lebt, wer Anker
+/// ausgibt und widerruft — ist offener Punkt in docs/32 und darf nicht mit
+/// diesem Platzhalter als erledigt ausgegeben werden (§17: Mechanismus ≠ Betrieb).
+pub const BEWEIS_GEHEIM_ANLAGE: SecretKey = *b"ross-m14-beweisanlage-platzhalt0";
+
+/// Der Saame ist per NVMe-/Ed25519-Definition genau 32 Bytes — zur Compilezeit.
+const _: () = assert!(BEWEIS_GEHEIM_ANLAGE.len() == 32);
+
 /// Warum eine Akte nicht gilt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Aktenfehler {
@@ -127,6 +140,29 @@ pub fn exportiere(j: &Journal, secret: &SecretKey) -> Vec<u8> {
     out.extend_from_slice(&payload);
     out.extend_from_slice(&sig);
     out
+}
+
+/// Der zu [`BEWEIS_GEHEIM_ANLAGE`] gehörende Anker — aus dem Saamen **geleitet**,
+/// nie als zweiter konstanter Behauptungs-Bytes eingebrannt: Kernel und
+/// Verifizierer teilen sich damit genau eine Wahrheit über den Anlagen-Signierer.
+pub fn anker_der_anlage() -> PublicKey {
+    ed25519::public_key(&BEWEIS_GEHEIM_ANLAGE)
+}
+
+/// Die Gesamtgröße einer Akte aus ihrem (vielleicht erst gelesenen) Anfang —
+/// das Medium-Lesezeug greift so genau die Akten-Bytes aus dem auf Sektorgröße
+/// gepolsterten Schreibbereich (der Kernel-Rücklesepfad polstert auf, M14-3).
+/// `None` bei fremder Magie, unbekannter Fassung oder abgeschnittenem Kopf.
+pub fn akte_laenge(kopf_bytes: &[u8]) -> Option<usize> {
+    if kopf_bytes.len() < KOEPF_LEN
+        || &kopf_bytes[..4] != MAGIE
+        || kopf_bytes[OFF_FASSUNG] != FASSUNG
+    {
+        return None;
+    }
+    let payload =
+        u32::from_le_bytes(kopf_bytes[OFF_LAENGE..OFF_LAENGE + 4].try_into().ok()?) as usize;
+    KOEPF_LEN.checked_add(payload)?.checked_add(SIGNATUR_LEN)
 }
 
 /// Prüft eine Akte gegen eine Liste vertrauter Anker-Schlüssel.
@@ -305,6 +341,28 @@ mod tests {
         let anker = [ed25519::public_key(&UNS)];
         akte[OFF_SEQ] ^= 0x01; // seq-Feld im Aktenkopf (Ring bleibt unverändert)
         assert_eq!(pruefe(&akte, &anker), Err(Aktenfehler::SignaturFalsch));
+    }
+
+    /// Anlagen-Rundlauf (M14-3-B): der Kernel signiert mit dem Anlagen-Saamen,
+    /// der Verifizierer vertraut dem daraus **geleiteten** Anker. Dieselbe Akte
+    /// gegen einen anderen Anker bleibt abgelehnt — die Bindung hält.
+    #[test]
+    fn anlage_akte_gilt_gegen_geleiteten_anker() {
+        let j = beispiel(4);
+        let akte = exportiere(&j, &BEWEIS_GEHEIM_ANLAGE);
+        let k =
+            pruefe(&akte, &[anker_der_anlage()]).expect("Anlagen-Akte gilt gegen Anlagen-Anker");
+        assert_eq!(k.eintraege, 4);
+        assert_eq!(
+            k.signer,
+            anker_der_anlage(),
+            "Signierer ist der abgeleitete Anker"
+        );
+        // Gegen einen fremden Anker bleibt dieselbe heile Akte abgelehnt.
+        assert_eq!(
+            pruefe(&akte, &[ed25519::public_key(&UNS)]),
+            Err(Aktenfehler::FremderAnker)
+        );
     }
 
     #[test]
