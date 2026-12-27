@@ -1,0 +1,16 @@
+[package]
+name = "rossanker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "M21 — Anker-Tafel (zweckgebunden, Quorum N von M, Widerruf) und Prüfer-Urkunden für Pakete. no_std, keine Fremd-Crates"
+
+[lib]
+name = "rossanker"
+path = "src/lib.rs"
+
+# Bewusst NUR rosslib: Echtheit ist dieselbe M13-Wurzel (rosslib::ed25519/
+# rosslib::sha), die schon Depots und Akten trägt — keine zweite Krypto-Party,
+# kein Fremd-Crate, kein unsafe (docs/39 §13-Tor 1).
+[dependencies]
+rosslib = { path = "../rosslib" }

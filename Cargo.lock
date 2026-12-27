@@ -121,6 +121,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rossanker"
+version = "0.0.0"
+dependencies = [
+ "rosslib",
+]
+
+[[package]]
 name = "rossaudio"
 version = "0.0.0"
 dependencies = [

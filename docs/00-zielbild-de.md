@@ -295,14 +295,18 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   kein Panic; `rosslib`-Gold gegen FIPS 180-4/RFC 8032, Workspace-Tests grün.
   Arbeitspakete + Tor → [`docs/31`](31-m13-krypto-wurzel.md); Sicherheitspunkt
   S-1 → [`docs/23`](23-sicherheits-modell.md).
-- **M14 — Ereignisjournal & Beweiskette (S-3 + S-8)** *(aktuelle Software-Baustelle,
-  QEMU/Host, direkt nach M13)*: ein **anhängendes, mit echter Krypto (SHA-256, M13)
+- **M14 — Ereignisjournal & Beweiskette (S-3 + S-8)** ✅ *(abgeschlossen, QEMU/Host,
+  direkt nach M13)*: ein **anhängendes, mit echter Krypto (SHA-256, M13)
   verkettetes Journal** auf der bestehenden State-Partition (`rossblk::zustand`);
   erste Einspeiser sind V1-Absagen und V7-EPT-Verletzungen; **Behörden-Übergabe
   nur auf Nutzerbefehl** (kein Auto-Upload). Macht „jeder Fehlweg bleibt spürbar"
-  (Grundregel 5) erstmals zum manipulationssicheren Beweis. → [`docs/32`](32-m14-ereignisjournal.md).
-- **M21 — Anker-Tafel & Prüfer-Nachweis (S-10)** *(geplant — **vor** M15 vorgezogen,
-  weil M15s Allowliste **diese** Tafel ist)*: löst den einzelnen Verlegerschlüssel
+  (Grundregel 5) erstmals zum manipulationssicheren Beweis. Zwei-Boot-QEMU-Beweis
+  (Persistenz) und Akten-Export-Wehr- + Beweislauf grün (`docs/32`).
+  → [`docs/32`](32-m14-ereignisjournal.md).
+- **M21 — Anker-Tafel & Prüfer-Nachweis (S-10)** *(aktuelle Software-Baustelle —
+  **vor** M15 vorgezogen, weil M15s Allowliste **diese** Tafel ist;
+  M21-1 Host-Kern `rossanker` gebaut und host-geprüft, Kernel-Pforte +
+  QEMU-Abnahme = M21-2)*: löst den einzelnen Verlegerschlüssel
   durch eine **zweckgebundene Anker-Tafel** (update · modul · akte · pruefung ·
   tafel), Änderungen nur mit **Quorum N von M**, Widerruf über die Sperrliste;
   Pakete tragen **Prüfer-Unterschriften als Urkunden** (Autor zählt nicht als
