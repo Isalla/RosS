@@ -36,6 +36,7 @@ rossinstall = { path = "../rossinstall" }
 rosspaket = { path = "../rosspaket" }
 rossjournal = { path = "../rossjournal" }
 rossanker = { path = "../rossanker" }
+rossmappe = { path = "../rossmappe" }
 rossmodell = { path = "../rossmodell" }
 rossai = { path = "../rossai" }
 rossrecovery = { path = "../rossrecovery" }

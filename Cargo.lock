@@ -84,6 +84,7 @@ dependencies = [
  "rossinstall",
  "rossjournal",
  "rosslib",
+ "rossmappe",
  "rossmedia",
  "rossmod",
  "rossmodell",
@@ -193,6 +194,13 @@ dependencies = [
 [[package]]
 name = "rosslib"
 version = "0.0.0"
+
+[[package]]
+name = "rossmappe"
+version = "0.0.0"
+dependencies = [
+ "rossblk",
+]
 
 [[package]]
 name = "rossmedia"

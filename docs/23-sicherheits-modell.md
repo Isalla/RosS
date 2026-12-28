@@ -37,7 +37,7 @@ Test gegen fremde Systeme, nur gegen Ross' eigene.
 |---|---|---|---|
 | Viren/Würmer | ausführbarer Code verbreitet sich | V1 Signaturpflicht + V3 Allowliste: ohne Verleger-Bindung startet nichts | V1 ✅-Kette (Trait), Backend real (S-1, M13); V3 ⏳ |
 | Trojaner | täuscht Legitimität vor | V1/V3 — Beglaubigung ist der Schlüssel, nicht der Name; V2 `protected` verbietet Austausch von Kernstücken | V2 ✅ (§5, lifecycle), V1/S-1 ✅ (echtes Backend seit M13) |
-| Ransomware | verschlüsselt Nutzerdaten massenhaft | V4: änderungsraten-Wächter am FS (S-2), A/B-Zustand + Nonce-Boden, State-Partition + Rescue als letztes Mittel | Anteil ✅ (A/B, Rescue), S-2 ⏳ |
+| Ransomware | verschlüsselt Nutzerdaten massenhaft | V4: änderungsraten-Wächter am FS (S-2), A/B-Zustand + Nonce-Boden, State-Partition + Rescue als letztes Mittel | Anteil ✅ (A/B, Rescue), S-2 ✅ (M16-1) |
 | Exploit (Speicher) | Überlauf/Use-after-free im Ziel | Rust `no_std`-Kern, `forbid(unsafe_code)` wo möglich, Handprüfpfade nur an Treibern; §13-Tore prüfen unsichere Pfade, Ganzzahl-/Index-Überläufe, Fehlerpfade | ✅ (Haltung), Tore ✅ je Meilenstein |
 | Privilege Escalation | kleiner Fehler → ganze Maschine | V2 kleinste Rechte; V7 Hypervisor: selbst ein voll kompromittierter Gast sieht nur seine Fenster | V7 ✅-Muster seit M6-1b |
 | DDoS | Überlastung von außen | V5: im V1 lauscht nichts (client-only Stapel); wer je lauscht, bekommt Rate-Limit und SYN-Cookies, bevor die Pforte öffnet | V5 ✅ (nichts lauscht), Regel für später ⏳ |
@@ -301,7 +301,7 @@ für die zweite Akte strukturell bestens gestellt:
 | # | Paket | Fälligkeit |
 |---|---|---|
 | S-1 ✅ | SHA-256 + Ed25519-**Prüfung** in `rosslib` (no_std), Gold gegen RFC-8032-Vektoren | **erfüllt durch M13** (`docs/31`): `rosslib::sha`/`rosslib::ed25519` handimplementiert, Gold FIPS 180-4/RFC 8032, Erfüller in `rossmod::krypto`; QEMU-Abnahme M13-4 (`M0 ERFOLG`, Manipulation fail-closed) |
-| S-2 ⏳ | Änderungsraten-Wächter in der FS-Schicht + Auto-Sperre + Report | **gebaut als M16** (`docs/34`) |
+| S-2 ✅ | Änderungsraten-Wächter in Ross' eigener Dateiablage (Mappe) + Auto-Sperre + Report | **erfüllt durch M16-1** (`docs/34`): Wächter in `rossmappe`, Sturm-Beweis auf Host (1000 Schreibvorgänge) und unter QEMU (`scripts/sturm-qemu.sh`: Sperre überlebt den Neustart, Beute bleibt lesbar) |
 | S-3 ⏳ | Ereignisjournal auf der State-Partition, erste Einspeiser: V1-Absagen, V3-Funde, V7-EPT-Verletzungen | **geöffnet als M14** (`docs/32`, aktive Baustelle) |
 | S-4 ⏳ | HTTP-Mount: Client-only-Regel festgenagelt, Receive-/Listen-Quoten | Teil von M6-4 (Quoten ✅; Regel-Festnageln offen) |
 | S-5 ⏳ | Vorfall-Meldung durch den Nutzer: bewusst gewählt, verschleiert, **kein Auto-Upload** | Antrag V2; Grenze in M14 verankert (kein Auto-Upload) |

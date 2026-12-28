@@ -118,6 +118,23 @@ impl Journal {
         text.extend_from_slice(grund);
         self.schreibe(Art::TafelWechsel, quelle, &text, zeit)
     }
+
+    /// **M16-Einspeiser.** Meldet ein Lösch-/Verschlüsselungsmuster: der
+    /// Änderungswächter der Mappe hat einen Sturm erkannt (S-2) und der Kernel
+    /// handelt. `grund` ist die fertig formulierte Meldung des Aufrufers
+    /// (Verursacher, Zähler, Tat). S-3: auch jede benannte Absage des
+    /// Wächters selbst bleibt so im Journal spürbar (docs/34 §13-Tor 4).
+    pub fn melde_loeschmuster(
+        &mut self,
+        quelle: Quelle,
+        grund: &[u8],
+        zeit: Option<u64>,
+    ) -> Option<u64> {
+        let mut text = Vec::with_capacity(14 + grund.len());
+        text.extend_from_slice(b"Loeschmuster: ");
+        text.extend_from_slice(grund);
+        self.schreibe(Art::LoeschMuster, quelle, &text, zeit)
+    }
 }
 
 #[cfg(test)]
@@ -181,6 +198,18 @@ mod tests {
         let s = &j.fenster()[0];
         assert_eq!(s.art, Art::FremdeQuelle);
         assert_eq!(s.text(), b"Start aus fremder Quelle: pfad /fremd");
+    }
+
+    #[test]
+    fn loeschmuster_meldet_als_art_vier() {
+        // M16 (docs/34 §13-Tor 4): der Sturm des Wächters erreicht das Journal
+        // als eigene Art — benannt, mit Verursacher im Grundtext.
+        let mut j = Journal::neu(8);
+        j.melde_loeschmuster(Quelle::RossBlk, b"Akteur skript.sturm: 65 Taten", None);
+        let s = &j.fenster()[0];
+        assert_eq!(s.art, Art::LoeschMuster);
+        assert_eq!(s.quelle, Quelle::RossBlk);
+        assert_eq!(s.text(), b"Loeschmuster: Akteur skript.sturm: 65 Taten");
     }
 
     #[test]

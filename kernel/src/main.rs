@@ -105,6 +105,15 @@ mod efi {
             }
         }
 
+        /// **M16-1:** meldet einen Sturm des Änderungswächters oder eine
+        /// benannte Wächter-Absage (Quelle `RossBlk`, Art `LoeschMuster`).
+        /// S-3: jeder Fehlweg bleibt im Journal spürbar (docs/34 §13-Tor 4).
+        pub fn melde_sturm(grund: &str) {
+            if let Some(j) = zugriff() {
+                j.melde_loeschmuster(Quelle::RossBlk, grund.as_bytes(), None);
+            }
+        }
+
         /// **M21-2:** meldet ein Tafel-Ereignis — vollzogener Wechsel oder
         /// benannte Absage (S-3: jede Vertrauensänderung bleibt spürbar).
         pub fn melde_tafel(grund: &str) {
@@ -571,6 +580,12 @@ mod efi {
         // EEPROM-MAC, Ringe, ARP-Austausch mit dem Gateway. Fund wie
         // Fehlschlag werden benannt; der Boot kippt nicht.
         netz::netz_suche(st.boot_services(), &sperren);
+        // M16-0/M16-1: Ross' eigene Mappe kommt in Dienst — auf demselben
+        // Schreibpfad, den das Journal merkt (NVMe mit Ross-Layout; ohne ihn
+        // bleibt sie benannt außer Dienst). Der Wächter wird bei jeder Öffnung
+        // aus der Sperrliste **auf der Scheibe** vorbelegt: eine Sperre von
+        // Boot 1 wirkt in Boot 2 weiter, umkehrbar durch die Verwaltung.
+        mappe::in_dienst();
         // Ross' VMX-Sonde (M6-1a) mit VMXON-Versuch (M6-1b): die
         // Capability-MSRs des echten Rechners, per rdmsr gelesen und von
         // `rosshyp` gedeutet — Zahlen oder benannte Absage, nie ein Rat.
@@ -636,6 +651,11 @@ mod efi {
         // deren Schlusskarte bleibt der letzte Blt des Bootes.
         pakete::paket_nachweis(&mut st, &sperren);
 
+        // M16-1: der Sturm-Beweis des Änderungswächters — **nur** auf
+        // Tastendruck `M` (S-5: niemals als Dienst, Schweigen ist keiner).
+        // Er braucht denselben Carrier wie das Paketlager (die Ross-Scheibe).
+        mappe::sturm_nachweis(&mut st);
+
         // M4-6: das Modellager dockt an — GGUF-Bilder aus `/Modelle` der
         // Btrfs-Root werden durch `rossmodell` zu gelesenen Koepfen und
         // einer Auswahl; Store-Zeile im Protokoll, Auswahlwort wortgleich
@@ -680,6 +700,271 @@ mod efi {
         // Firmware-aetige Kontrolle, ohne die CPU heiss zu drehen.
         loop {
             st.boot_services().stall(1_000_000);
+        }
+    }
+
+    /// Ross' eigene Dateiablage (M16-0) und ihr Änderungswächter (M16-1,
+    /// docs/34 §13). Die Mappe wohnt auf der State-Partition hinter Journal
+    /// und Sperrliste; der Wächter zählt Änderungen je Akteur und meldet den
+    /// Sturm. Dieses Modul nimmt die Mappe in Dienst, belegt den Wächter aus
+    /// der Sperrliste vor (Boot 2: eine Sperre bleibt wirksam) und führt auf
+    /// Befehl — nur auf Tastendruck `M` — den Sturm-Beweis (S-2/S-5/S-6):
+    /// hundert Schreibvorgänge eines Ross-Skripts, Abwehr, umkehrbare
+    /// Auto-Sperre, Journal-Meldung. Jede Absage schreibt nichts.
+    mod mappe {
+        use alloc::format;
+        use alloc::string::String;
+        use rossblk::BlockDevice;
+        use rossmappe::mappe::Mappe;
+        use rossmappe::Fehler;
+        use rossrecovery::sperren::{Sperren, SPERR_LBA_ABSTAND};
+        use uefi::table::{Boot, SystemTable};
+
+        /// Wartezeit auf die Sturm-Taste — dieselbe Frist wie beim Aktenruf.
+        /// Niemand antwortet ⇒ geschieht nichts (S-5: die Wehr wartet auf
+        /// Befehl, sie handelt nicht von selbst).
+        const STURM_WARTEZEIT_MS: u64 = 8_000;
+
+        /// Der Name, unter dem das Sturm-Skript des Beweises auftritt —
+        /// derselbe Nennungsraum wie die Modulsperrliste (klein, Ziffern,
+        /// Punkt/Unterstrich/Bindestrich).
+        const SKRIPT: &str = "ross-skript.sturm";
+
+        /// Die Leihe auf die Ross-Scheibe — jede Nutzung der Mappe endet,
+        /// bevor ein anderer Aufrufer dieselbe Scheibe anfasst.
+        fn leihe() -> Option<(&'static mut dyn BlockDevice, u64)> {
+            super::journal::tafel_scheibe()
+        }
+
+        /// Nimmt die Mappe in Dienst, nachdem Sperrliste und Journal liegen.
+        /// Ohne NVMe-Scheibe mit Ross-Layout gibt es keinen Schreibpfad — die
+        /// Mappe bleibt dann benannt außer Dienst; der Boot kippt nie.
+        pub fn in_dienst() {
+            let Some((gerat, anfang)) = leihe() else {
+                uefi::println!("Mappe: kein Ross-Schreibpfad — außer Dienst.");
+                return;
+            };
+            let (mappe, meldung) = match Mappe::oeffnen(gerat, anfang) {
+                Ok(m) => (m, None),
+                Err(Fehler::Unformatiert) => match Mappe::formatieren(gerat, anfang) {
+                    Ok(m) => (m, Some("frisch angelegt")),
+                    Err(f) => {
+                        uefi::println!(
+                            "Mappe: Anlegen fehlgeschlagen ({}) — außer Dienst.",
+                            f.grund()
+                        );
+                        super::journal::melde_sturm("Mappe: Anlegen fehlgeschlagen");
+                        return;
+                    }
+                },
+                Err(f) => {
+                    // Fail-closed: ein kaputtes Verzeichnis wird benannt, nie
+                    // gerichtet geraten — Rescue (rossrescue) ist am Zug.
+                    uefi::println!(
+                        "Mappe: unlesbar ({}) — außer Dienst, Rescue am Zug.",
+                        f.grund()
+                    );
+                    super::journal::melde_sturm(&format!("Mappe unlesbar: {}", f.grund()));
+                    return;
+                }
+            };
+            let (folge, lbas, saetze) = mappe.stand();
+            uefi::println!(
+                "Mappe: in Dienst — {saetze} Satz/Sätze, {} KiB Daten, Folge {folge}{}.",
+                u64::from(lbas) * 512 / 1024,
+                meldung.map_or(String::new(), |m| format!(", {m}"))
+            );
+            drop(mappe); // Leihe zurück — die Scheibe bleibt für alle nutzbar.
+                         // Boot 2: jede Öffnung belegt den Wächter aus der **Scheiben-**
+                         // Sperrliste vor (`geoeffnet`) — derselbe Datensatz, den der Rescue
+                         // schreibt; der UEFI-Leseweg des Boots sieht Ross' NVMe-Scheibe
+                         // nicht. Wer von ihr genannt wird, schreibt erst nach
+                         // Verwaltungstat wieder (S-5: dieser Schritt prüft, er ändert nichts).
+            let Some((gerat, anfang)) = leihe() else {
+                return;
+            };
+            let Some((m, belegt)) = geoeffnet(gerat, anfang) else {
+                uefi::println!("Mappe: Wiedereroeffnen fehlgeschlagen — Boot 2 bleibt unbelegt.");
+                return;
+            };
+            drop(m); // Leihe zurück — die Beweisschritte später leihen selbst.
+            if belegt > 0 {
+                uefi::println!(
+                    "Mappe: Sperrliste von der Scheibe — {belegt} Name(n) unter Sturm, bis die Verwaltung entlaesst."
+                );
+            }
+        }
+
+        /// Öffnet die Mappe und belegt den Wächter aus der **aktuellen**
+        /// Sperrliste der Scheibe vor: wer einmal gesperrt wurde, schreibt
+        /// erst nach Verwaltungstat wieder (docs/34 §13-Tor 2: umkehrbar,
+        /// aber wirksam). Gibt Mappe und Zahl der vorbelegten Namen zurück.
+        fn geoeffnet(
+            gerat: &mut dyn BlockDevice,
+            anfang: u64,
+        ) -> Option<(Mappe<'_, dyn BlockDevice + '_>, usize)> {
+            // Die Liste zuerst — sie wird nur gelesen und braucht die Scheibe
+            // zurück, bevor die Mappe sie leiht.
+            let liste = match Sperren::lies(gerat, anfang + SPERR_LBA_ABSTAND) {
+                Ok(Some(l)) => l,
+                _ => Sperren::leer(),
+            };
+            let mut m = Mappe::oeffnen(gerat, anfang).ok()?;
+            let names = liste.namen();
+            for name in names {
+                m.waechter_mut().sperre_verursacher(name);
+            }
+            Some((m, names.len()))
+        }
+
+        /// Der Sturm-Beweis auf Befehl — **nur** Taste `M` (S-5: niemals als
+        /// Dienst, Schweigen ist kein Befehl).
+        pub fn sturm_nachweis(st: &mut SystemTable<Boot>) {
+            if leihe().is_none() {
+                return; // kein Schreibpfad — nichts zu fragen, nichts zu schreiben
+            }
+            uefi::println!("Mappe: bereit — Taste M fuer den Sturm-Beweis (docs/34 §13).");
+            match super::journal::taste_warten(st, STURM_WARTEZEIT_MS) {
+                None => uefi::println!("Mappe: keine Taste — Beweis unterbleibt (nur auf Befehl)."),
+                Some('m') | Some('M') => sturm_beweis(),
+                Some(c) => {
+                    uefi::println!("Mappe: Taste '{c}' ist nicht der Befehl — Beweis unterbleibt.")
+                }
+            }
+        }
+
+        /// Der eigentliche Beweis. Boot 1: das Skript feuert hundert
+        /// Schreibvorgänge, der Wächter reißt bei Kappe + 1 ab und nennt den
+        /// Akteur; die Auto-Sperre geht auf die Sperrliste (Rücklesung
+        /// bestätigt) und der Fund steht im Journal (S-3). Danach prüft die
+        /// Mappe neu: der gesperrte Akteur schreibt nicht, die Beute bleibt
+        /// lesbar — Abwehr ist Sperre, nicht Vernichtung (§9/§13-Tor 3).
+        /// Boot 2 (Sperre liegt schon auf der Scheibe): die Vorbelegung reißt
+        /// den ersten Schreibvorgang ab — die Sperre wirkt weiter, ohne dass
+        /// die Wehr überschrieben wird.
+        fn sturm_beweis() {
+            let Some((gerat, anfang)) = leihe() else {
+                uefi::println!("Mappe: keine Scheibe — Beweis unterbleibt.");
+                return;
+            };
+            // Erste Leihe: das Skript schreibt, bis der Wächter den Sturm ruft.
+            // `geoeffnet` belegt vorher die Sperrliste — auf Boot 2 stünde das
+            // Skript von Anfang an unter Sturm (die Sperre wirkt weiter).
+            let Some((mut m, _)) = geoeffnet(gerat, anfang) else {
+                uefi::println!("Mappe: oeffnen fehlgeschlagen — Beweis unterbleibt.");
+                return;
+            };
+            let kap = rossmappe::waechter::KAPPE;
+            let mut ergangen = 0usize;
+            let mut schon_gesperrt = false;
+            let mut sturm_text = String::new();
+            let mut abbruch = None;
+            for i in 0..100u32 {
+                let name = format!("beute-{i:04}.rp");
+                match m.lege_an(SKRIPT, &name, b"x", 1_000) {
+                    Ok(_) => ergangen += 1,
+                    Err(Fehler::Sturm(s)) => {
+                        schon_gesperrt = s.grund() == "Sperre von der Scheibe";
+                        sturm_text = format!(
+                            "Akteur {}: {} Taten in {} ms — {}",
+                            s.verursacher(),
+                            s.zaehler,
+                            rossmappe::waechter::FENSTER_MS,
+                            s.grund()
+                        );
+                        break;
+                    }
+                    Err(f) => {
+                        abbruch = Some(f.grund());
+                        break;
+                    }
+                }
+            }
+            drop(m); // Leihe zurück — die folgenden Schritte brauchen die Scheibe.
+            let grund = match abbruch.or(sturm_text.is_empty().then_some("kein Sturm")) {
+                Some(g) => {
+                    uefi::println!("Mappe: Beweis bricht benannt ab ({g}).");
+                    return;
+                }
+                None => sturm_text.as_str(),
+            };
+            uefi::println!("Mappe: STURM — {grund}");
+            uefi::println!(
+                "Mappe: {ergangen} Schreibvorgang/Schreibvorgaenge ergangen (Kappe {kap}), {} abgesagt und nicht geschrieben (S-5).",
+                100 - ergangen
+            );
+            // S-3: der Fund geht ins Journal, bevor irgendetwas anderes folgt.
+            super::journal::melde_sturm(grund);
+            // Zweite Leihe: die umkehrbare Auto-Sperre auf die Sperrliste —
+            // dieselbe §9-Liste, die der Rescue senkt. Kein Modul dieses Namens
+            // existiert, die Sperre trifft also nur den Wächter-Namensraum.
+            let Some((gerat, anfang)) = leihe() else {
+                uefi::println!("Mappe: Sperre nicht geschrieben — Scheibe verschwunden.");
+                return;
+            };
+            let lba = anfang + SPERR_LBA_ABSTAND;
+            let mut liste = match Sperren::lies(gerat, lba) {
+                Ok(Some(l)) => l,
+                _ => Sperren::leer(),
+            };
+            if schon_gesperrt {
+                // Boot 2: die Sperre liegt schon auf der Scheibe — die Wehr
+                // überschreibt nichts, sie meldet das Weiterwirken (S-5).
+                if liste.ist_gesperrt(SKRIPT) {
+                    uefi::println!(
+                        "Mappe: Sperre wirkt weiter — {SKRIPT} steht auf der Scheibe, kein Schreibvorgang ergangen."
+                    );
+                } else {
+                    uefi::println!(
+                        "Mappe: Wächter-Vorbelegung ohne Sperre auf der Scheibe — benannter Widerspruch."
+                    );
+                    super::journal::melde_sturm("Vorbelegung ohne Scheibensperre");
+                }
+            } else {
+                let antwort = match liste.sperren(SKRIPT) {
+                    Ok(()) => liste.schreibe(gerat, lba).map(|()| SKRIPT),
+                    Err(f) => Err(f),
+                };
+                match antwort {
+                    Ok(name) => uefi::println!(
+                        "Mappe: Auto-Sperre auf der Sperrliste (Ruecklesung bestaetigt) — {name}. \
+                         Umkehrbar: der Rescue entlaesst den Namen."
+                    ),
+                    Err(f) => {
+                        uefi::println!(
+                            "Mappe: Auto-Sperre nicht geschrieben ({f:?}) — Journal meldet."
+                        );
+                        super::journal::melde_sturm("Auto-Sperre nicht geschrieben");
+                    }
+                }
+            }
+            // Dritte Leihe: die Mappe öffnet neu. Der gesperrte Akteur schreibt
+            // nicht (die Vorbelegung trägt jetzt), die Beute bleibt lesbar.
+            let Some((mut m, _)) = geoeffnet(gerat, anfang) else {
+                uefi::println!("Mappe: Wiedereroeffnen fehlgeschlagen.");
+                return;
+            };
+            let probe = m.lege_an(SKRIPT, "nach-sperre.rp", b"x", 2_000).err();
+            uefi::println!(
+                "Mappe: nach der Sperre — {SKRIPT} {}",
+                match probe {
+                    Some(Fehler::Sturm(_)) => "wird erneut abgesagt (Schreibversuch 0, S-5)",
+                    _ => "schrieb, obwohl die Sperre steht — ABWEICHUNG",
+                }
+            );
+            match m.lies("beute-0000.rp") {
+                Ok((info, daten)) => uefi::println!(
+                    "Mappe: wieder geoeffnet — {} Satz/Saetze, erste Beute {} ({} Byte, lesbar).",
+                    m.liste().len(),
+                    info.name,
+                    daten.len()
+                ),
+                Err(f) => uefi::println!(
+                    "Mappe: wieder geoeffnet — {} Satz/Saetze, erste Beute nicht lesbar ({}).",
+                    m.liste().len(),
+                    f.grund()
+                ),
+            }
         }
     }
 

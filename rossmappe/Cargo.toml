@@ -1,0 +1,13 @@
+[package]
+name = "rossmappe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ross' eigener schreibbarer Dateispeicher (M16-0, §8): eine kleine Mappe auf der State-Partition — append-eigene Datensaetze mit Pruefsumme, zwei Verzeichniskopien, festen Kappen und dem Aenderungswaechter als einzigem zentralem Haken (S-2); host-geprueft, kein unsafe."
+
+[lib]
+name = "rossmappe"
+path = "src/lib.rs"
+
+[dependencies]
+rossblk = { path = "../rossblk" }
