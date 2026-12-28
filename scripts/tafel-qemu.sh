@@ -11,10 +11,11 @@
 #      seq 2 (Quorum gegen die ALTE Tafel), gesichert auf der State-Partition
 #      und gemerkt im Anti-Rollback-Boden. Beim Fremd-Paket wandert der
 #      Absage-Grund eine Stufe vor: erst „Schluessel nicht auf der Tafel”
-#      (Signatur-Stufe, seq 1), nach dem Wechsel „keine gueltige
-#      Pruefer-Urkunde” (Zähl-Stufe M21-2-C — ein Buendel haelt dieser
-#      Harness vor, das zeigt urkunden-qemu.sh). Der Grund-Wandel beweist:
-#      der neue Anker gilt.
+#      (Verleger-Stufe der Ausführungspforte, seq 1), nach dem Wechsel „keine
+#      gueltige Pruefer-Urkunde” (Zähl-Stufe M21-2-C — ein Buendel haelt
+#      dieser Harness vor, das zeigt urkunden-qemu.sh). Der Grund-Wandel
+#      beweist: der neue Anker gilt. In Lauf 1 steht der Pforten-Fund zusätzlich
+#      als „Start aus fremder Quelle” im Journal (M15-2, V3, S-3).
 #   3  STAND: der nächste Boot lädt die Tafel von der Scheibe (seq 2), ohne
 #      Taste, ohne Neuen Wurzel-Wechsel. Der liegengebliebene Kandidat seq 2
 #      wird als Wiederholung abgelehnt (Rollschutz).
@@ -243,6 +244,21 @@ else
   fi
   vorrat "$S"
   [[ "${VORRAT:-x}" == "0" ]] || { sag "FEHLER: Lauf 1 nimmt etwas an (${VORRAT:-?})."; FEHLER=1; }
+  # M15-2 (V3, docs/33): die Absage der Ausführungspforte ist ein Fund aus
+  # fremder Quelle — sie steht als Journal-Satz auf der Scheibe. Der Text
+  # „Start aus fremder Quelle” wird ausschließlich von melde_fremde_quelle
+  # geschrieben (Art::FremdeQuelle); der Grundtext stammt aus der Pforte.
+  # Der Rohcheck beweist: der V3-Fund überlebt den Boot (S-3).
+  FUND=$(dd if="$PLATTE" bs=512 skip=$(( STAAT + 3 )) count=32 status=none \
+    | grep -ac 'Start aus fremder Quelle' || true)
+  FUND_GRUND=$(dd if="$PLATTE" bs=512 skip=$(( STAAT + 3 )) count=32 status=none \
+    | grep -ac 'fremd.schub.rpp abgewiesen — Signaturschluessel nicht auf der Tafel' || true)
+  if [[ "$FUND" -ge 1 && "$FUND_GRUND" -ge 1 ]]; then
+    sag "Journal-Rohcheck: der V3-Fund steht im Journal — fremde Quelle, Grund benannt (S-3)."
+  else
+    sag "FEHLER: der V3-Fund steht nicht im Journal (Funde: ${FUND:-0}, Grund: ${FUND_GRUND:-0})."
+    FEHLER=1
+  fi
 fi
 
 # ---- Lauf 2: echter Tastendruck 'T' — Wechsel wird vollzogen ----------------

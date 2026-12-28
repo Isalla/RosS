@@ -344,9 +344,15 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   Verleger-Allowliste (= M21-Anker-Tafel, `docs/39`) → Zweck zu **einer** Pforte im Produktionspfad; nichts
   Unbeglaubigtes startet, jeder Fund geht ins Journal. **M15-1 Pforten-Kern** ✅ —
   `rosspaket::pforte::erlaube` entscheidet in fester Reihenfolge (Signatur →
-  Tafel **zweckgebunden** → Zweck), 19 benannte Absagegründe mit festem
-  Journal-Text; die Pforte verschärft die Aufnahme: ein `update`-Anker startet
-  kein Modul, ein `modul`-Anker kein Depot (§17). → [`docs/33`](33-m15-ausfuehrungspforte.md).
+  Tafel **pflichtgebunden** → Zweck), 19 benannte Absagegründe mit festem
+  Journal-Text; die Pforte verschärft die Aufnahme **asymmetrisch** (§17,
+  Unterordnung): ein `modul`-Anker schreibt nie das Depot, der stärkere
+  `update`-Anker darf Module ausliefern (sichtbar in `Freigabe::buerge`).
+  **M15-2 Production-Anbindung** ✅ — beide Startpunkte des Kernels laufen
+  durch die Pforte gegen die *aktive* Tafel: Vorrat (`vorrat_durch_pforte`)
+  und A/B-Slot (`depot_anlegen`, Pflicht `update`); Vertrauens-Absagen stehen
+  als „Start aus fremder Quelle” im Journal (`Art::FremdeQuelle`,
+  Journal-Rohcheck in `tafel-qemu.sh`). → [`docs/33`](33-m15-ausfuehrungspforte.md).
 - **M16 — Ransomware-Abwehr: Änderungswächter + Köderfeld (S-2 + S-6; V4/V8)**
   *(geplant, nach M15)*: Änderungsraten-Wächter in Ross' **eigener** FS-Schicht
   mit Auto-Sperre (Rescue bleibt offen) plus Lockvögel/Tarpits; Beweis ist ein

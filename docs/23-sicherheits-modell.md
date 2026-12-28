@@ -66,11 +66,17 @@ Treiberstart gelesen. Bestand ✅.
 **V3 — Allowliste als Ausführungspforte.** Treiber und Pakete starten
 nur aus beglaubigten Quellen; Nutzerprogramme erben dieselbe Pforte.
 Ein Fund „Startversuch aus fremder Quelle“ geht ins Journal (S-3) und
-ist damit unauslöschlich gemeldet. **Läuft als M15** (`docs/33`): der
-Pforten-Kern entscheidet seit M15-1 (Signatur → Tafel zweckgebunden →
-Zweck, benannte Gründe) — die Anbindung des Produktionspfads und der
-Journal-Einspeisung fehlt noch (M15-2). Der Journal-Grund (S-3) war
-vorher in **M14** (`docs/32`) gelegt.
+ist damit unauslöschlich gemeldet. **Seit M15 real** (`docs/33`): der
+Pforten-Kern (`rosspaket::pforte::erlaube`) entscheidet in fester
+Reihenfolge — Signatur → Tafel **pflichtgebunden** (Depot: nur
+`update`; Modul: `modul` oder `update` — Unterordnung, sichtbar in
+`Freigabe::buerge`) → Zweck, jede Absage benannt. M15-2 hat beide
+Produktionspfade angebunden: Der Paketvorrat füllt sich nur noch durch
+die Pforte, und der A/B-Slot schreibt ausschließlich nach `update`-
+Bürgschaft; Vertrauens-Absagen speist der Kernel erstmals in
+`melde_fremde_quelle` (`Art::FremdeQuelle`) — der Journal-Rohcheck in
+`tafel-qemu.sh` weist den Fund auf der Scheibe nach. Der Journal-Grund
+(S-3) war vorher in **M14** (`docs/32`) gelegt.
 
 **V4 — Ransomware-Bremse.** Zwei Teile: (a) Bestand — A/B-Update mit
 Nonce-Boden, State-Partition, Rescue-Werkzeug; (b) **S-2**, der

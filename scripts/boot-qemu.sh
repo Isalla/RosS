@@ -797,7 +797,7 @@ immer	E42	SL	Login — Audio login.wav	Medien (.*login.wav gespielt	login.wav ni
 immer	E43	SL	Login — Schlusskarte	Login: Schlusskarte gemalt	Schlusskarte nicht gemalt
 immer	E44	SS	Sperre — Verriegelung	Login: keine Anmeldung — gesperrt	Verriegelung nach Fehlschlaegen fehlt
 immer	E45	SK	Konsole — Anmeldung	Login (Konsole): anna (Admin)	anna nicht auf Konsole angemeldet
-immer	E46	SL	Login — Paket signiert (M13)	Paket: /Pakete/spiele.raider.rpp — spiele.raider 0.2.1 von Ross-Werkstatt	Echt signiertes Paket nicht durch die Kette
+immer	E46	SL	Login — Paket signiert (M13)	Paket: /Pakete/spiele.raider.rpp — spiele.raider 0.2.1 von tafel-0	Echt signiertes Paket nicht durch die Kette
 immer	E47	SL	Login — Vorrat gebaut	Paket: Vorrat gebaut — 2 Paket(e), 0 abgewiesen	Vorrat (2 Pakete) nicht gebaut
 immer	E48	SL	Login — Sitzung	Paket: Sitzung — bob (Standard)	Paket-Sitzung nicht gestartet
 immer	E49	SL	Login — Rechtegrenze	nein: systemweiter Eingriff braucht Admin	Rechtegrenze nicht bewiesen
@@ -816,7 +816,7 @@ immer	E61	SF	Sperrfilter — Sperrliste 2	Modul-Sperrliste — 2 Modul(e): netz.
 immer	E62	SF	Sperrfilter — §9 Lesesperre	Modul steht auf der Sperrliste — gelesen wird es nicht (§9)	§9-Lesesperre nicht bewiesen
 immer	E63	SF	Sperrfilter — Vorrat gefiltert	Paket: Vorrat gebaut — 1 Paket(e), 0 abgewiesen	Gefilterter Vorrat (1 Paket) nicht gebaut
 immer	E64	SS	Sperre — Konsent offen	Paket: Konsent ohne Antwort — spiele.raider bleibt zu	Konsent-Offenhaltung (Sperre) nicht bewiesen
-immer	E65	SK	Konsole — Paketangebot	Paket (Konsole): spiele.raider 0.2.1 von Ross-Werkstatt	Paketangebot auf Konsole fehlt
+immer	E65	SK	Konsole — Paketangebot	Paket (Konsole): spiele.raider 0.2.1 von tafel-0	Paketangebot auf Konsole fehlt
 immer	E66	SK	Konsole — Konsent erteilt	Konsent erteilt — spiele.raider ist startbereit	Konsent auf Konsole nicht erteilt
 immer	E67	SR	Rescue — Ross-Platte	Rescue: Ross-Platte .*Rettungsstand A	Rettungsstand A nicht erkannt
 immer	E68	SR	Rescue — haengende Lage	Boot: aktiv B, gut A, Versuche 2/3, Boden 7, anhaengig 9 (Gen 5)	Haengende A/B-Lage nicht erkannt

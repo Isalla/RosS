@@ -4,11 +4,14 @@
 # Was dieser Harness zeigt (docs/32, M14-2-Abnahme), und nur was er zeigt:
 #   V1  Ein Depot mit einem ABSICHTLICH falsch signierten Paket (mkupdate.py
 #       --falsch: richtiger Verleger-Schluessel, fremder Signatur-Same) wird von
-#       der Pruefkette abgewiesen — der Grund ist eine echte Signaturentwarnung,
-#       keine Laengen- oder Endungsdeutung (§17).
+#       der Ausführungspforte abgewiesen — der Grund ist eine echte
+#       Signaturentwarnung, keine Laengen- oder Endungsdeutung (§17). Seit
+#       M15-2 ist dieser Fund eine Vertrauenssache: er steht als
+#       „Start aus fremder Quelle” im Journal (Art::FremdeQuelle, docs/33).
 #   V7  Der Ross-Demo-Gast laeuft unter echtem KVM (vmx durchgereicht) und
 #       beruehrt das Geraetefenster — jede EPT-Verletzung ist ein Fund.
-#   Kette  Der Boot-Report nennt beide Fund-Arten und die Verkettung ist ok.
+#   Kette  Der Boot-Report nennt beide Fund-Arten (EPT, fremde Quelle) und
+#       die Verkettung ist ok.
 #   Scheibe  Der Stand sichert auf die NVMe-State-Partition mit Ruecklesung;
 #       ein ZWEITER Boot auf demselben, unveraendert liegengebliebenen Bild
 #       findet den Vorlaeufer und setzt die Folge fort (seq waechst).
@@ -118,16 +121,18 @@ if ! journal_boot boot1; then
 else
   S1="$ARBEIT/serial-boot1.log"
   grep -qaF "$MARK_PANIK" "$S1" && { sag "FEHLER: Boot 1 meldete [PANIC]."; FEHLER=1; }
-  # V1: ein Depot wird wegen der Signatur abgewiesen.
+  # V3 (M15-2): ein Depot aus fremder Quelle wird von der Ausführungspforte
+  # abgewiesen — „Signaturschluessel nicht auf der Tafel”, gemeldet als
+  # fremde Quelle (vorher V1-Signaturkanal; docs/33).
   grep -qa "Paket: Depot abgewiesen" "$S1" \
-    || { sag "FEHLER: V1 fehlt — kein Depot wegen Signatur abgewiesen."; FEHLER=1; }
+    || { sag "FEHLER: V3 fehlt — kein Depot wegen fehlender Beglaubigung abgewiesen."; FEHLER=1; }
   # V7: der Demo-Gast lief und antwortete (mindestens ein Gast-Ausstieg).
   grep -qa "Ross meldet Gast-" "$S1" \
     || { sag "FEHLER: V7 fehlt — kein Gast-Ausstieg (VMX nicht durchgereicht?)."; FEHLER=1; }
   # Report: beide Fund-Arten und die Kette ist ok.
-  grep -qE "Journal: [0-9]+ Eintrag.*Verkettung ok .*EPT.*Signatur" "$S1" \
-    || grep -qE "Journal: [0-9]+ Eintrag.*Verkettung ok .*Signatur.*EPT" "$S1" \
-    || { sag "FEHLER: Report nennt nicht beide Fund-Arten mit 'Verkettung ok'."; FEHLER=1; }
+  grep -qE "Journal: [0-9]+ Eintrag.*Verkettung ok .*EPT.*fremde Quelle" "$S1" \
+    || grep -qE "Journal: [0-9]+ Eintrag.*Verkettung ok .*fremde Quelle.*EPT" "$S1" \
+    || { sag "FEHLER: Report nennt nicht beide Fund-Arten (EPT, fremde Quelle) mit 'Verkettung ok': $(grep -aE 'Journal: [0-9]+ Eintrag' "$S1" | tail -1)"; FEHLER=1; }
   # Ruecklesung auf der Scheibe bestaetigt.
   grep -qa "Rücklesung ok" "$S1" \
     || grep -qa "Ruecklesung ok" "$S1" \
@@ -163,7 +168,7 @@ fi
 
 echo
 if [[ $FEHLER -eq 0 ]]; then
-  echo "== GRUEN: Journal fuehrt V1 + V7, Verkettung ok, NVMe-Ruecklesung;"
+  echo "== GRUEN: Journal fuehrt V1 (als fremde Quelle, M15-2) + V7, Verkettung ok, NVMe-Ruecklesung;"
   echo "   Boot 2 findet den Vorlaeufer und setzt seq fort — Persistenz bewiesen. =="
   exit 0
 else

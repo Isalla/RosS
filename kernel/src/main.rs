@@ -123,6 +123,18 @@ mod efi {
             }
         }
 
+        /// **V3 (M15-2):** meldet die Absage der Ausführungspforte — ein Start,
+        /// dem die Beglaubigung fehlte (`Art::FremdeQuelle`). Nur
+        /// Vertrauenssachen laufen hierhin (docs/33): Struktur- und
+        /// Zweckmangel sind kein fremde-Quelle-Fund und bleiben im
+        /// Absagen-Kanal von [`Self::melde_signatur`]. Der Vollzug (eine
+        /// Freigabe) ist kein Fehlweg und wird nicht gemeldet.
+        pub fn melde_start(grund: &str) {
+            if let Some(j) = zugriff() {
+                j.melde_fremde_quelle(Quelle::RossPaket, grund.as_bytes(), None);
+            }
+        }
+
         /// **M21-2-D:** meldet die verweigerte Akten-Ausfertigung (S-3: jeder
         /// Fehlweg benannt). Quelle ist das Journal selbst: die Akte
         /// beglaubigt die Kette, nicht ein Paket; der Vollzug ist kein Fehlweg
@@ -2984,8 +2996,6 @@ mod efi {
         use rosslib::Slot;
         use rossmod::container::Package;
         use rossmod::depot;
-        use rossmod::update::{parse_descriptor, Target};
-        use rossmod::{BeglaubigterVerifizierer, Sha256Digester};
         use rossnvme::{Fehler, Geraet, Konfig, Treiber};
         use uefi::proto::unsafe_protocol;
         use uefi::table::boot::{
@@ -3843,122 +3853,32 @@ mod efi {
             super::journal::melde_tafel(grund);
         }
 
-        /// Alle gültigen `update`-Anker der Starttafel — oder benannt der
-        /// Grund, warum keiner da ist. Gesperrte Einträge zählen nie mit.
-        pub(super) fn update_anker(
-        ) -> Result<alloc::vec::Vec<[u8; 32]>, rossanker::tafel::Tafelfehler> {
-            let wurzel = wurzel_bytes().ok_or(rossanker::tafel::Tafelfehler::Format)?;
-            let t = rossanker::tafel::lese_tafel(wurzel)?;
-            Ok(t.eintraege()
-                .filter(|e| e.zweck == rossanker::Zweck::Update && e.ist_gueltig(None))
-                .map(|e| *e.schluessel)
-                .collect())
-        }
+        // Die Grunde der Signatur- und der Verlegerstufe nennt seit M15-2
+        // die Pforte selbst — `rosspaket::pforte::Abweisung::grund` trägt
+        // den fertigen Journal-Text. Der Kernel legt keine eigene
+        // Grund-Raterei mehr neben die Entscheidung (§13-Tor: eine
+        // Entscheidung, ein Grund; docs/33).
 
-        /// Alle gültigen `update`-**und** `modul`-Anker der aktiven Tafel —
-        /// die Verlegerliste des Vorrats (§17: wer Module liefern darf, darf
-        /// noch nicht das System überschreiben; die Depot-Kette prüft weiter
-        /// ausschließlich `update`).
-        pub(super) fn verleger_anker(
-        ) -> Result<alloc::vec::Vec<[u8; 32]>, rossanker::tafel::Tafelfehler> {
-            let wurzel = wurzel_bytes().ok_or(rossanker::tafel::Tafelfehler::Format)?;
-            let t = rossanker::tafel::lese_tafel(wurzel)?;
-            Ok(t.eintraege()
-                .filter(|e| {
-                    (e.zweck == rossanker::Zweck::Update || e.zweck == rossanker::Zweck::Modul)
-                        && e.ist_gueltig(None)
-                })
-                .map(|e| *e.schluessel)
-                .collect())
-        }
-
-        /// Der Verifizierer der echten Kette für das A/B-Depot: ein Update-Paket
-        /// trägt die `update`-Pflicht, also bürgen nur gültige `update`-Anker
-        /// (Zweckbindung, docs/39) — UND echte Ed25519-Signatur. `Digest` ist
-        /// SHA-256 (`Sha256Digester`).
-        pub(super) fn vertrauens_verifizierer() -> BeglaubigterVerifizierer {
-            match update_anker() {
-                Ok(anker) => BeglaubigterVerifizierer::neu(anker),
-                Err(_) => {
-                    uefi::println!(
-                        "Anker-Tafel: keine gültige Wurzel — niemand beglaubigt (fail-closed)."
-                    );
-                    BeglaubigterVerifizierer::neu(alloc::vec::Vec::new())
+        /// Alle gültigen Anker, die auf der **aktiven** Tafel die
+        /// Verlegerpflicht tragen: das gültige `update` (System) und die
+        /// gültigen `modul`-Anker (Pakete). Seit M15-2 prüft die Pforte je
+        /// Fund pflichtgebunden gegen dieselbe Tafel (docs/33) — diese
+        /// Aufzählung ist nur der **Frühcheck**, ob die Paketverwaltung
+        /// überhaupt ruhen muss: ohne einen einzigen bürgenden Anker hätte
+        /// die Pforte nichts, wogegen sie prüfen könnte (fail-closed wie seit
+        /// M21-2-B; S-10: die Tafel **ist** die Allowliste).
+        pub(super) fn verleger_anker() -> Result<alloc::vec::Vec<[u8; 32]>, ()> {
+            let wurzel = wurzel_bytes().ok_or(())?;
+            let tafel = rossanker::tafel::lese_tafel(wurzel).map_err(|_| ())?;
+            let mut out = alloc::vec::Vec::new();
+            for e in tafel.eintraege() {
+                if matches!(e.zweck, rossanker::Zweck::Update | rossanker::Zweck::Modul)
+                    && e.ist_gueltig(None)
+                {
+                    out.push(*e.schluessel);
                 }
             }
-        }
-
-        /// Dasselbe für die Paket-Sonde: hier dürfen `update`- **und** `modul`-
-        /// Anker bürgen (die Sonde liest Modul-Pakete beider Herkunft). Ohne
-        /// gültige Wurzel bleibt die Liste leer — niemand beglaubigt.
-        pub(super) fn verleger_verifizierer() -> BeglaubigterVerifizierer {
-            match verleger_anker() {
-                Ok(anker) => BeglaubigterVerifizierer::neu(anker),
-                Err(_) => {
-                    uefi::println!(
-                        "Anker-Tafel: keine gültige Wurzel — niemand beglaubigt (fail-closed)."
-                    );
-                    BeglaubigterVerifizierer::neu(alloc::vec::Vec::new())
-                }
-            }
-        }
-
-        /// Warum scheiterte die Signaturprüfung? Benannt (§17: nicht alles
-        /// ist „Signatur”, und Zweck ≠ Recht). `buergen` nennt die Zwecke, die
-        /// für diese Stufe bürgen — das A/B-Depot verlangt `update`, die
-        /// Paket-Sonde `update` **oder** `modul`. Der Schlüssel wird nur
-        /// **berichtet** — aus einem abgewiesenen Paket fließt nichts.
-        pub(super) fn signatur_absage(paket: &[u8], buergen: &[rossanker::Zweck]) -> String {
-            let inhalt = match Package::inspect(paket) {
-                Ok(i) => i,
-                Err(_) => return String::from("Signaturblock unlesbar"),
-            };
-            let b = &inhalt.sig_block;
-            if b.len() < 2 {
-                return String::from("Signaturblock zu kurz");
-            }
-            let idlen = u16::from_le_bytes([b[0], b[1]]) as usize;
-            let Some(kid) = b.get(2..2 + idlen) else {
-                return String::from("Schlüsselkennung abgeschnitten");
-            };
-            let Ok(k32) = <[u8; 32]>::try_from(kid) else {
-                return alloc::format!(
-                    "Signaturschluessel fremde Laenge ({} B) — nicht auf der Tafel",
-                    kid.len()
-                );
-            };
-            let wurzel = match wurzel_bytes() {
-                Some(b) => b,
-                None => {
-                    return String::from("Anker-Tafel ohne gültigen Stand — niemand beglaubigt")
-                }
-            };
-            match rossanker::tafel::lese_tafel(wurzel) {
-                Err(_) => String::from("Anker-Tafel unlesbar — niemand beglaubigt"),
-                Ok(t) => {
-                    let eintrag = t.findet(&k32);
-                    match eintrag {
-                        // Bürgt der Schluessel für genau diese Pflicht (gültig),
-                        // dann ist die Signatur selbst der Bruch.
-                        Some(e) if e.ist_gueltig(None) && buergen.contains(&e.zweck) => {
-                            String::from("Signatur passt nicht zum Anker")
-                        }
-                        // Er steht auf der Tafel, aber ein anderer Zweck trägt
-                        // diese Pflicht nicht — das ist ein eigener Grund.
-                        Some(e) if e.ist_gueltig(None) => alloc::format!(
-                            "Anker gilt als {}, doch nicht als {} — er buergt nicht",
-                            e.zweck.as_str(),
-                            buergen
-                                .first()
-                                .map_or(String::new(), |z| String::from(z.as_str()))
-                        ),
-                        Some(_) => String::from(
-                            "Anker auf der Tafel, doch nicht gültig (Frist oder Sperre)",
-                        ),
-                        None => String::from("Signaturschluessel nicht auf der Tafel"),
-                    }
-                }
-            }
+            Ok(out)
         }
 
         // ---- M21-2-B: Wechsel-Pforte — Tafel neben dem Journal, Kandidat auf dem Medium ----
@@ -4492,29 +4412,58 @@ mod efi {
                 uefi::println!("NVMe ({vid}): A/B-Depot: Pruefsumme falsch — Paket ignoriert.");
                 return;
             }
-            let verifizierer = vertrauens_verifizierer();
-            if Package::verify_signature(paket, &verifizierer, &Sha256Digester).is_err() {
-                let grund = signatur_absage(paket, &[rossanker::Zweck::Update]);
-                uefi::println!("NVMe ({vid}): A/B-Depot: {grund} — Paket ignoriert.");
+            // M15-2 (V3): dieser Weg ist der einzige, auf dem im Boot
+            // Paket-Bytes zu geschriebenem Code werden — er geht durch die
+            // Pforte. Die Pflicht eines Depots ist `update`: nur ein gültiger
+            // `update`-Anker buergt, ein `modul`-Anker nie (docs/33). Weil die
+            // Pforte fuer Modul-Pakete auch den `update`-Anker zulaesst
+            // (Unterordnung), wird hier zusaetzlich die Pflicht verlangt:
+            // ein Modul-Paket des Verlags schreibt den Slot nicht.
+            let Some(wurzel) = wurzel_bytes() else {
+                uefi::println!(
+                    "NVMe ({vid}): A/B-Depot: Anker-Tafel ohne gueltigen Stand — niemand beglaubigt, Depot nicht angelegt."
+                );
+                super::journal::melde_start(
+                    "A/B-Depot abgewiesen — keine gueltige Anker-Tafel — niemand beglaubigt den Start",
+                );
                 return;
-            }
+            };
+            let freigabe = match rosspaket::pforte::erlaube(paket, wurzel, None) {
+                Ok(f) if matches!(f.pflicht, rossanker::Zweck::Update) => f,
+                Ok(f) => {
+                    // Die Pforte liesse es als *Modul* durch — als Depot nicht.
+                    uefi::println!(
+                        "NVMe ({vid}): A/B-Depot: {} ist kein Kernel-Ziel — Depot nicht angelegt.",
+                        f.angebot.name
+                    );
+                    return;
+                }
+                Err(a) => {
+                    let grund = a.grund();
+                    uefi::println!("NVMe ({vid}): A/B-Depot: {grund} — Paket ignoriert.");
+                    // Vertrauenssache ⇒ V3-Fund (`Art::FremdeQuelle`), sonst
+                    // die Absage der bisherigen Art (docs/33).
+                    if a.ist_vertrauenssache() {
+                        super::journal::melde_start(&alloc::format!(
+                            "A/B-Depot abgewiesen — {grund}"
+                        ));
+                    } else {
+                        super::journal::melde_signatur(&alloc::format!(
+                            "A/B-Depot abgewiesen — {grund}"
+                        ));
+                    }
+                    return;
+                }
+            };
             let Ok(inhalt) = Package::inspect(paket) else {
                 uefi::println!("NVMe ({vid}): A/B-Depot: Struktur verworfen — Paket ignoriert.");
                 return;
             };
-            let Ok(m) = parse_descriptor(core::str::from_utf8(&inhalt.manifest).unwrap_or(""))
-            else {
-                uefi::println!("NVMe ({vid}): A/B-Depot: Deskriptor unlesbar — Paket ignoriert.");
-                return;
-            };
-            if !matches!(m.target, Target::Kernel) {
-                uefi::println!("NVMe ({vid}): A/B-Depot: Ziel ist nicht Kernel — ignoriert.");
-                return;
-            }
-            if m.nonce <= zustand.boden_nonce {
+            let nonce = freigabe.angebot.nonce;
+            if nonce <= zustand.boden_nonce {
                 uefi::println!(
                     "NVMe ({vid}): A/B-Depot: nonce {} <= Boden {} — Anti-Rollback verwirft.",
-                    m.nonce,
+                    nonce,
                     zustand.boden_nonce
                 );
                 return;
@@ -4542,7 +4491,7 @@ mod efi {
             }
             uefi::println!(
                 "NVMe ({vid}): A/B-Update: Signatur geprueft, nonce {} ueber Boden {}.",
-                m.nonce,
+                nonce,
                 zustand.boden_nonce
             );
             if let Err(f) = platte.write_blocks(ziel_first, daten) {
@@ -4568,7 +4517,7 @@ mod efi {
             zustand.gut = zustand.aktiv;
             zustand.aktiv = ziel;
             zustand.versuche = MAX_VERSUCHE;
-            zustand.anhaenge_nonce = m.nonce;
+            zustand.anhaenge_nonce = nonce;
             zustand.generation += 1;
             match zustand.schreibe(platte, state_lba) {
                 Ok(()) => uefi::println!(
@@ -7783,9 +7732,7 @@ mod efi {
         use rossdisplay::{Farbe, Flaeche, DUNKEL, FOKUS, KOERPER, RAND, TEXT};
         use rossmod::depot;
         use rossmod::identity::{Role, User};
-        use rosspaket::{
-            ausfuehren, verwalt_text, Angebot, AngebotFehler, Antwort, VerwaltFehler, Verwaltung,
-        };
+        use rosspaket::{ausfuehren, Angebot, Antwort, Verwaltung};
         use rossshell::Ziel;
         use uefi::prelude::*;
         use uefi::proto::media::block::BlockIO;
@@ -8099,40 +8046,31 @@ mod efi {
         /// Erststart-Waechter davor und dahinter.
         pub fn paket_nachweis(st: &mut SystemTable<Boot>, sperren: &rossrecovery::Sperren) {
             let mut v = Verwaltung::neu();
-            // Die Verlegerliste kommt seit M21-2 aus der **aktiven Anker-Tafel**
-            // (S-10): die Verlegerpflicht tragen die gültigen `update`- **und**
-            // `modul`-Anker — die Tafel weist je Schlüssel genau einen Zweck zu,
-            // darum bündelt diese Pflicht beide (docs/39). Die Kette verlangt
-            // später denselben Schlüssel plus echte Signatur. Fail-closed: keine
-            // gültige Wurzel ⇒ Verwaltung ruht.
-            match super::nvme::verleger_anker() {
-                Ok(anker) => {
-                    if anker.is_empty() {
-                        uefi::println!(
-                            "Paket: Tafel ohne gültige update-/modul-Anker — Verwaltung ruht."
-                        );
-                        return;
-                    }
-                    for (i, k) in anker.iter().enumerate() {
-                        if v.verleger
-                            .aufnehmen(&k[..], &format!("Starttafel {i}"))
-                            .is_err()
-                        {
-                            uefi::println!(
-                                "Paket: Verlegerliste ablehnend — Paketverwaltung ruht."
-                            );
-                            return;
-                        }
-                    }
-                }
-                Err(_) => {
-                    uefi::println!(
-                        "Paket: Anker-Tafel unlesbar oder kein Stand — Paketverwaltung ruht (fail-closed)."
-                    );
-                    return;
-                }
+            // M15-2 (V3): der Vorrat wird **nicht mehr direkt** hingelegt,
+            // sondern durch die Pforte gefüllt (`vorrat_durch_pforte`) — gegen
+            // die *aktive* Anker-Tafel, pflichtgebunden: ein Depot verlangt
+            // den gültigen `update`-Anker, ein Modul den `modul`- **oder**
+            // `update`-Anker (Unterordnung, docs/33 und docs/39). Die
+            // Allowliste **ist** diese Tafel — eine zweite Vertrauensliste
+            // gibt es nicht, und die Prüfung geschieht bei jedem Fund aufs
+            // Neue, nicht einmal bei der Aufnahme. Fail-closed: ohne lesbare
+            // Wurzel ruht die Verwaltung — niemand beglaubigt.
+            let Some(wurzel) = super::nvme::wurzel_bytes() else {
+                uefi::println!(
+                    "Paket: Anker-Tafel unlesbar oder kein Stand — Paketverwaltung ruht (fail-closed)."
+                );
+                return;
+            };
+            // Die Tafel muss auch selbst etwas tragen: kein gültiger Anker,
+            // der für irgendeine Startpflicht bürgt ⇒ die Pforte hat nichts,
+            // wogegen sie prüfen könnte (fail-closed, wie seit M21-2-B).
+            if super::nvme::verleger_anker()
+                .map(|a| a.is_empty())
+                .unwrap_or(true)
+            {
+                uefi::println!("Paket: Tafel ohne gültige update-/modul-Anker — Verwaltung ruht.");
+                return;
             }
-            let anker = super::nvme::verleger_verifizierer();
             let funde = platten_bytes(st.boot_services(), sperren);
             if funde.is_empty() {
                 uefi::println!(
@@ -8146,10 +8084,11 @@ mod efi {
             let buendel = super::nvme::buendel_suchen(st.boot_services());
             let mut abgewiesen = 0usize;
             for (quelle, bytes) in &funde {
-                match v.vorrat_hinlegen(bytes, &anker, &rossmod::Sha256Digester) {
-                    Ok(a) => {
+                match v.vorrat_durch_pforte(bytes, wurzel, None) {
+                    Ok(freigabe) => {
+                        let a = &freigabe.angebot;
                         // §9 am Depot-Angebot: die Bytes tragen keinen
-                        // Dateinamen, den Namen kennt erst die Aufnahme —
+                        // Dateinamen, den Namen kennt erst die Pforte —
                         // was auf der Liste steht, nimmt die Liste zurueck.
                         if sperren.ist_gesperrt(&a.name) {
                             v.vorrat_entnehmen(&a.name);
@@ -8185,25 +8124,27 @@ mod efi {
                             }
                         }
                     }
-                    Err(f) => {
+                    Err(abweisung) => {
                         abgewiesen += 1;
-                        // §17: die Signatur-Stufe nennt den *wirklichen* Grund —
-                        // Schluessel nicht auf der Tafel ist etwas anderes als
-                        // eine unechte Signatur. M14-2 V1: der Fund wandert ins
-                        // Journal (die Konsole meldet ihn ohnehin); das Journal
-                        // kuerset nur, wenn der Text die Kappe uebersteigt.
-                        let grund = if matches!(f, VerwaltFehler::Angebot(AngebotFehler::Signatur))
-                        {
-                            super::nvme::signatur_absage(
-                                bytes,
-                                &[rossanker::Zweck::Update, rossanker::Zweck::Modul],
-                            )
+                        // §17 und S-3: die Pforte nennt den *wirklichen* Grund
+                        // ihrer Stufe — „Schluessel nicht auf der Tafel" ist
+                        // etwas anderes als eine unechte Signatur, und ein
+                        // Struktur- oder Zweckmangel ist kein V3-Fund. Der
+                        // Fund wandert ins Journal (die Konsole meldet ihn
+                        // ohnehin); das Journal kuerset nur, wenn der Text die
+                        // Kappe uebersteigt.
+                        let grund = abweisung.grund();
+                        if abweisung.ist_vertrauenssache() {
+                            // V3: eine Absage der Ausführungspforte ist der
+                            // gemeldete Fund — `Art::FremdeQuelle`.
+                            super::journal::melde_start(&alloc::format!(
+                                "Paket {quelle} abgewiesen — {grund}"
+                            ));
                         } else {
-                            verwalt_text(&f)
-                        };
-                        super::journal::melde_signatur(&format!(
-                            "Paket {quelle} abgewiesen — {grund}"
-                        ));
+                            super::journal::melde_signatur(&alloc::format!(
+                                "Paket {quelle} abgewiesen — {grund}"
+                            ));
+                        }
                         uefi::println!("Paket: {quelle} abgewiesen — {grund}");
                     }
                 }
