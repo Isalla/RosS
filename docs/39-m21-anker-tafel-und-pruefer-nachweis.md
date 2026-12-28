@@ -218,10 +218,17 @@ M14-3 bleibt davon unberührt: Export ist **Beweis**, nicht **Zulassung**.
   Boden gemerkt, **dasselbe** Paket-Bytes gilt; nächster Boot ⇒ Stand von der
   Scheibe, Wiederholung abgelehnt; Stand gelöscht bei gemerktem Boden ⇒
   niemand beglaubigt (fail-closed, Rescue).
-- **QEMU-Boot (M21-2-C, offen):** Paket von **fremdem Team-Anker** signiert mit
-  zwei echten Prüfer-**Urkunden** ⇒ Pforte lässt zu; ein Prüfer fehlt /
-  Schlüssel widerrufen ⇒ Absage benennt den Grund und **schreibt Journal-Satz**
-  (dazu fehlt die Urkunden-Zählung in der Pforte, siehe offene Punkte).
+- **QEMU-Boot (M21-2-C, bewiesen):** Paket von **fremdem Verlags-Anker**
+  signiert, dazu ein echtes Urkunden-**Bündel** eines fremden Prüfers aus der
+  Tafel ⇒ die Pforte lässt zu; Bündel fehlt / Prüferschlüssel fremd ⇒ die Pforte
+  nimmt ihr Angebot zurück und die Absage nennt den Grund und **schreibt einen
+  Journal-Satz** (benanntes Zählen erfüllt; die Quorum-Schwelle „3 von 5" ist
+  offener Punkt, nicht Größe der Beweiskette).
+- **QEMU-Boot (M21-2-D, bewiesen):** `akte`-Anker aus der **aktuellen** Tafel —
+  Gültigkeit ist überlebt/revozierbar: Wechsel auf eine Tafel **ohne**
+  `akte`-Eintrag ⇒ derselbe `E`-Befehl wird verweigert, fail-closed, und die
+  Verweigerung steht im Journal; `pruefakte --tafel` prüft hostseitig gegen
+  dieselbe Tafel (roh, Stand und Kandidat).
 
 ## Stand — Meilensteinarbeit
 
@@ -231,6 +238,8 @@ M14-3 bleibt davon unberührt: Export ist **Beweis**, nicht **Zulassung**.
 | **M21-2-A** · **Starttafel als Root** | eingebrannte `STARTTAFEL` (ROSTAF seq 1) ersetzt `VERLAG_ANKER` als **einzige** Wurzel: `update`-Anker = Verlagschlüssel (unverändert), `tafel`-Anker = Verwaltung (Platzhalter-Saame, s. offene Punkte); Verifizierer und Verlegerliste tafel-getrieben, Absagen benannt (§17) | Unit: `rossanker/tests/starttafel.rs` (Wurzel fest verglichen, Zweckbindung, Wechsel braucht Verwaltungssignatur); QEMU: `journal-qemu.sh` + `akte-qemu.sh` grün — fremd-signiertes Depot bleibt abgewiesen, Verkettung ok, seq-Folge über Boot 2 bewiesen | ✅ |
 | **M21-2-B** · **Wechsel-Pforte + QEMU** | persistierter Tafel-**Stand** (`ROSSAFV1`, State-Partition Abstand 36) und **Anti-Rollback-Boden** (`ROSSAFB1`, Abstand 68) im gemeinsamen Rahmen-Codec `rossanker::datei`; Boot-Reihenfolge Boden → Stand → Pforte; **Kandidat** (`ROSSAFK1`) nackt auf dem Wechselmedium bei LBA 2048, geprüft **gegen die alte Tafel**; Wechsel nur auf echten Tastendruck `T`, Vollzug = schreiben + rücklesen + Boden merken + Journal-Satz; Stand-`seq` unter dem Boden ⇒ verworfen, Stand fehlt bei gemerktem Boden ⇒ niemand beglaubigt (kein Rückfall auf die Starttafel); Pforte ruht bei wurzelloser Wurzel (Rescue); Signatur-Absagen nach Pflicht benannt (§17: `update` fürs Depot, `update`/`modul` für Modul-Sonde) | QEMU-Vierfachstart unter KVM (`scripts/tafel-qemu.sh`, Bilder bleiben zwischen den Läufen erhalten): **Lauf 1** Kandidat seq 2 liegt, keine Taste ⇒ „keine Taste — Wechsel unterbleibt”, Wechselmedium per SHA-256 bytegleich, Fremd-Paket benannt abgewiesen („Signaturschluessel nicht auf der Tafel”); **Lauf 2** Taste `T` per QMP ⇒ „gewechselt seq 1 -> 2”, „gesichert”, Boden gemerkt, **dasselbe Fremd-Paket** (Saame „Ross M21 Fremdanker Probe”, `c6950869…`) jetzt angenommen *(seit M21-2-C wandert hier der Grund eine Stufe vor: die Signatur gilt, die Zählung fehlt — `urkunden-qemu.sh` beweist die Aufnahme mit Bündel)*; **Stand-Prüfung** mit derselben Lesebahn (`kernel/examples/tafel_stand.rs`): seq 2, drei Anker, Boden seq 2 und Journal-Satz „Anker-Tafel: gewechselt seq 1 -> 2” (S-3); **Lauf 3** ohne Befehl ⇒ „Stand von der Scheibe — seq 2”, liegengebliebener Kandidat als Wiederholung abgelehnt, Fremd-Paket gilt weiter; **Lauf 4** Stand-Gebiet gelöscht, Boden erhalten ⇒ „Tafelstand fehlt, Boden merkt seq 2 — niemand beglaubigt (fail-closed)”, Pforte ruht, Paketverwaltung ruht. Dazu 24 Unit-Tests des Rahmen-Codecs (`rossanker::datei`), Host-Prüfer `tafel_pruefen.rs`, Fremd-Saame in `scripts/mkpaket.py`/`mkbtrfs.py --fremdpaket`; Regressionen `journal-qemu.sh` und `akte-qemu.sh` grün; Workspace-Tests und Clippy (Host **und** UEFI) `-D warnings` clean, rustfmt clean | ✅ |
 | **M21-2-C** · **Urkunden-Zählung (zweite Stufe)** | Zählung **hinter** der Signaturentscheidung: Im Ok-Zweig nach der Sperrenprüfung muss für jedes Paket eines **fremden Verlags** (Anker-Zweck `modul`) ein **Bündel** (`ROSSPRU1`-Rahmen, 144-Byte-Urkunden, ≤ 32) in `/Pakete` auf den **Paket-Digest** zeigen und **≥ 1 unabhängigen Prüfer** der Tafel zählen; des Verlags eigene Pakete (`update`-Anker) sind frei — **der Verlag prüft nie sich selbst**, der Autor zählt nie mit; fehlt die Zählung, **nimmt die Pforte ihr Angebot zurück** (`vorrat_entnehmen`), jede Absage **benannt** im Journal (`melde_gegenpruefung`, S-3, Fundquelle = Ablage-Pfad); Bündel sind kein Vertrauensgegenstand ⇒ keine Sperrliste, unlesbare Rahmen zählen nicht und werden benannt (`Buendelfehler` vierfach: Rahmen/Leer/RasterFremd/ZuViele); reine Funktion `urkunden_gegen_tafel`, Host-Gerüst `urkunden_bauen.rs`, Bild-Beilage `mkbtrfs.py --buendel` (Inode 273) | QEMU-Vierfachstart (`scripts/urkunden-qemu.sh`): **Lauf 1** ohne Taste ⇒ Kette weist benannt ab, Zählung wirkte nie; **Lauf 2** Taste `T`, **kein Bündel** ⇒ Siegel echt, Angebot zurückgenommen, Vorrat 0, Journal-Rohcheck (`dd skip=24582`) findet „Paket /Pakete/fremd.schub.rpp — Gegenpruefung nicht erreicht: keine gueltige Pruefer-Urkunde gefunden”; **Lauf 3** echtes Bündel (Prüfer-Anker „Ross M21 Prueferanker Probe”, Bindung byte-identisch gegen das Bild-Paket geprüft) ⇒ Fremd-Paket im Vorrat 3/1; **Lauf 4** Bündel vom **fremden** Prüferschlüssel ⇒ „Urkunde 1: Schluessel nicht auf der Tafel”, Vorrat 0. Dazu 2 neue Unit-Tests (`buendel_rahmen_und_raster`, `zaehlung_am_gelesenen_buendel_…`: Duo zählt einfach, Autor und Nicht-Pruefer-Zweck nicht); Regressionen `tafel/journal/akte-qemu.sh` grün, Workspace-Tests, Clippy Host + UEFI `-D warnings`, rustfmt clean | ✅ |
+
+| **M21-2-D** · **`akte`-Anker aus der Tafel** | die Geltung des Akten-Signierers wandert aus der Quelltext-Konstante in die Struktur: die eingebrannte `STARTTAFEL` wächst auf **drei** Einträge — der aus dem Anlagen-Saame geleitete Public Key steht als `akte`-Anker auf ihr (fest verglichen: `c75de289…`, Unit-Test, kein Neubau darf ihn stillschweigend ändern); der Kernel prüft **vor jedem Export** gegen die **aktive** Tafel (`gaeltiger_anker`, Zweck `akte`, fail-closed — keine Geltung, kein Export), die Verweigerung meldet er ins Journal und sichert es selbst (die reguläre Sicherung liegt vor der Akte-Frage); `BEWEIS_GEHEIM_ANLAGE` ist damit nur noch **Schlüssel-Speicher**, nicht mehr Geltungs-Quelle — wechselbar und sperrbar wie jedes andere Vertrauen; `pruefakte` erhält `--tafel <datei>` (Ankerliste = gültige `akte`-Einträge der Tafel, roh oder im Stand-/Kandidaten-Rahmen; Tafel ohne `akte`-Anker beglaubigt nichts) | QEMU-Dreifachstart (`scripts/akte-qemu.sh` nachgezogen): **Lauf B** echter Tastendruck `E` ⇒ Export, Verifizierer bestätigt Signierer `c75de289…`; **Tafel-Positiv** `pruefakte --tafel starttafel.bin` gegen das echte Medium ⇒ gilt; **Tafel-Negativ** gegen eine Tafel ohne `akte`-Eintrag ⇒ „nichts wird beglaubigt (fail-closed)”; **Lauf C** Wechsel (`T`) auf Kandidaten seq 2 **ohne** `akte`-Eintrag, dann `E` ⇒ „kein gueltiger akte-Anker in der Tafel — Export verweigert (fail-closed)”, kein Export, Journal-Rohcheck findet die Verweigerung auf der Scheibe (S-3). Dazu Unit `anlagen_anker_gilt_nur_fuer_akte` (Zweckbindung: derselbe Schlüssel gilt für `update`/`tafel`/`pruefung`/`modul` **nicht**); Regressionen `tafel/journal/urkunden-qemu.sh` grün; Workspace-Tests, Clippy Host + UEFI `-D warnings`, rustfmt clean | ✅ |
 
 ## Offene Punkte (nicht als erledigt ausgebucht)
 
@@ -246,9 +255,14 @@ M14-3 bleibt davon unberührt: Export ist **Beweis**, nicht **Zulassung**.
    Benutzer gesetzte Uhr, beides noch unentschieden), ist jede Urkunde
    zeitlich unbeschränkt zugelassen; die Anzeige „abgelaufen” gilt nur im
    Host-Modell (`rossanker::urkunde::pruefen` mit `zeit`).
-4. Der **Platzhalter-Anlagen-Saame** aus M14-3 (`BEWEIS_GEHEIM_ANLAGE`) wird
-   von M21 abgelöst: `akte`-Anker kommen dann **aus der Tafel**, nicht aus
-   Quelltext-Konstanten.
+4. Der **Platzhalter-Anlagen-Saame** aus M14-3 (`BEWEIS_GEHEIM_ANLAGE`) — seit
+   **M21-2-D** gilt sein Anker **über die Tafel**: die `akte`-Befugnis kommt
+   aus dem `akte`-Eintrag der aktiven Tafel (Export-Gate im Kernel,
+   `pruefakte --tafel`), die Konstante ist nur noch Schlüssel-Speicher.
+   **Offen bleibt die Verwahrung**: wer den echten Geräte-Saamen hält, wer
+   `akte`-Anker ausgibt und widerruft (docs/32) — bis dahin trägt die Tafel
+   denselben dokumentierten Platzhalter, den M14-3 bewiesen hat (§17:
+   Struktur ≠ Betrieb).
 
 ## Bezug zu Bestand und Toren
 

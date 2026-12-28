@@ -268,8 +268,11 @@ else
     FEHLER=1
   fi
   # S-3: der Grund steht im Journal — roh auf der State-Partition nachgewiesen.
-  if dd if="$ARBEIT/platte.img" bs=512 skip="$STAAT" count=700 status=none \
-     | grep -aq "Gegenpruefung nicht erreicht"; then
+  # Nicht `grep -q` in der Pipeline: Vorzeit-Exit sendet SIGPIPE an dd und
+  # pipefail machte die Leitung falsch-negativ; `-c` liest bis EOF.
+  ZT=$(dd if="$ARBEIT/platte.img" bs=512 skip="$STAAT" count=700 status=none \
+       | grep -ac "Gegenpruefung nicht erreicht")
+  if [[ "$ZT" -gt 0 ]]; then
     sag "Journal: die Zählungs-Absage steht benannt auf der Scheibe (S-3)."
   else
     sag "FEHLER: die Zählungs-Absage steht nicht im persistierten Journal."

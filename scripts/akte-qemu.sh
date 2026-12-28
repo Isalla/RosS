@@ -13,10 +13,18 @@
 #   V  Der Host-Verifizierer (dieselbe pruefe-Bahn wie im crate) prüft das
 #      echte Mediumbild: Akte echt, Kette bis zum gemeldeten seq, Signierer =
 #      Anlagen-Anker. Ein gekippeltes Byte im Bild ⇒ VERWORFEN, benannt.
+#   C  M21-2-D: Die Geltung wohnt bei der Tafel. Nach einem Wechsel (Taste 'T')
+#      auf eine Tafel ohne `akte`-Eintrag verweigert selbst der ausdrückliche
+#      'E'-Befehl den Export — Verweigerung benannt auf der Konsole und im
+#      selben Boot auf Scheibe gesichert (S-3). Hostseitig prüft `pruefakte
+#      --tafel` gegen dieselbe Tafel: mit Anker gilt die Akte, ohne beglaubigt
+#      nichts.
 #
-# Wie journal-qemu.sh unter echtem KVM; zwei Boote auf gleichbleibenden
-# Bildern (Boot A ohne Taste, Boot B mit Taste). Das Wechselmedium entsteht
-# nacktes Nullbild — Layout-Nummer ROSSJOURNL2 erklärt es zum Akte-Medium.
+# Wie journal-qemu.sh unter echtem KVM; drei Boote auf gleichbleibenden
+# Bildern (A ohne Taste, B mit Taste `E`, C Wechsel `T` + Befehl `E`), dazu
+# hostseitige Verifikation mit `pruefakte`.
+# Das Wechselmedium entsteht als nacktes Nullbild — Layout-Nummer ROSSJOURNL2
+# erklärt es zum Akte-Medium; ab Lauf C trägt es zusätzlich den Kandidaten.
 #
 # Nutzung:  scripts/akte-qemu.sh [--timeout SEK]
 # Erfolg:   Exit 0 wenn Wehr und Export grün; Exit 1 bei Abweichung; Exit 2
@@ -83,12 +91,17 @@ MARK_MEDIUM="Akte-Medium erkannt"
 MARK_FRAGE="Akte: Medium bereit"
 MARK_WEHR="Akte: keine Taste"
 MARK_EXPORT="Akte: signiert und exportiert"
+MARK_VERW="Export verweigert (fail-closed)"
+MARK_TAFEL_FRAGE="Anker-Tafel: Kandidat seq"
+MARK_TAFEL_WECHSEL="Anker-Tafel: gewechselt"
 MARK_BERICHT="Verkettung"
 MARK_PANIK="[PANIK]:"
+STAAT=24582
 
 # ---- Ein Akte-Boot: QEMU mit zwei NVMe-Platten + QMP-Taste -------------------
-# $1 = Laufname, $2 = "taste" wenn per QMP 'e' gegeben werden soll (sonst
-# reine Wehr: niemand antwortet). Wartet auf den End-Marker des Akte-Schritts.
+# $1 = Laufname, $2 = "taste" wenn per QMP 'e' gegeben werden soll, "verweigern"
+# fuer M21-2-D (erst 't' an der Tafel-Pforte, spaeter 'e' an der Akte-Frage),
+# sonst reine Wehr: niemand antwortet. Wartet auf den End-Marker des Akte-Schritts.
 akte_boot() {
   local name="$1" geschmack="${2:-}"
   local ser="$ARBEIT/serial-$name.log"
@@ -108,7 +121,7 @@ akte_boot() {
     -device nvme,drive=nvm1,serial=ROSSJOURNL2 \
     -audiodev none,id=n0 -device intel-hda -device hda-duplex,audiodev=n0 \
     >/dev/null 2>"$ARBEIT/qemu-$name.log" &
-  local pid=$! erreicht=0 getan=0 fruehtod=0
+  local pid=$! erreicht=0 getan=0 getan2=0 fruehtod=0
   # QMP-Socket muss existent sein, bevor eine Taste geworfen werden kann —
   # fehlt es, war der Start fehlerhaft (Bildsperre? Argumentfehler?).
   for _ in $(seq 1 50); do
@@ -138,8 +151,31 @@ akte_boot() {
     ) &
     getan=$!
   fi
+  # M21-2-D-Verweigerung: zwei Tasten der Reihe — erst `t` an der Pforte
+  # (Wechsel auf die Tafel ohne akte-Anker), dann `e` an der Akte-Frage.
+  if [[ "$geschmack" == "verweigern" ]]; then
+    (
+      until grep -qaF "$MARK_TAFEL_FRAGE" "$ser" 2>/dev/null; do sleep 0.2; done
+      for versuch in 1 2 3; do
+        python3 "$ROSS/scripts/qmp-shot.py" "$ARBEIT/qmp.sock" --sendkey t \
+          && break
+        sleep 1
+      done
+    ) &
+    getan=$!
+    (
+      until grep -qaF "$MARK_FRAGE" "$ser" 2>/dev/null; do sleep 0.2; done
+      for versuch in 1 2 3; do
+        python3 "$ROSS/scripts/qmp-shot.py" "$ARBEIT/qmp.sock" --sendkey e \
+          && break
+        sleep 1
+      done
+    ) &
+    getan2=$!
+  fi
   local endmarker="$MARK_WEHR"
   [[ "$geschmack" == "taste" ]] && endmarker="$MARK_EXPORT"
+  [[ "$geschmack" == "verweigern" ]] && endmarker="$MARK_VERW"
   local waited=0
   for _ in $(seq 1 $(( TIMEOUT * 5 ))); do
     if grep -qaF "$endmarker" "$ser" 2>/dev/null; then erreicht=1; break; fi
@@ -155,6 +191,7 @@ akte_boot() {
   kill "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
   [[ -n "$geschmack" ]] && { kill "$getan" 2>/dev/null || true; wait "$getan" 2>/dev/null || true; }
+  [[ "$geschmack" == "verweigern" ]] && { kill "$getan2" 2>/dev/null || true; wait "$getan2" 2>/dev/null || true; }
   # Bildsperren gibt QEMU erst mit sicherem Exit frei — kurz nachsetzen.
   for _ in $(seq 1 25); do
     kill -0 "$pid" 2>/dev/null || break
@@ -223,6 +260,42 @@ if [[ $FEHLER -eq 0 ]]; then
       FEHLER=1
     fi
   fi
+  # M21-2-D: Die Ankerliste wird **die Tafel**. Positiv: die eingebrannte
+  # Starttafel führt den Anlagen-Anker als `akte`-Anker — sie beglaubigt die
+  # Akte des echten Mediums. Negativ: eine Tafel ohne `akte`-Eintrag beglaubigt
+  # nichts — fail-closed und benannt. Geltung kommt aus der Tafel, nicht mehr
+  # aus der Quelltext-Konstante.
+  if ! "$CARGO_HOME/bin/cargo" run -q --release -p rossanker --example tafel_bauen -- \
+      --seq 2 --n 1 --gegen rossanker/fixtures/starttafel.bin \
+      --out "$ARBEIT/kand-ohne-akte.bin" --rahmen "$ARBEIT/kand-ohne-akte.rahm" \
+      --anker-text "Ross Verlagsschluessel M13":update \
+      --anker-text "Ross M21 Tafelverwaltung Platzhalter":tafel \
+      >"$ARBEIT/tafel-ohne-akte.log" 2>&1; then
+    sag "FEHLER: Tafel ohne akte-Anker wurde nicht gebaut."
+    FEHLER=1
+  fi
+  if [[ $FEHLER -eq 0 ]]; then
+    if TOUT=$("$CARGO_HOME/bin/cargo" run -q --release -p rossjournal --example pruefakte -- \
+         "$ARBEIT/wechsel.img" --tafel rossanker/fixtures/starttafel.bin 2>&1); then
+      sag "$(printf '%s\n' "$TOUT" | tail -1)"
+      sag "Tafel-Positiv: Starttafel (mit akte-Anker) beglaubigt die echte Akte."
+    else
+      sag "FEHLER: Akte verworfen, obwohl die Tafel den akte-Anker fuehrt: $TOUT"
+      FEHLER=1
+    fi
+    if "$CARGO_HOME/bin/cargo" run -q --release -p rossjournal --example pruefakte -- \
+         "$ARBEIT/wechsel.img" --tafel "$ARBEIT/kand-ohne-akte.bin" \
+         >"$ARBEIT/pruef-ohne-akte.log" 2>&1; then
+      sag "FEHLER: Tafel ohne akte-Anker beglaubigte die Akte — nicht fail-closed."
+      FEHLER=1
+    elif grep -q "fail-closed" "$ARBEIT/pruef-ohne-akte.log"; then
+      sag "$(grep -a "fail-closed" "$ARBEIT/pruef-ohne-akte.log" | head -1)"
+      sag "Tafel-Negativ: ohne akte-Anker wird nichts beglaubigt."
+    else
+      sag "FEHLER: Verweigerung nennt keinen Grund: $(tail -1 "$ARBEIT/pruef-ohne-akte.log")"
+      FEHLER=1
+    fi
+  fi
   # Manipulationsbeweis am ECHTEN Bild: das letzte Fort-Byte des letzten Satzes
   # kippeln (dasselbe Muster wie der Tamper-Test in akte.rs) ⇒ VERWORFEN, und
   # die Ablehnung nennt die Kette als Grund (nicht bloß 'kaputt'). Der Offset
@@ -260,12 +333,63 @@ PY
   fi
 fi
 
+# ---- Lauf C (M21-2-D): Wechsel auf Tafel ohne akte-Anker — Befehl ohne Geltung
+# Der Kandidat (seq 2: update + tafel, **ohne** `akte`-Eintrag) liegt bei
+# LBA 2048 auf dem Wechselmedium. `T` vollzieht den Wechsel, `E` verlangt den
+# Export — doch die aktive Tafel beglaubigt den Signierer nicht mehr:
+# Verweigerung, benannt. Der Fehlweg sichert sich im selben Boot ins Journal
+# (die reguläre Sicherung liegt vor der Akte-Frage — die Verweigerung
+# persistiert sich selbst, noch ehe der Marker auf der Konsole steht).
+echo "== Lauf C (Tafel ohne akte-Anker: Export verweigert, fail-closed) =="
+rm -f "$ARBEIT/wechsel.img"
+truncate -s 16M "$ARBEIT/wechsel.img"
+dd if="$ARBEIT/kand-ohne-akte.rahm" of="$ARBEIT/wechsel.img" bs=512 seek=2048 \
+   conv=notrunc status=none
+if ! akte_boot verweigern verweigern; then
+  sag "FEHLER: Lauf C meldete nicht '$MARK_VERW' (Wechsel oder Verweigerung fehlt?)."
+  FEHLER=1
+else
+  SC="$ARBEIT/serial-verweigern.log"
+  grep -qaF "$MARK_PANIK" "$SC" && { sag "FEHLER: Lauf C meldete [PANIK]."; FEHLER=1; }
+  grep -qaF "$MARK_TAFEL_WECHSEL" "$SC" \
+    || { sag "FEHLER: Lauf C wechselte nicht — keine Basis für die Verweigerung."; FEHLER=1; }
+  grep -qaF "kein gueltiger akte-Anker in der Tafel" "$SC" \
+    || { sag "FEHLER: Verweigerung nennt den Grund nicht auf der Konsole."; FEHLER=1; }
+  grep -qa "$MARK_EXPORT" "$SC" \
+    && { sag "FEHLER: Lauf C exportiert TROTZ Tafel ohne akte-Anker."; FEHLER=1; }
+  [[ $FEHLER -eq 0 ]] && sag "Wechsel vollzogen — und der Befehl bleibt ohne Geltung: Export verweigert."
+  # Roh-Journal-Check am Bild: die Verweigerung muss diesen Boot überleben
+  # (S-3: jeder Fehlweg benannt — nicht nur auf der Konsole, auch auf Scheibe).
+  # QEMU legt Nachlässe der NVMe-Emulation erst beim Schließen aufs Bild —
+  # kurz nachsetzen, statt einen vollständigen Lauf als Fehlweg zu melden.
+  if [[ $FEHLER -eq 0 ]]; then
+    # (Nicht `grep -q` in der Pipeline — Vorzeit-Exit sendet SIGPIPE an dd,
+    # und pipefail macht die Leitung falsch-negativ. Zählen liest bis EOF.)
+    TREFFER=$(dd if="$ARBEIT/journal-nvme.img" bs=512 skip="$STAAT" count=700 status=none \
+              | grep -ac "kein gueltiger akte-Anker in der Tafel")
+    for _ in 1 2 3 4 5; do
+      [[ "$TREFFER" -gt 0 ]] && break
+      sleep 1
+      TREFFER=$(dd if="$ARBEIT/journal-nvme.img" bs=512 skip="$STAAT" count=700 status=none \
+                | grep -ac "kein gueltiger akte-Anker in der Tafel")
+    done
+    if [[ "$TREFFER" -gt 0 ]]; then
+      sag "Journal-Rohcheck: die Verweigerung steht im Journal — Fehlweg benannt (S-3)."
+    else
+      sag "FEHLER: die Verweigerung steht nicht im Journal (S-3)."
+      sag "DIAG: Wechsel-Text im Bild: $(dd if="$ARBEIT/journal-nvme.img" bs=512 skip="$STAAT" count=700 status=none | grep -ac 'Anker-Tafel: gewechselt') Treffer."
+      FEHLER=1
+    fi
+  fi
+fi
+
 echo
 if [[ $FEHLER -eq 0 ]]; then
   echo "== GRUEN: ohne Befehl bleibt das Medium unbeschrieben (S-5-Wehr);"
   echo "   auf echten Tastendruck liegt die signierte Akte auf dem Medium,"
   echo "   der Verifizierer bestaetigt Kette, seq und Signatur — und verwirft"
-  echo "   Manipulation benannt. =="
+  echo "   Manipulation benannt. Eine Tafel ohne akte-Anker verweigert den"
+  echo "   Export, fail-closed und im Journal benannt (M21-2-D). =="
   exit 0
 else
   echo "== ABWEICHUNG — Protokolle: $ARBEIT/serial-wehr.log, serial-befehl.log =="

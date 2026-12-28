@@ -9,7 +9,11 @@
 //!   verglichen: `c52a7d6f…`). Er trägt denselben Schlüssel, den
 //!   `scripts/ed25519.py` (`ROSS_SAAMEN`) signieren lässt: die Wurzel wird
 //!   Struktur, ohne dass sich das Vertrauens-Set ändert.
-//! * Eintrag 1: **tafel** — Verwaltungs-Anker. **Platzhalter-Saame** wie der
+//! * Eintrag 1: **akte** — Anlagen-Anker (M21-2-D, Public Key fest verglichen:
+//!   `c75de289…`): der aus dem Anlagen-Platzhalter-Saame abgeleitete Schlüssel,
+//!   der die Akte signiert. Seine Geltung hängt seitdem an der Tafel — ein
+//!   Wechsel ohne diesen Eintrag entzieht dem Export die Befugnis.
+//! * Eintrag 2: **tafel** — Verwaltungs-Anker. **Platzhalter-Saame** wie der
 //!   Anlagen-Saame aus M14-3: bis die Starttafel-Besetzung entschieden ist
 //!   (docs/39, offener Punkt 1), ein dokumentierter Prüf-Saame, kein
 //!   echtes Geheimnis.
@@ -32,6 +36,14 @@ fn saame_verwaltung() -> SecretKey {
     rosslib::sha::sha256(b"Ross M21 Tafelverwaltung Platzhalter")
 }
 
+/// Der Anlagen-Platzhalter-Saame aus M14-3 (`rossjournal::akte`) — Signierer
+/// der Akte, derselbe Bytesatz hier ohne Crate-Grenze nachgestellt. Seit
+/// M21-2-D steht sein Public Key **auf der Tafel**; die Tafel verleiht die
+/// Geltung, nicht mehr die Quelltext-Konstante.
+fn saame_anlage() -> SecretKey {
+    *b"ross-m14-beweisanlage-platzhalt0"
+}
+
 /// Der Verlagsanker aus M13 — fest genagelt, damit ein Neubau der Tafel
 /// nie stillschweigend eine andere Wurzel einbrennt.
 const VERLAG_ANKER: [u8; 32] = [
@@ -39,12 +51,19 @@ const VERLAG_ANKER: [u8; 32] = [
     0x0f, 0x59, 0x99, 0x2f, 0xc2, 0x24, 0x5d, 0x6d, 0x00, 0x81, 0xc9, 0x7a, 0x04, 0x2c, 0x68, 0xec,
 ];
 
+/// Der Anlagen-Anker — fest genagelt (M21-2-D): derselbe Grundsatz wie beim
+/// Verlagsanker, kein Neubau der Tafel darf ihn stillschweigend ändern.
+const ANLAGEN_ANKER: [u8; 32] = [
+    0xc7, 0x5d, 0xe2, 0x89, 0x49, 0xa7, 0x89, 0xf8, 0x03, 0x44, 0x27, 0xa9, 0x74, 0x2b, 0xc2, 0xbb,
+    0x2a, 0x20, 0xae, 0x46, 0xd4, 0xee, 0x1e, 0x74, 0xd5, 0x77, 0x20, 0x25, 0x57, 0x66, 0x76, 0x36,
+];
+
 #[test]
 fn starttafel_ist_wohlgeformt_und_geltend() {
     let t = lese_tafel(DATEI).expect("Starttafel muss wohlgeformt sein");
     assert_eq!(t.seq(), 1, "die eingebrannte Tafel ist die Genesis");
     assert_eq!(t.quorum(), 1);
-    assert_eq!(t.anzahl(), 2);
+    assert_eq!(t.anzahl(), 3);
     // Genesis gegen die eingebrannte Vertrauensliste (Verwaltungsanker).
     let vertraut = [ed25519::public_key(&saame_verwaltung())];
     assert_eq!(genesis_pruefen(&t, &vertraut, 1, None), Ok(1));
@@ -68,6 +87,26 @@ fn verwaltungsanker_gilt_nur_fuer_tafel() {
     assert!(t.gaeltiger_anker(&verw, Zweck::Tafel, None));
     assert!(!t.gaeltiger_anker(&verw, Zweck::Update, None));
     assert_eq!(t.quorumgrundlage(None), 1);
+}
+
+/// M21-2-D: der Anlagen-Schluessel gilt **nur** für `akte` — und er gilt dort.
+/// Gelten kommt aus der Tafel, nicht aus der Quelltext-Konstante; ein Wechsel
+/// auf eine Tafel ohne diesen Eintrag entzieht dem Export die Befugnis
+/// (dasselbe `gaeltiger_anker` prüft der Kernel beim Export).
+#[test]
+fn anlagen_anker_gilt_nur_fuer_akte() {
+    let t = lese_tafel(DATEI).expect("format");
+    let anlage = ed25519::public_key(&saame_anlage());
+    assert_eq!(
+        anlage, ANLAGEN_ANKER,
+        "ein Neubau der Tafel darf den Anlagen-Anker nicht stillschweigend aendern"
+    );
+    assert!(t.gaeltiger_anker(&anlage, Zweck::Akte, None));
+    // §17: derselbe Schluessel gilt NICHT für andere Zwecke.
+    assert!(!t.gaeltiger_anker(&anlage, Zweck::Update, None));
+    assert!(!t.gaeltiger_anker(&anlage, Zweck::Tafel, None));
+    assert!(!t.gaeltiger_anker(&anlage, Zweck::Pruefung, None));
+    assert!(!t.gaeltiger_anker(&anlage, Zweck::Modul, None));
 }
 
 #[test]

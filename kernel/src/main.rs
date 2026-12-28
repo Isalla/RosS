@@ -123,6 +123,16 @@ mod efi {
             }
         }
 
+        /// **M21-2-D:** meldet die verweigerte Akten-Ausfertigung (S-3: jeder
+        /// Fehlweg benannt). Quelle ist das Journal selbst: die Akte
+        /// beglaubigt die Kette, nicht ein Paket; der Vollzug ist kein Fehlweg
+        /// und wird nicht gemeldet.
+        pub fn melde_akte(grund: &str) {
+            if let Some(j) = zugriff() {
+                j.melde_signatur_abgewiesen(Quelle::RossJournal, grund.as_bytes(), None);
+            }
+        }
+
         /// **V7:** meldet einen Gast-Ausstieg, falls sein Grund ein Fund ist
         /// (EPT-Verletzung); jeder andere Grund schreibt nichts (§17).
         pub fn melde_gast(grund: u32, gast_gpe: u64) {
@@ -407,10 +417,49 @@ mod efi {
             None
         }
 
+        /// Ist der Akten-Export befugt? **M21-2-D:** Die Geltung verleiht die
+        /// aktive Tafel — der Schluessel des Akten-Signierers muss als
+        /// gültiger `akte`-Anker auf ihr stehen (`gaeltiger_anker`,
+        /// fail-closed). Damit ist die Befugnis wechselbar und sperrbar wie
+        /// jedes andere Vertrauen; die Quelltext-Konstante `BEWEIS_GEHEIM_ANLAGE`
+        /// ist nur noch der Schlüssel-Speicher des Platzhalters (Verwahrung:
+        /// offene Punkte in `docs/32`/`docs/39`), nicht mehr der Sitz der Geltung.
+        fn akte_befugt() -> Result<(), &'static str> {
+            let grund = match super::nvme::wurzel_bytes() {
+                None => "keine gueltige Anker-Tafel — niemand beglaubigt den Export",
+                Some(wurzel) => match rossanker::tafel::lese_tafel(wurzel) {
+                    Err(_) => "Anker-Tafel unlesbar — niemand beglaubigt den Export",
+                    Ok(t) => {
+                        if t.gaeltiger_anker(
+                            &akte::anker_der_anlage(),
+                            rossanker::Zweck::Akte,
+                            None,
+                        ) {
+                            return Ok(());
+                        }
+                        "kein gueltiger akte-Anker in der Tafel"
+                    }
+                },
+            };
+            Err(grund)
+        }
+
         /// Die Akte wird erzeugt ([`akte::exportiere`] ist rein — kein I/O) und
         /// erst hier geschrieben, ausschließlich nachdem die Frage mit `E`
-        /// beantwortet wurde. Rücklesung bestätigt; Abweichung bleibt benannt.
+        /// beantwortet wurde **und** die aktive Tafel den Signierer als
+        /// `akte`-Anker führt (M21-2-D). Rücklesung bestätigt; Abweichung
+        /// bleibt benannt.
         fn exportieren() {
+            if let Err(grund) = akte_befugt() {
+                super::journal::melde_akte(grund);
+                // S-3: der Fehlweg muss diesen Boot überleben — die reguläre
+                // Journal-Sicherung liegt vor der Akte-Frage, also sichert
+                // sich die Verweigerung hier selbst, noch vor der Konsole-
+                // Meldung (wenn der Marker erscheint, steht alles auf Scheibe).
+                sichere_auf_scheibe();
+                uefi::println!("Akte: {grund} — Export verweigert (fail-closed).");
+                return;
+            }
             let Some(j) = anblick() else {
                 uefi::println!("Akte: kein Journal — nichts zu exportieren.");
                 return;
@@ -3744,8 +3793,11 @@ mod efi {
         /// Eingebettet ist genau die Datei, die `rossanker/tests/starttafel.rs`
         /// prüft: sie trägt den Verlagsanker aus M13 als `update`-Anker
         /// (Schlüssel unverändert — die Wurzel wird Tafel, das Vertrauen wird
-        /// nicht stillschweigend neu gesetzt) und einen `tafel`-Verwaltungs-
-        /// anker (Platzhalter-Saame bis zur besprochenen Besetzung, docs/39,
+        /// nicht stillschweigend neu gesetzt), den Anlagen-Anker als `akte`-
+        /// Anker (M21-2-D: die Geltung des Akten-Signierers kommt aus der
+        /// Tafel, nicht mehr aus der Quelltext-Konstante) und einen
+        /// `tafel`-Verwaltungsanker (Platzhalter-Saame bis zur besprochenen
+        /// Besetzung, docs/39,
         /// offener Punkt 1). Fail-closed: unlesbare Tafel oder kein gültiger
         /// `update`-Anker ⇒ niemand wird beglaubigt (Prüfung != Beglaubigung,
         /// §13-Tor M13 Punkt 5); ein Unbekannt-Schluessel mit gültiger

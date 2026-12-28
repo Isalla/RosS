@@ -15,3 +15,9 @@ path = "src/lib.rs"
 # zu ziehen. Kein Fremd-Crate, kein unsafe.
 [dependencies]
 rosslib = { path = "../rosslib" }
+
+# M21-2-D: der Host-Verifizierer `pruefakte` prüft die Akten-Anker gegen die
+# Tafel (rote ROSTAF oder Stand-/Kandidaten-Rahmen). Nur dev — die Bibliothek
+# bleibt bei rosslib. rossanker hängt nicht an rossjournal (kein Zyklus).
+[dev-dependencies]
+rossanker = { path = "../rossanker" }

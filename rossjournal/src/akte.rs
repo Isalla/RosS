@@ -62,13 +62,18 @@ const KOEPF_LEN: usize = 81;
 const SIGNATUR_LEN: usize = 64;
 
 /// M14-3-B: **Anlagen-Schluessel** des Geräte-Beweises — ein Platzhalter, keine
-/// Verwahrung. Beide Seiten der Anlagen-Bootstraps kennen diesen Saamen: der
-/// Ross-Kernel signiert die Akte damit zur Laufzeit, der Verifizierer
-/// ([`anker_der_anlage`]) vertraut ihren Public Key als Anker. Er beweist damit
-/// **nur den Mechanismus** (Export, Signatur, Anker-Bindung, Befehls-Wehr).
-/// Die Verwahrung echter Geräte-Schluessel — wo der Saame lebt, wer Anker
-/// ausgibt und widerruft — ist offener Punkt in docs/32 und darf nicht mit
-/// diesem Platzhalter als erledigt ausgegeben werden (§17: Mechanismus ≠ Betrieb).
+/// Verwahrung. Der Ross-Kernel signiert die Akte zur Laufzeit mit diesem
+/// Saamen; seit **M21-2-D** entscheidet aber die **aktive Anker-Tafel** über
+/// seine Geltung: der Kernel fertigt die Akte nur aus, wenn der zugehörige
+/// Public Key als gültiger `akte`-Anker auf der Tafel steht
+/// (`rossanker::tafel::Tafel::gaeltiger_anker`), und der Host-Verifizierer
+/// (`pruefakte --tafel`) prüft gegen dieselbe Liste. Die Konstante ist damit
+/// nur noch der **Schlüssel-Speicher** des Platzhalters — wer sie enthält,
+/// signiert; wer gilt, bestimmt die Tafel (wechselbar, sperrbar wie jedes
+/// andere Vertrauen). Die Verwahrung echter Geräte-Schluessel — wo der Saame
+/// lebt, wer Anker ausgibt und widerruft — bleibt offener Punkt in docs/32
+/// und darf nicht mit diesem Platzhalter als erledigt ausgegeben werden
+/// (§17: Mechanismus ≠ Betrieb).
 pub const BEWEIS_GEHEIM_ANLAGE: SecretKey = *b"ross-m14-beweisanlage-platzhalt0";
 
 /// Der Saame ist per NVMe-/Ed25519-Definition genau 32 Bytes — zur Compilezeit.
@@ -145,6 +150,9 @@ pub fn exportiere(j: &Journal, secret: &SecretKey) -> Vec<u8> {
 /// Der zu [`BEWEIS_GEHEIM_ANLAGE`] gehörende Anker — aus dem Saamen **geleitet**,
 /// nie als zweiter konstanter Behauptungs-Bytes eingebrannt: Kernel und
 /// Verifizierer teilen sich damit genau eine Wahrheit über den Anlagen-Signierer.
+/// Seit M21-2-D ist das die **Schlüssel-Ableitung**, nicht die Geltungs-Quelle:
+/// ob dieser Anker gilt, steht auf der Tafel (Kernel-Export-Gate,
+/// `pruefakte --tafel`).
 pub fn anker_der_anlage() -> PublicKey {
     ed25519::public_key(&BEWEIS_GEHEIM_ANLAGE)
 }

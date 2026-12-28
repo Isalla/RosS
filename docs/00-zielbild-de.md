@@ -327,7 +327,17 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   bindet an den Paket-Digest) mit mindestens einem unabhängigen Tafel-Prüfer
   (`pruefung`); fehlt die Zählung, nimmt die Pforte ihr Angebot zurück und
   der Grund steht benannt im Journal (S-3) — bewiesen im QEMU-Vierfachstart
-  `scripts/urkunden-qemu.sh`. Offen: Zeitquellen-Frage (Urkunden-Fristen
+  `scripts/urkunden-qemu.sh`. **M21-2-D `akte`-Anker aus der Tafel** ✅ — die
+  Geltung des Akten-Signierers wohnt nicht mehr im Quelltext, sondern bei der
+  **aktuellen** Tafel: die Starttafel führt den Geräte-Key (aus dem Anlage-
+  Saamen) als dritten Eintrag `akte`; der Kernel gate-t **jeden** Export gegen
+  die aktive Tafel (fail-closed — keine Geltung, kein Export), die Verweigerung
+  steht im Journal (S-3), und `pruefakte --tafel` lässt hostseitig nur gelten,
+  was die Tafel (roh, Stand oder Kandidat) beglaubigt — bewiesen im
+  QEMU-Dreifachstart
+  `scripts/akte-qemu.sh`: Wechsel auf eine Tafel **ohne** `akte`-Eintrag
+  entzieht dem `E`-Befehl die Geltung, der Export bleibt aus.
+  Offen: Zeitquellen-Frage (Urkunden-Fristen
   ohne echte Uhr, `docs/39` offene Punkte).
   → [`docs/39`](39-m21-anker-tafel-und-pruefer-nachweis.md).
 - **M15 — Ausführungspforte (V3)** *(geplant, nach M14)*: verkettet Signatur →
