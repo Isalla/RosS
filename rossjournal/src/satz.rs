@@ -82,6 +82,9 @@ pub enum Art {
     EptVerletzung,
     /// S-2/S-6: Ransomware-/Lösch-Muster erkannt (M16).
     LoeschMuster,
+    /// S-6: Das Köderfeld hat gesprochen (M16-2) — Lockvogel gelegt oder
+    /// angetroffen, Tarpit gehemmt; jede Köder-Aktion bleibt so benannt.
+    KoederTreffer,
     /// Das Journal selbst meldet Not: Partition voll / unkalzbar, Ereignis nur
     /// flüchtig gemeldet (fail-closed, nie stummer Verlust).
     JournalNot,
@@ -107,6 +110,7 @@ impl Art {
             Art::JournalNot => 5,
             Art::Sonstiges => 6,
             Art::TafelWechsel => 7,
+            Art::KoederTreffer => 8,
             Art::Unbekannt(c) => c,
         }
     }
@@ -123,6 +127,7 @@ impl Art {
             5 => Art::JournalNot,
             6 => Art::Sonstiges,
             7 => Art::TafelWechsel,
+            8 => Art::KoederTreffer,
             o => Art::Unbekannt(o),
         }
     }

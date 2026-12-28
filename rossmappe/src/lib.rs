@@ -32,6 +32,12 @@
 //!   und die Kernel-Seite setzt darauf die umkehrbare Auto-Sperre. Die Mappe
 //!   löscht nie selbst; `loesche` setzt nur ein Grabmal, das Lesen bleibt
 //!   möglich, der Rescue-Weg unberührt.
+//! * **Köderfeld (M16-2/S-6).** `lege_koeder` legt benannte Lockvögel aus —
+//!   sichtbar wie jede Datei, Kennzeichnung im Satz, Inhalt erkennbar Attrappe
+//!   (§13-Tor 4). Der beobachtete Leseweg `lies_als` meldet das Antreffen und
+//!   der Wächter zählt dem Leser eine Tarpit-Hemmung an: **bremsen und melden**,
+//!   nie blockieren, nie bestrafen; entlassen hebt sie. Wer unbenannt liest
+//!   (`lies`), bleibt außer Beobachtung — dafür heißt der Weg unbenannt.
 //! * **Endung ≠ Vertrauen (§17).** Endungen sind hier nirgends ein
 //!   Vertrauensanker und kein Prüfgrund — der Wächter zählt *Taten*
 //!   (Anlegen/Umschreiben/Umbenennen/Löschen), nicht Namen. Was er als

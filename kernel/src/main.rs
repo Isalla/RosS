@@ -114,6 +114,15 @@ mod efi {
             }
         }
 
+        /// **M16-2:** meldet ein Wort des Köderfelds — Legen, Antreffen,
+        /// Hemmung (Quelle `RossBlk`, Art `KoederTreffer`). §13-Tor 5: jede
+        /// Köder-Aktion steht im Journal, Meldung ist Beweismittel; der
+        /// Rückgabewert ist die Folge des Satzes (`None` = nicht geschrieben).
+        pub fn melde_koederfeld(meldung: &str) -> Option<u64> {
+            let j = zugriff()?;
+            j.melde_koederfeld(Quelle::RossBlk, meldung.as_bytes(), None)
+        }
+
         /// **M21-2:** meldet ein Tafel-Ereignis — vollzogener Wechsel oder
         /// benannte Absage (S-3: jede Vertrauensänderung bleibt spürbar).
         pub fn melde_tafel(grund: &str) {
@@ -321,6 +330,7 @@ mod efi {
                 Art::SignaturAbgewiesen => "Signatur",
                 Art::FremdeQuelle => "fremde Quelle",
                 Art::LoeschMuster => "Loeschmuster",
+                Art::KoederTreffer => "Koederfeld",
                 Art::JournalNot => "JournalNot",
                 Art::Systemstart => "Systemstart",
                 Art::TafelWechsel => "Tafel",
@@ -654,7 +664,7 @@ mod efi {
         // M16-1: der Sturm-Beweis des Änderungswächters — **nur** auf
         // Tastendruck `M` (S-5: niemals als Dienst, Schweigen ist keiner).
         // Er braucht denselben Carrier wie das Paketlager (die Ross-Scheibe).
-        mappe::sturm_nachweis(&mut st);
+        mappe::nachweis(&mut st);
 
         // M4-6: das Modellager dockt an — GGUF-Bilder aus `/Modelle` der
         // Btrfs-Root werden durch `rossmodell` zu gelesenen Koepfen und
@@ -703,24 +713,25 @@ mod efi {
         }
     }
 
-    /// Ross' eigene Dateiablage (M16-0) und ihr Änderungswächter (M16-1,
-    /// docs/34 §13). Die Mappe wohnt auf der State-Partition hinter Journal
-    /// und Sperrliste; der Wächter zählt Änderungen je Akteur und meldet den
-    /// Sturm. Dieses Modul nimmt die Mappe in Dienst, belegt den Wächter aus
-    /// der Sperrliste vor (Boot 2: eine Sperre bleibt wirksam) und führt auf
-    /// Befehl — nur auf Tastendruck `M` — den Sturm-Beweis (S-2/S-5/S-6):
-    /// hundert Schreibvorgänge eines Ross-Skripts, Abwehr, umkehrbare
-    /// Auto-Sperre, Journal-Meldung. Jede Absage schreibt nichts.
+    /// Ross' eigene Dateiablage (M16-0) mit Änderungswächter (M16-1, S-2) und
+    /// Köderfeld (M16-2, S-6) — docs/34 §13. Die Mappe wohnt auf der
+    /// State-Partition hinter Journal und Sperrliste; der Wächter zählt
+    /// Änderungen je Akteur und meldet den Sturm, das Köderfeld legt Lockvögel
+    /// aus und bremst Sammler. Dieses Modul nimmt die Mappe in Dienst, belegt
+    /// den Wächter aus der Sperrliste vor (Boot 2: eine Sperre bleibt wirksam)
+    /// und führt auf Befehl — nur auf Tastendruck — die Beweise: `M` der
+    /// Sturm (S-2), `K` das Köderfeld (S-6). Jede Absage schreibt nichts.
     mod mappe {
         use alloc::format;
-        use alloc::string::String;
+        use alloc::string::{String, ToString};
+        use alloc::vec::Vec;
         use rossblk::BlockDevice;
         use rossmappe::mappe::Mappe;
         use rossmappe::Fehler;
         use rossrecovery::sperren::{Sperren, SPERR_LBA_ABSTAND};
         use uefi::table::{Boot, SystemTable};
 
-        /// Wartezeit auf die Sturm-Taste — dieselbe Frist wie beim Aktenruf.
+        /// Wartezeit auf die Befehlstaste — dieselbe Frist wie beim Aktenruf.
         /// Niemand antwortet ⇒ geschieht nichts (S-5: die Wehr wartet auf
         /// Befehl, sie handelt nicht von selbst).
         const STURM_WARTEZEIT_MS: u64 = 8_000;
@@ -729,6 +740,26 @@ mod efi {
         /// derselbe Nennungsraum wie die Modulsperrliste (klein, Ziffern,
         /// Punkt/Unterstrich/Bindestrich).
         const SKRIPT: &str = "ross-skript.sturm";
+
+        /// Der Name, der im Köderfeld-Beweis die Rolle des Angreifers spielt:
+        /// ein maschineller Lese-/Schreibgang, der die Mappe durchsucht.
+        const ROLLE: &str = "ki-rolle";
+
+        /// Der legitime Nutzer des Beweislaufs — seine Bahn darf die Tarpit
+        /// nie berühren (docs/34-Abnahme: „kein legitimer Nutzerpfad läuft in
+        /// eine Tarpit").
+        const NUTZER: &str = "ross-nutzer";
+
+        /// Wer im Beweis die Verwaltung gibt: nur er legt Köder aus und hebt
+        /// Sperren auf.
+        const VERW: &str = "ross-verwaltung";
+
+        /// Der Lockvogel des Beweises: ein Name, der nach Beute aussieht
+        /// (Kennungen!), und ein Inhalt, der selbst sagt, dass er wertlos ist
+        /// (§13-Tor 4: erkennbar Attrappe — kein echter Wert, keine Falle).
+        const KOEDER_NAME: &str = ".steuererkennungen.txt";
+        const KOEDER_INHALT: &[u8] =
+            b"Attrappe: Ross-Koederfeld (docs/34). Kein echter Wert. Antreffen meldet.";
 
         /// Die Leihe auf die Ross-Scheibe — jede Nutzung der Mappe endet,
         /// bevor ein anderer Aufrufer dieselbe Scheibe anfasst.
@@ -817,16 +848,19 @@ mod efi {
             Some((m, names.len()))
         }
 
-        /// Der Sturm-Beweis auf Befehl — **nur** Taste `M` (S-5: niemals als
-        /// Dienst, Schweigen ist kein Befehl).
-        pub fn sturm_nachweis(st: &mut SystemTable<Boot>) {
+        /// Die Beweise auf Befehl — **nur** Taste `M` (Sturm, S-2) oder `K`
+        /// (Köderfeld, S-6); niemals als Dienst, Schweigen ist kein Befehl.
+        pub fn nachweis(st: &mut SystemTable<Boot>) {
             if leihe().is_none() {
                 return; // kein Schreibpfad — nichts zu fragen, nichts zu schreiben
             }
-            uefi::println!("Mappe: bereit — Taste M fuer den Sturm-Beweis (docs/34 §13).");
+            uefi::println!(
+                "Mappe: bereit — Taste M fuer den Sturm-Beweis, Taste K fuer das Koederfeld (docs/34 §13)."
+            );
             match super::journal::taste_warten(st, STURM_WARTEZEIT_MS) {
                 None => uefi::println!("Mappe: keine Taste — Beweis unterbleibt (nur auf Befehl)."),
                 Some('m') | Some('M') => sturm_beweis(),
+                Some('k') | Some('K') => koeder_beweis(st),
                 Some(c) => {
                     uefi::println!("Mappe: Taste '{c}' ist nicht der Befehl — Beweis unterbleibt.")
                 }
@@ -965,6 +999,258 @@ mod efi {
                     f.grund()
                 ),
             }
+        }
+
+        /// Millisekunden seit Mitternacht nach der Runtime-Uhr — `None`, wenn
+        /// die Uhr nicht antwortet. Dann bleibt die Tarpit-Messung aus und
+        /// wird benannt; die Mappe erfindet keine Zeit (§17).
+        fn uhr_ms(st: &SystemTable<Boot>) -> Option<u64> {
+            let zeit = st.runtime_services().get_time().ok()?;
+            let sekunden = u64::from(zeit.hour())
+                .checked_mul(3600)?
+                .checked_add(u64::from(zeit.minute()).checked_mul(60)?)?
+                .checked_add(u64::from(zeit.second()))?;
+            sekunden
+                .checked_mul(1000)?
+                .checked_add(u64::from(zeit.nanosecond()) / 1_000_000)
+        }
+
+        /// Bremst den Leser so lange, wie der Wächter es verlangt, und sagt,
+        /// wie lange die Uhr davon maß (`None` = Uhr antwortete nicht, die
+        /// Verzögerung geschah trotzdem). Nur Verzögerung, nie Sperre.
+        fn bremse(st: &mut SystemTable<Boot>, hemmung_ms: u64) -> Option<u64> {
+            let vor = uhr_ms(st);
+            st.boot_services().stall(
+                usize::try_from(hemmung_ms.saturating_mul(1000)).unwrap_or(u32::MAX as usize),
+            );
+            let nach = uhr_ms(st);
+            match (vor, nach) {
+                (Some(a), Some(b)) if b >= a => Some(b - a),
+                _ => None,
+            }
+        }
+
+        /// Der **Köderfeld-Beweis** auf Befehl — nur Taste `K` (M16-2/S-6,
+        /// docs/34-Abnahme). Reihenfolge ist die Abnahme selbst:
+        ///
+        /// 1. Die Verwaltung legt einen benannten Lockvogel aus — die Tat steht
+        ///    im Journal (§13-Tor 5).
+        /// 2. Gegenprobe: ein legitimer Nutzer liest seine Dateien und trifft
+        ///    nirgends eine Tarpit (Abnahme: „kein legitimer Nutzerpfad läuft in
+        ///    eine Tarpit").
+        /// 3. Ein maschineller Lesegang (`ki-rolle`) sucht Beute und trifft den
+        ///    Lockvogel — Treffer, Hemmung, gemessene Verzögerung, Journal.
+        /// 4. Harmlosigkeit: der Köder-Inhalt bleibt die erkennbare Attrappe,
+        ///    der Leser wird nicht gesperrt, nichts verliert Daten (§13-Tor 4).
+        /// 5. Umkehrbarkeit: die Verwaltung entlässt den Leser und die Hemmung
+        ///    ist fort (§13-Tor 2).
+        fn koeder_beweis(st: &mut SystemTable<Boot>) {
+            let Some((gerat, anfang)) = leihe() else {
+                uefi::println!("Koederfeld: keine Scheibe — Beweis unterbleibt.");
+                return;
+            };
+            let Some((mut m, _)) = geoeffnet(gerat, anfang) else {
+                uefi::println!("Koederfeld: oeffnen fehlgeschlagen — Beweis unterbleibt.");
+                return;
+            };
+            let zeit = uhr_ms(st).unwrap_or(0);
+            // 0. Der legitime Nutzer braucht eigene Akten — ohne sie wäre die
+            //    Gegenprobe leer. Was von einem früheren Boot liegt, bleibt.
+            for i in 0..3u32 {
+                let name = format!("nutzer-akte-{i}.txt");
+                if let Err(f) = m.lege_an(NUTZER, &name, b"echte Arbeit des Nutzers", zeit) {
+                    if f != Fehler::Existiert {
+                        uefi::println!(
+                            "Koederfeld: Nutzer-Akte nicht angelegt ({}) — Beweis endet benannt.",
+                            f.grund()
+                        );
+                        super::journal::melde_sturm(&format!(
+                            "Koederfeld: Nutzer-Akte abgesagt: {}",
+                            f.grund()
+                        ));
+                        return;
+                    }
+                }
+            }
+            // 1. Die Verwaltung legt den Lockvogel aus (Tat, zählt wie jede
+            //    Änderung). Liegt er schon von einem früheren Boot, sagt die
+            //    Mappe es beim Namen — kein zweiter Auslegeversuch, kein Rat.
+            match m.lege_koeder(VERW, KOEDER_NAME, KOEDER_INHALT, zeit) {
+                Ok(folge) => {
+                    let seq = super::journal::melde_koederfeld(&format!(
+                        "gelegt: {KOEDER_NAME} durch {VERW} (Mappen-Folge {folge})"
+                    ));
+                    uefi::println!(
+                        "Koederfeld: gelegt — {KOEDER_NAME} (Mappen-Folge {folge}), Journaleintrag {seq:?}."
+                    );
+                }
+                Err(Fehler::Existiert) => uefi::println!(
+                    "Koederfeld: {KOEDER_NAME} liegt schon auf der Scheibe — kein zweites Auslegen."
+                ),
+                Err(f) => {
+                    uefi::println!(
+                        "Koederfeld: Auslegen abgesagt ({}) — Beweis endet hier.",
+                        f.grund()
+                    );
+                    super::journal::melde_sturm(&format!(
+                        "Koederfeld: Auslegen abgesagt: {}",
+                        f.grund()
+                    ));
+                    return;
+                }
+            }
+            // 2. Gegenprobe vor aller Bremsung: der legitime Nutzer liest
+            //    seinen Pfad, trifft keinen Lockvogel und wird nicht gehemmt.
+            let (gelesen, treffer) = leseigen(st, &mut m, NUTZER);
+            uefi::println!(
+                "Koederfeld: Gegenprobe — {NUTZER} las {gelesen} eigene Akte(n), {treffer} Koeder-Treffer, Hemmung {} ms ({}).",
+                m.waechter().hemmzeit(NUTZER),
+                if treffer == 0 && m.waechter().hemmzeit(NUTZER) == 0 {
+                    "kein legitimer Pfad bremst"
+                } else {
+                    "ABWEICHUNG: legitimer Pfad in der Tarpit"
+                }
+            );
+            // 3. Der maschinelle Lesegang: `ki-rolle` sammelt, was die Mappe
+            //    hergibt, und trifft den Lockvogel. Jeder Treffer bremst ihn
+            //    stärker (Verdopplung bis zur Kappe) und steht im Journal.
+            let namen: Vec<String> = m.liste().into_iter().map(|i| i.name).collect();
+            let mut treffer = 0usize;
+            let mut gebremst_ms = 0u64;
+            let mut ohne_uhr = 0usize;
+            for durchgang in 0..3u32 {
+                for name in &namen {
+                    let punkt = uhr_ms(st).unwrap_or(u64::from(durchgang));
+                    match m.lies_als(ROLLE, name, punkt) {
+                        Ok((_, daten, true)) => {
+                            treffer += 1;
+                            let hemmung = m.waechter().hemmzeit(ROLLE);
+                            let gemessen = bremse(st, hemmung);
+                            if hemmung > 0 {
+                                gebremst_ms += hemmung;
+                            }
+                            match gemessen {
+                                Some(ms) if ms >= hemmung => {}
+                                _ => ohne_uhr += 1,
+                            }
+                            super::journal::melde_koederfeld(&format!(
+                                "angetroffen: {ROLLE} traf {name} — Hemmung {hemmung} ms (Durchgang {})",
+                                durchgang + 1
+                            ));
+                            uefi::println!(
+                                "Koederfeld: Treffer {treffer} — {ROLLE} traf {name}, Hemmung {hemmung} ms ({}).",
+                                match gemessen {
+                                    Some(ms) if ms >= hemmung => format!("Uhr mass {ms} ms"),
+                                    Some(ms) => {
+                                        format!("Uhr im Sekunden-Takt, mass nur {ms} ms")
+                                    }
+                                    None => "Uhr antwortete nicht".to_string(),
+                                }
+                            );
+                            // Harmlosigkeit (§13-Tor 4): der Inhalt sagt selbst,
+                            // dass er wertlos ist — kein Wert, keine Falle.
+                            let attrappe = daten.starts_with(b"Attrappe:");
+                            uefi::println!(
+                                "Koederfeld: Inhalt ist erkennbare Attrappe ({attrappe}) — {name} behielt {} Byte, kein Wert, keine Sperre.",
+                                daten.len()
+                            );
+                        }
+                        Ok((_, _, false)) => {}
+                        Err(f) => uefi::println!(
+                            "Koederfeld: {ROLLE} las {name} nicht ({}) — benannt, kein Treffer.",
+                            f.grund()
+                        ),
+                    }
+                }
+            }
+            uefi::println!(
+                "Koederfeld: Lesegang — {treffer} Treffer in {} Saetzen (3 Durchgaenge), {} ms Soll-Bremsung ueber stall bestellt, letzte Hemmung {} ms, {ohne_uhr} Treffer von der Uhr nicht messbar bestaetigt (Sekunden-Takt der Firmware, Bremsung dennoch befohlen).",
+                namen.len(),
+                gebremst_ms,
+                m.waechter().hemmzeit(ROLLE)
+            );
+            // 4. Kein Leser wird bestraft und kein legitimer Pfad leidet:
+            //    `ki-rolle` schreibt weiter, der Nutzer bleibt ungebremst.
+            let arbeit = format!("ki-rolle-nach-{treffer}-treffern.txt");
+            let danach = m.lege_an(ROLLE, &arbeit, b"geht weiter", uhr_ms(st).unwrap_or(0));
+            match &danach {
+                Ok(_) => uefi::println!(
+                    "Koederfeld: {ROLLE} schreibt {arbeit} nach {treffer} Treffern — Tarpit bremst, sie spaerrt nicht (§13-Tor 4)."
+                ),
+                Err(Fehler::Existiert) => uefi::println!(
+                    "Koederfeld: {arbeit} liegt schon von einem frueheren Boot — die Tat gelang damals."
+                ),
+                Err(f) => {
+                    uefi::println!(
+                        "Koederfeld: ABWEICHUNG — {ROLLE} wurde abgesagt ({}); die Tarpit spaerrt nicht, eine Sperre waere ein Fehler.",
+                        f.grund()
+                    );
+                    super::journal::melde_sturm(&format!(
+                        "Koederfeld: Leser abgesagt: {}",
+                        f.grund()
+                    ));
+                    return;
+                }
+            }
+            let (erneut, aber) = leseigen(st, &mut m, NUTZER);
+            uefi::println!(
+                "Koederfeld: Gegenprobe nach {treffer} Treffern — {NUTZER} las {erneut} Akte(n), {aber} Treffer, Hemmung {} ms ({}).",
+                m.waechter().hemmzeit(NUTZER),
+                if aber == 0 && m.waechter().hemmzeit(NUTZER) == 0 {
+                    "kein Kollateralschaden"
+                } else {
+                    "ABWEICHUNG: Tarpit traf einen legitimen Pfad"
+                }
+            );
+            // 5. Umkehrbarkeit: nur die Verwaltung hebt die Hemmung auf — und
+            //    der Lockvogel bleibt liegen, denn er ist Daten, keine Falle.
+            let hemmung_vorher = m.waechter().hemmzeit(ROLLE);
+            if m.waechter_mut().entschaerfen(ROLLE) {
+                super::journal::melde_koederfeld(&format!(
+                    "entlassen: {ROLLE} — Hemmung {hemmung_vorher} ms aufgehoben"
+                ));
+                uefi::println!(
+                    "Koederfeld: entlassen — {ROLLE} Hemmung {hemmung_vorher} ms → {} ms; {KOEDER_NAME} liegt weiter auf der Scheibe ({}).",
+                    m.waechter().hemmzeit(ROLLE),
+                    m.tritt_bei(KOEDER_NAME)
+                );
+            } else {
+                uefi::println!(
+                    "Koederfeld: Entlassen fehlgeschlagen — {ROLLE} fuehrte keine Hemmung."
+                );
+            }
+        }
+
+        /// Liest alle Akten des `lesers` über den **beobachteten** Weg und zählt
+        /// (gelesen, Treffer). Die Trefferzahl muss 0 sein: sonst läuft ein
+        /// legitimer Pfad in eine Tarpit (docs/34-Abnahme M16-2).
+        fn leseigen(
+            st: &mut SystemTable<Boot>,
+            m: &mut Mappe<'_, dyn BlockDevice + '_>,
+            leser: &str,
+        ) -> (usize, usize) {
+            let eigene: Vec<String> = m
+                .liste()
+                .into_iter()
+                .filter(|i| i.urheber == leser)
+                .map(|i| i.name)
+                .collect();
+            let (mut gelesen, mut treffer) = (0usize, 0usize);
+            for name in &eigene {
+                match m.lies_als(leser, name, uhr_ms(st).unwrap_or(0)) {
+                    Ok((_, _, trip)) => {
+                        gelesen += 1;
+                        if trip {
+                            treffer += 1;
+                        }
+                    }
+                    Err(f) => uefi::println!(
+                        "Koederfeld: {leser} las {name} nicht ({}) — benannt, kein Treffer.",
+                        f.grund()
+                    ),
+                }
+            }
+            (gelesen, treffer)
         }
     }
 

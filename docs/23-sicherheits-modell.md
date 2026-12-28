@@ -44,7 +44,7 @@ Test gegen fremde Systeme, nur gegen Ross' eigene.
 | Supply-Chain | Build/Abhängigkeit vergiftet | Zweitbau-Politik: kein Fremd-Binärblock, Werkzeuge im Repo (mkguest, mkbtrfs, mkupdate); Signaturen binden Verlage | ✅ (Haltung), S-1 ✅ verschließt sie kryptografisch (M13) |
 | Update-/Rollback-Angriff | böses Update oder Downgrade auf löchrige Version | V6: A/B-Slots, Signatur vor Flash, **Nonce-Boden** gegen Rückspiel (seit NVMe-A/B bewiesen) | ✅ (Beweislauf M2) |
 | Gast-Ausbruch (Hypervisor) | Gast schreibt Wirts-RAM | V7: EPT-Fenster (Postkasten, Gast-Bild) als einzige gemeinsame Seiten; Einlass-Vorprüfung `pruefe_eingang`; Exit-Gründe nie verschluckt | ✅-Entwurf, Audit im M6-Tor |
-| KI-gesteufter Angriff | maschinelles Tempo: Schwachstellen-Suche, Diebeszug, Malware-Tausch in Sekunden | V8 Täuschungsfeld: Lockvögel und Tarpits bremsen und melden; S-2/S-6 Wächter sehen das Muster; V9 Riegel-Modus als letzte Stufe | S-6/S-7 ⏳ (Entwurf 2026-12-23) |
+| KI-gesteufter Angriff | maschinelles Tempo: Schwachstellen-Suche, Diebeszug, Malware-Tausch in Sekunden | V8 Täuschungsfeld: Lockvögel und Tarpits bremsen und melden; S-2/S-6 Wächter sehen das Muster; V9 Riegel-Modus als letzte Stufe | S-6 ✅ 2026-12-29 (M16-2, `docs/34`), S-7 ⏳ |
 
 ## Die Impfungen (Mechanismen beim Namen; V1–V7 seit dem Entwurf, V8/V9 nachgerüstet 2026-12-23)
 
@@ -305,7 +305,7 @@ für die zweite Akte strukturell bestens gestellt:
 | S-3 ⏳ | Ereignisjournal auf der State-Partition, erste Einspeiser: V1-Absagen, V3-Funde, V7-EPT-Verletzungen | **geöffnet als M14** (`docs/32`, aktive Baustelle) |
 | S-4 ⏳ | HTTP-Mount: Client-only-Regel festgenagelt, Receive-/Listen-Quoten | Teil von M6-4 (Quoten ✅; Regel-Festnageln offen) |
 | S-5 ⏳ | Vorfall-Meldung durch den Nutzer: bewusst gewählt, verschleiert, **kein Auto-Upload** | Antrag V2; Grenze in M14 verankert (kein Auto-Upload) |
-| S-6 ⏳ | Köderfeld: Lockvögel in FS und Explorer, Tarpits, Einspeiser ins Journal (V8) | **gebaut als M16** (`docs/34`) |
+| S-6 ✅ 2026-12-29 | Köderfeld: Lockvögel (Satz-Kennzeichnung `FLAG_KOEDER`) in Ross' eigener Dateiablage, Tarpits als Verzögerung, Einspeiser ins Journal als `Art::KoederTreffer` (V8) | **gebaut als M16-2** (`docs/34`; QEMU-Beweis `scripts/koeder-qemu.sh`; Karten-Anbindung folgt mit M16-3) |
 | S-7 ⏳ | Riegel-Modus: einfrieren → isolieren → Riegel-Countdown mit Warnung (V9) | Antrag M7 |
 | S-8 ⏳ | Beweiskette: hashverkettete Angriffs-Akte auf der State-Partition + Behörden-Übergabe | **geöffnet als M14-3** (`docs/32`) |
 | S-9 ⏳ | Vorfalls-Analyse: Zeitlinie + Schadensinventur (Snapshot-Differenz) + Vorfalls-Karte | mit S-8, Antrag V2; liest M14-Journal |

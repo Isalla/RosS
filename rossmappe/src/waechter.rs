@@ -27,6 +27,19 @@
 //!
 //! Die Schwellen sind hier, nicht versteckt: `FENSTER_MS = 30_000`,
 //! `KAPPE = 64`, `MAX_VERURSACHER = 16`.
+//!
+//! **Tarpit (M16-2/S-6).** Der Wächter führt je Akteur auch eine Hemmung: wer
+//! einen Lockvogel antrifft, wird beim nächsten Schritt um `HEMM_GRUND_MS`
+//! verzögert, bei jedem weiteren Treffer doppelt so lang, bis `HEMM_KAPPE_MS`.
+//! Die Hemmung ist **Bremsen, nicht Blockieren und nicht Strafen** (§13-Tor 4):
+//! sie ändert keine Daten, sperrt niemanden aus und erlischt — wie alles hier —
+//! mit der Verwaltungstat `entschaerfen`. Ein Lesetreffer zählt **nicht** als
+//! Tat: Lesen ist keine Änderung (S-2 zählt Taten, nicht Neugier).
+
+/// Grundverzögerung des Tarpits nach dem ersten Köder-Treffer (Millisekunden).
+pub const HEMM_GRUND_MS: u64 = 50;
+/// Obergrenze der Hemmung — Verdoppeln endet hier, der Zähler überläuft nie.
+pub const HEMM_KAPPE_MS: u64 = 2_000;
 
 /// Dauer des Zählfensters in Millisekunden (auf der Boot-Zeit des Kerns).
 pub const FENSTER_MS: u64 = 30_000;
@@ -115,6 +128,9 @@ struct Akteur {
     zaehler: u32,
     sturm: bool,
     grund: &'static str,
+    /// Tarpit-Hemmung in ms (M16-2): wächst bei Köder-Treffern, erlischt nur
+    /// durch Verwaltungstat (`entschaerfen`) — nie durch Zeitablauf.
+    hemm_ms: u64,
     angelegt: u32,
     umgeschrieben: u32,
     umbenannt: u32,
@@ -131,6 +147,7 @@ impl Default for Akteur {
             zaehler: 0,
             sturm: false,
             grund: "",
+            hemm_ms: 0,
             angelegt: 0,
             umgeschrieben: 0,
             umbenannt: 0,
@@ -281,12 +298,14 @@ impl Waechter {
     }
 
     /// Verwaltungstat: nimmt einen Akteur wieder an — zählt neu, Sturmstellung
-    /// weg. Ruft der Kernel, wenn die Sperrliste den Namen entlässt.
+    /// weg **und Hemmung weg** (beides Sperren, die nur die Verwaltung hebt).
+    /// Ruft der Kernel, wenn die Sperrliste den Namen entlässt.
     pub fn entschaerfen(&mut self, verursacher: &str) -> bool {
         match self.aktoren.iter_mut().find(|a| a.heisst(verursacher)) {
             Some(a) => {
                 a.sturm = false;
                 a.grund = "";
+                a.hemm_ms = 0;
                 a.zaehler = 0;
                 a.angelegt = 0;
                 a.umgeschrieben = 0;
@@ -314,5 +333,57 @@ impl Waechter {
                     a.sturm,
                 )
             })
+    }
+
+    // ---- Tarpit (M16-2/S-6) ------------------------------------------------
+
+    /// Meldet das Antreffen eines Lockvogels durch `leser`. Die Hemmung wächst:
+    /// erste Treffer `HEMM_GRUND_MS`, jeder weitere verdoppelt, Schluss bei
+    /// `HEMM_KAPPE_MS` (`saturating`/`min` — kein Überlauf, keine Überraschung).
+    /// Gibt die neue Hemmung in ms zurück; `None` heißt: **nicht zählbar** —
+    /// unnennter Leser oder volle Akteurtafel. Der Treffer selbst ist damit
+    /// nicht weg: Wer hier `None` hört, meldet den Fund trotzdem (S-3) und
+    /// sagt, dass die Hemmung nicht zählen konnte — fail-offen gebremst statt
+    /// still. Die Hemmung ist flüchtig wie der Wächter selbst (Boot-Sicht);
+    /// der Köder auf der Scheibe bleibt.
+    pub fn koeder_treffer(&mut self, leser: &str, zeit_ms: u64) -> Option<u64> {
+        if !akteur_zeichen(leser) {
+            return None;
+        }
+        let idx = match self.aktoren.iter().position(|a| a.heisst(leser)) {
+            Some(i) => i,
+            None => {
+                let Some(frei) = self.aktoren.iter().position(|a| !a.besetzt) else {
+                    return None; // volle Tafel — der Fund bleibt beim Aufrufer meldefähig
+                };
+                let mut n = [0u8; AKTEUR_B];
+                n[..leser.len()].copy_from_slice(leser.as_bytes());
+                self.aktoren[frei] = Akteur {
+                    besetzt: true,
+                    name: n,
+                    len: leser.len() as u8,
+                    fenster_start: zeit_ms,
+                    ..Akteur::default()
+                };
+                frei
+            }
+        };
+        let a = &mut self.aktoren[idx];
+        a.hemm_ms = if a.hemm_ms == 0 {
+            HEMM_GRUND_MS
+        } else {
+            a.hemm_ms.saturating_mul(2).min(HEMM_KAPPE_MS)
+        };
+        Some(a.hemm_ms)
+    }
+
+    /// Wie lange der Leser beim nächsten Schritt zu bremsen ist (ms, 0 = frei).
+    /// Der Kernel setzt die Verzögerung um (`stall`) — der Wächter selbst
+    /// kennt keine Uhr zum Warten, nur das Wort davon.
+    pub fn hemmzeit(&self, leser: &str) -> u64 {
+        self.aktoren
+            .iter()
+            .find(|a| a.heisst(leser))
+            .map_or(0, |a| a.hemm_ms)
     }
 }

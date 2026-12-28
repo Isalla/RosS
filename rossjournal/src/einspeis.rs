@@ -135,6 +135,21 @@ impl Journal {
         text.extend_from_slice(grund);
         self.schreibe(Art::LoeschMuster, quelle, &text, zeit)
     }
+
+    /// M16-2/S-6 — das Wort des Köderfelds: Legen, Antreffen, Hemmung. Eine
+    /// Meldung je Köder-Aktion, immer benannt (S-3, §13-Tor 5); `meldung` ist
+    /// das fertig formulierte Wort des Aufrufers.
+    pub fn melde_koederfeld(
+        &mut self,
+        quelle: Quelle,
+        meldung: &[u8],
+        zeit: Option<u64>,
+    ) -> Option<u64> {
+        let mut text = Vec::with_capacity(11 + meldung.len());
+        text.extend_from_slice(b"Koederfeld: ");
+        text.extend_from_slice(meldung);
+        self.schreibe(Art::KoederTreffer, quelle, &text, zeit)
+    }
 }
 
 #[cfg(test)]
@@ -210,6 +225,22 @@ mod tests {
         assert_eq!(s.art, Art::LoeschMuster);
         assert_eq!(s.quelle, Quelle::RossBlk);
         assert_eq!(s.text(), b"Loeschmuster: Akteur skript.sturm: 65 Taten");
+    }
+
+    #[test]
+    fn koederfeld_meldet_als_art_acht() {
+        // M16-2 (S-6): Legen, Antreffen und Hemmung erreichen das Journal als
+        // eigene Art — Code 8, angehängt, nie umnummeriert (§17: was auf der
+        // Scheibe steht, bleibt lesbar).
+        let mut j = Journal::neu(8);
+        assert!(j
+            .melde_koederfeld(Quelle::RossBlk, b"gelegt: .lockvogel", None)
+            .is_some());
+        let s = &j.fenster()[0];
+        assert_eq!(s.art, Art::KoederTreffer);
+        assert_eq!(s.art.zahl(), 8);
+        assert_eq!(Art::von_zahl(8), Art::KoederTreffer);
+        assert_eq!(s.text(), b"Koederfeld: gelegt: .lockvogel");
     }
 
     #[test]

@@ -354,13 +354,16 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   als „Start aus fremder Quelle” im Journal (`Art::FremdeQuelle`,
   Journal-Rohcheck in `tafel-qemu.sh`). → [`docs/33`](33-m15-ausfuehrungspforte.md).
 - **M16 — Ransomware-Abwehr: Änderungswächter + Köderfeld (S-2 + S-6; V4/V8)**
-  *(M16-0/M16-1 ✅ 2026-12-28, M16-2/M16-3 offen)*: Änderungsraten-Wächter in
+  *(M16-0/M16-1/M16-2 ✅ 2026-12-28/29, M16-3 offen)*: Änderungsraten-Wächter in
   Ross' **eigener** Dateiablage (`rossmappe`, M16-0 — `rossbtrfs` bleibt der
   reine Leseweg) mit umkehrbarer Auto-Sperre auf der Modulsperrliste (Rescue
   bleibt offen); Beweis ist ein Ross-Skript mit 1000 Schreibvorgängen (Host)
   und der QEMU-Sturm (`scripts/sturm-qemu.sh`: die Sperre wirkt über den
-  Neustart, die Beute bleibt lesbar). Lockvögel/Tarpits folgen mit M16-2.
-  → [`docs/34`](34-m16-ransomware-abwehr.md).
+  Neustart, die Beute bleibt lesbar). Das Köderfeld (M16-2) legt Lockvögel mit
+  Satz-Kennzeichnung in die Mappe und bremst maschinelle Lesegänge stufig
+  (50→200 ms, **nie eine Sperre**); der QEMU-Beweis `scripts/koeder-qemu.sh`
+  zeigt Treffer ⇒ Journaleintrag (`Art::KoederTreffer`) und die Gegenprobe:
+  kein legitimer Nutzerpfad wird gehemmt. → [`docs/34`](34-m16-ransomware-abwehr.md).
 - **M17 — Geräte-Grundlage: PCI-/ACPI-Enumeration + Treiber-Bindung (M10-1/2)**
   *(geplant — entkoppelt die QEMU-abnehmbare Hälfte der V2-Spur vom echten Blech)*:
   prüfsummengeprüfte ACPI-/PCI-Enumeration, Bindung nach Vendor/Device/Class,

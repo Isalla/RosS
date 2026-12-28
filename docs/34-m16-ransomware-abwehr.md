@@ -1,7 +1,7 @@
 # 34 — M16: Ransomware-Abwehr — Änderungswächter & Köderfeld (S-2 + S-6; V4 + V8)
 
-**Geöffnet 2026-12-26 — M16-0 und M16-1 sind fertig (2026-12-28, Host +
-QEMU-Sturmbeweis); M16-2/M16-3 offen.**
+**Geöffnet 2026-12-26 — M16-0, M16-1 und M16-2 sind fertig (2026-12-28/29, Host +
+QEMU-Sturm- und Köderfeld-Beweis); M16-3 offen.**
 Meilensteintafel zu **S-2** (Änderungsraten-Wächter) und **S-6** (Köderfeld)
 aus [`docs/23`](23-sicherheits-modell.md). Beide hingen nie an Krypto, sondern
 am Journal (M14) und an der FS-Schicht; sie sind jetzt andockbar.
@@ -41,8 +41,27 @@ die Pakete sind überfällig.
 |---|---|---|---|
 | **M16-0** · **Eigener Schreibpfad (Vorarbeit)** | Crate `rossmappe`: Dateiablage auf der State-Partition (LBAs 128–1184, hinter Journal/Tafel/Boden), append-eigene Datensätze nach Kontentop-Muster; `rossbtrfs` bleibt der reine Leseweg | Host: anlegen/lesen/löschen (Grabmal)/Riss-Test (CRC, Dual-Verzeichnis A/B), jede Absage benannt (S-3); Geometrie per Const-Assert | ✅ |
 | **M16-1** · **Änderungsraten-Wächter (S-2)** | Zähler je Akteur im Mappen-Schreibpfad: neue Dateien / Umbennungen / Überschreibungen / Löschungen über Zeitfenster; überschreitet ⇒ Auto-Sperre auf der Modulsperrliste + Konsole + Journaleintrag; Boot-Vorbelegung aus der Scheiben-Sperrliste | Host: Ross-Skript mit 1000 Schreibvorgängen ⇒ Wächter nennt es beim Namen, sperrt Verursacher, Rescue bleibt offen; legitimer Schub unter Kappe ⇒ keine Sperre; Sperre übersteht Wiederöffnung. QEMU (`scripts/sturm-qemu.sh`): Sturm auf Befehl `M` — 64 ergangen, ab Kappe+1 abgesagt und **nicht geschrieben**, Auto-Sperre mit Rücklesung, Boot 2 vorbelegt (0 Taten lassen), Beute bleibt lesbar | ✅ |
-| **M16-2** · **Köderfeld (S-6)** | Lockvögel in FS + Explorer (versteckte Köder-Dateien), Tarpits (künstlich verlangsamte Pfade) als **Daten**; Antreffen ⇒ Ereignis ins Journal (V8) | QEMU: ein Lese-/Schreibgang, der einen Lockvogel berührt, erzeugt Journaleintrag; kein legitimer Nutzerpfad läuft in eine Tarpit (Test mit Normal-Explorer-Sitzung) | ⏳ |
+| **M16-2** · **Köderfeld (S-6)** | Lockvögel in Ross' eigener Dateiablage (Satz-Kennzeichnung `FLAG_KOEDER`, `lege_koeder`/`tritt_bei`/`lies_als`), Tarpit als **Verzögerung** je Leser (`koeder_treffer`/`hemmzeit`, 50 → 100 → 200 ms … Kappe 2000 ms), Antreffen ⇒ Journaleintrag (`Art::KoederTreffer`) | Host (`tests/koeder.rs`, 12 Tests): Stufen und Kappe, Gegenprobe, Treffer ≠ Tat, Entlassung, CRC-Riss beider Kopien. QEMU (`scripts/koeder-qemu.sh`): Lese-/Schreibgang (`ki-rolle`) trifft den Lockvogel ⇒ Journaleintrag und gestufte Bremsung; **kein legitimer Nutzerpfad läuft in eine Tarpit** (`ross-nutzer` vor und nach allen Treffern bei 0 ms); Köder-Inhalt sagt selbst „Attrappe", Entlassung hebt die Hemmung, Lockvogel überlebt den Neustart, Hemmung nicht; `mappe_stand` weist das Feld auf der Scheibe nach | ✅ |
 | **M16-3** · **Muster-Report (V8)** | Kombination S-2 + S-6 + M15-Funde ergibt eine **Anomalie-Karte** (Konsole/Compositor), speist Journal; Schwellen dokumentiert, nicht versteckt | QEMU: inszenierter Angriff (fremde Quelle + Schreibsturm + Lockvogel) ⇒ eine Karte, mehrere Journal-Einträge, Rechner bleibt bedienbar | ⏳ |
+
+## Abweichungen (dokumentiert, nicht versteckt)
+
+- **Köder sitzen in Ross' eigener Dateiablage, nicht im Btrfs/Explorer.** `rossbtrfs`
+  bleibt der reine Leseweg (Schreibpfad verbaut), also liegt der Lockvogel als
+  Satz mit Kennzeichnung `FLAG_KOEDER` in der Mappe; eine Explorer-Karte wäre
+  M16-3 (Anomalie-Karte), nicht M16-2. Der Nachweis `mappe_stand` liest genau
+  diese Scheibe und meldet das Feld.
+- **Tarpit ist Verzögerung, nie Sperre.** Der Kernel bremst den Leser über
+  `bs.stall` (Mikrosekunden), die Mappe selbst hat keine Uhr; es gibt **keinen**
+  `Fehler::Gehemmt`. Ein Leser wird nie abgesagt, sondern nur langsamer — und
+  die Verwaltung hebt die Hemmung mit `entschaerfen` wieder auf (Tor 2/4).
+- **Die Firmware-Uhr misst die Bremsung nur in Sekunden.** QEMU/OVMF-`get_time`
+  zählt im Sekunden-Takt, eine 50-ms-Bremsung ist darin nicht messbar. Der
+  Beweis meldet das ehrlich als „von der Uhr nicht messbar bestätigt" statt
+  eine Millisekunden-Verzögerung vorzutäuschen (§17: nicht deuten).
+- **Volle Akteurtafel bremst nicht, meldet aber.** Ist kein Platz für einen
+  neuen Akteur, zählt die Hemmung nicht weiter, doch der Fund bleibt meldefähig
+  (fail-offen gebremst, im Journal genannt) — nie wird ein Treffer verschluckt.
 
 ## Bezug zu Bestand und Toren
 
@@ -51,7 +70,9 @@ die Pakete sind überfällig.
   `rossrecovery::sperren` (§9, dieselbe Liste, die der Rescue senkt),
   `rossdisplay`/Compositor (Meldung), `rossrescue` (offener Weg). **Keine** neue
   Vertrauensgrenze; ergänzt V4 um die fehlende aktive Hälfte.
-- Erfüllt docs/23 V4(b) und S-2 (M16-1); S-6 bleibt bis M16-2 ⏳.
+- Erfüllt docs/23 V4(b), S-2 (M16-1) und S-6 (M16-2: Lockvögel, Tarpit,
+  Journaleintrag `Art::KoederTreffer`); die V8-Kartenhälfte (Explorer/Anomalie-
+  Karte) bleibt bis M16-3.
 
 ## Schwellen und Kappen (dokumentiert, nicht versteckt)
 
@@ -62,6 +83,8 @@ Alle Werte sind `pub`-Konstanten in `rossmappe`; keine Laufzeit-Verstimmung:
 | `waechter::FENSTER_MS` | 30 000 ms | `rossmappe/src/waechter.rs` | Zeitfenster, in dem der Wächter zählt |
 | `waechter::KAPPE` | 64 | ebd. | Taten je Akteur im Fenster ⇒ Sturm bei Kappe + 1 |
 | `waechter::MAX_VERURSACHER` | 16 | ebd. | harte Obergrenze der Akteursliste (Überlauf ⇒ Sturm, nie Stille) |
+| `waechter::HEMM_GRUND_MS` | 50 ms | ebd. | Hemmung beim ersten Lockvogel-Treffer; Verdopplung je weiteren Treffer |
+| `waechter::HEMM_KAPPE_MS` | 2000 ms | ebd. | harte Obergrenze der Hemmung (`checked_*`/`saturating` — nie Überlauf, nie Sperre) |
 | `waechter::AKTEUR_B` | 24 Byte | ebd. | Nennungsraum der Akteure (a–z 0–9 `. _ -`, wie die Sperrliste) |
 | `mappe::MAX_DATEIEN` | 80 | `rossmappe/src/mappe.rs` | Tafelsätze (bewusst **über** der Wächterkappe: ein Sturm reißt vorher ab) |
 | `mappe::MAX_DATEI_B` | 16 KiB | ebd. | Dateigrößenkappe |

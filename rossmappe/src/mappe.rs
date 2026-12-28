@@ -90,6 +90,9 @@ const KOPF_B: usize = 16;
 const CRC_FELD_B: usize = KOPF_B + MAX_DATEIEN * REKORD_B;
 /// Grabmal-Flag im Satz.
 const FLAG_GRAB: u8 = 1;
+/// Köder-Flag im Satz (M16-2/S-6): die Datei ist ein benannter Lockvogel —
+/// sichtbar wie jede Datei, aber Kennzeichnung und Inhalt sagen: Attrappe.
+const FLAG_KOEDER: u8 = 2;
 
 /// Alle benannten Absagen dieses Speichers (S-3: jeder Fehlweg hat ein Wort).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -126,6 +129,9 @@ pub enum Fehler {
     Sturm(Sturm),
     /// Alle Wächter-Plätze belegt — ein neuer Akteur schreibt hier nicht.
     WaechterVoll,
+    /// Der Leser ist nicht nennbar (a–z 0–9 . _ -) — ein unbeobachteter
+    /// Leseweg existiert nicht; unbenament lies nur über `lies`.
+    KeinLeser,
 }
 
 impl Fehler {
@@ -148,6 +154,7 @@ impl Fehler {
             Fehler::Beschadigt => "Pruefsumme paetzt nicht",
             Fehler::Sturm(_) => "Akteur gesperrt",
             Fehler::WaechterVoll => "Waechter voll",
+            Fehler::KeinLeser => "Leser nicht nennbar",
         }
     }
 }
@@ -160,12 +167,19 @@ pub struct Info {
     pub laenge: u32,
     /// Folge des Verzeichnisses, das diese Datei zuletzt änderte.
     pub folge: u32,
+    /// Lockvogel (M16-2/S-6): für den Angreifer Daten, für Ross benannte
+    /// Attrappe — ihr Antreffen ist ein Ereignis, ihr Inhalt ist wertlos.
+    pub koeder: bool,
 }
 
 /// Ein Tafelsatz inklusive Grabmal-Zustand und Lage.
 #[derive(Clone, Copy)]
 struct Rekord {
     grab: bool,
+    /// Lockvogel-Kennzeichnung (M16-2/S-6) — wandert mit dem Satz durch CRC
+    /// und Rücklesung; ein gekipptes Bit macht das Bild unlesbar, nicht einen
+    /// Köder zum Wert.
+    koeder: bool,
     name: [u8; NAME_B],
     nlen: u8,
     urh: [u8; URHEBER_B],
@@ -197,6 +211,7 @@ impl Rekord {
             urheber: u.to_string(),
             laenge: self.laenge,
             folge: self.folge,
+            koeder: self.koeder,
         }
     }
 }
@@ -379,6 +394,9 @@ impl<'a, D: BlockDevice + ?Sized> Mappe<'a, D> {
     }
 
     /// Liest eine Datei und prüft die Bytes gegen die Verzeichnis-Prüfsumme.
+    /// Unbenannter Leseweg: er meldet keinen Treffer — ein Köder, den niemand
+    /// als Leser benennt, bleibt unauffällig. Wer beobachtet lesen will,
+    /// benutze `lies_als`.
     pub fn lies(&self, name: &str) -> Result<(Info, Vec<u8>), Fehler> {
         let r = *self
             .verz
@@ -394,6 +412,58 @@ impl<'a, D: BlockDevice + ?Sized> Mappe<'a, D> {
         Ok((r.info(), daten))
     }
 
+    // ---- Köderfeld (M16-2/S-6) ---------------------------------------------
+
+    /// Trifft ein Lesen dieses Namens auf einen Lockvogel? (Gräber treffen nie.)
+    pub fn tritt_bei(&self, name: &str) -> bool {
+        self.verz.records.iter().any(|r| r.heisst(name) && r.koeder)
+    }
+
+    /// **Beobachteter** Leseweg (M16-2): liest wie `lies`, meldet aber das
+    /// Antreffen eines Lockvogels dem Wächter — die Hemmung des Lesers wächst
+    /// (Tarpit). Der Leser muss nennbar sein (a–z 0–9 `. _ -`): ein
+    /// unbeobachteter Weg durchs Köderfeld gibt es nicht. Das Antreffen ist
+    /// **kein** Scheitern: bytes kommen zurück, die Datei ist gelesen; gemeldet
+    /// wird der Fund als drittes Glied (`true` = Treffer). Warten ist nicht
+    /// Sache der Mappe — die Mappe hat keine Uhr; der Kernel bremst den Leser
+    /// um `waechter().hemmzeit(leser)` Millisekunden, bevor er ihn weiterlässt.
+    pub fn lies_als(
+        &mut self,
+        leser: &str,
+        name: &str,
+        zeit_ms: u64,
+    ) -> Result<(Info, Vec<u8>, bool), Fehler> {
+        if !urheber_pruefen(leser) {
+            return Err(Fehler::KeinLeser);
+        }
+        let r = *self
+            .verz
+            .records
+            .iter()
+            .find(|r| r.heisst(name))
+            .ok_or(Fehler::NichtGefunden)?;
+        let (_, _, mut daten) = self.lies_extent(r.start, r.laenge)?;
+        daten.truncate(r.laenge as usize);
+        if crc32(&daten) != r.pruef {
+            return Err(Fehler::Beschadigt);
+        }
+        // Der Fund wird gemeldet, egal ob die Hemmung zählen konnte (volle
+        // Akteurtafel darf einen Treffer nicht unsichtbar machen — S-3).
+        if r.koeder {
+            self.waechter.koeder_treffer(leser, zeit_ms);
+        }
+        Ok((r.info(), daten, r.koeder))
+    }
+
+    /// Zahl der sichtbaren Lockvögel (Stand für Konsole und Karte).
+    pub fn zehle_koeder(&self) -> usize {
+        self.verz
+            .records
+            .iter()
+            .filter(|r| !r.grab && r.koeder)
+            .count()
+    }
+
     // ---- Ändern (jeder Weg läuft durch den Wächter) ----------------------
 
     /// Legt eine neue Datei an. Bei `Okay` des Wächters wird geschrieben;
@@ -404,6 +474,32 @@ impl<'a, D: BlockDevice + ?Sized> Mappe<'a, D> {
         name: &str,
         daten: &[u8],
         zeit_ms: u64,
+    ) -> Result<u32, Fehler> {
+        self.lege_mit(urheber, name, daten, zeit_ms, false)
+    }
+
+    /// Legt einen **Lockvogel** aus (M16-2/S-6): sichtbar wie jede Datei, mit
+    /// Köder-Kennzeichnung im Satz. Der Inhalt gehört dem Auslegenden — nach
+    /// §13-Tor 4 muss er erkennbar Attrappe sein (keine Falle, kein Wert);
+    /// geprüft wird er hier nicht, denn Köder sind Daten, kein Format.
+    /// Das Legen ist eine Tat der Verwaltung und zählt wie jede Änderung.
+    pub fn lege_koeder(
+        &mut self,
+        urheber: &str,
+        name: &str,
+        daten: &[u8],
+        zeit_ms: u64,
+    ) -> Result<u32, Fehler> {
+        self.lege_mit(urheber, name, daten, zeit_ms, true)
+    }
+
+    fn lege_mit(
+        &mut self,
+        urheber: &str,
+        name: &str,
+        daten: &[u8],
+        zeit_ms: u64,
+        koeder: bool,
     ) -> Result<u32, Fehler> {
         self.waechter_einlage(urheber, Aenderung::Neu, zeit_ms)?;
         if !zeichen_pruefen(name) {
@@ -424,7 +520,7 @@ impl<'a, D: BlockDevice + ?Sized> Mappe<'a, D> {
         neu.folge = neu.folge.checked_add(1).ok_or(Fehler::Voll)?;
         neu.nachste = neu.nachste.checked_add(lbas).ok_or(Fehler::Voll)?;
         neu.records
-            .push(rekord_aus(name, urheber, start, daten, neu.folge));
+            .push(rekord_aus(name, urheber, start, daten, neu.folge, koeder));
         self.schreibe_verz(&neu)?;
         Ok(neu.folge)
     }
@@ -456,7 +552,10 @@ impl<'a, D: BlockDevice + ?Sized> Mappe<'a, D> {
         let mut neu = self.verz.clone();
         neu.folge = neu.folge.checked_add(1).ok_or(Fehler::Voll)?;
         neu.nachste = neu.nachste.checked_add(lbas).ok_or(Fehler::Voll)?;
-        neu.records[idx] = rekord_aus(name, urheber, start, daten, neu.folge);
+        // Wer einen Lockvogel überschreibt, nimmt ihn aus dem Dienst: der
+        // Inhalt ist jetzt echt und darf nicht weiter Treffer melden
+        // (§13-Tor 4 — die Kennzeichnung muss zur Wahrheit passen).
+        neu.records[idx] = rekord_aus(name, urheber, start, daten, neu.folge, false);
         self.schreibe_verz(&neu)?;
         Ok(neu.folge)
     }
@@ -642,9 +741,17 @@ enum Fund {
     Muell,
 }
 
-fn rekord_aus(name: &str, urheber: &str, start: u32, daten: &[u8], folge: u32) -> Rekord {
+fn rekord_aus(
+    name: &str,
+    urheber: &str,
+    start: u32,
+    daten: &[u8],
+    folge: u32,
+    koeder: bool,
+) -> Rekord {
     let mut r = Rekord {
         grab: false,
+        koeder,
         name: [0; NAME_B],
         nlen: name.len() as u8,
         urh: [0; URHEBER_B],
@@ -669,6 +776,7 @@ impl Verz {
             .zip(andere.records.iter())
             .all(|(x, y)| {
                 x.grab == y.grab
+                    && x.koeder == y.koeder
                     && x.nlen == y.nlen
                     && x.name[..usize::from(x.nlen)] == y.name[..usize::from(y.nlen)]
                     && x.ulen == y.ulen
@@ -693,7 +801,14 @@ fn verz_bytes(v: &Verz) -> [u8; VERZ_B] {
     b[14..16].copy_from_slice(&(v.records.len() as u16).to_le_bytes());
     for (i, r) in v.records.iter().enumerate() {
         let a = KOPF_B + i * REKORD_B;
-        b[a] = if r.grab { FLAG_GRAB } else { 0 };
+        let mut flags = 0u8;
+        if r.grab {
+            flags |= FLAG_GRAB;
+        }
+        if r.koeder {
+            flags |= FLAG_KOEDER;
+        }
+        b[a] = flags;
         b[a + 1] = r.nlen;
         b[a + 2..a + 2 + NAME_B].copy_from_slice(&r.name);
         b[a + 50] = r.ulen;
@@ -746,7 +861,7 @@ fn verz_aus_bytes(b: &[u8; VERZ_B]) -> Result<Option<Verz>, ()> {
     for i in 0..anzahl {
         let a = KOPF_B + i * REKORD_B;
         let flags = b[a];
-        if flags & !FLAG_GRAB != 0 {
+        if flags & !(FLAG_GRAB | FLAG_KOEDER) != 0 {
             return Err(());
         }
         let nlen = b[a + 1] as usize;
@@ -782,6 +897,7 @@ fn verz_aus_bytes(b: &[u8; VERZ_B]) -> Result<Option<Verz>, ()> {
         }
         records.push(Rekord {
             grab: flags & FLAG_GRAB != 0,
+            koeder: flags & FLAG_KOEDER != 0,
             name,
             nlen: nlen as u8,
             urh,

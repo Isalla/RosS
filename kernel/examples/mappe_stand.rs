@@ -128,11 +128,21 @@ fn main() {
         "MAPPE: folgt={folge} daten={} KiB saetze={saetze} — lesbar (CRC gepueft).",
         u64::from(lbas) * 512 / 1024
     );
+    // Das Köderfeld (M16-2/S-6): die Kennzeichnung sitzt im Satz hinter der
+    // CRC — was hier steht, wurde gelesen, nicht geraten.
+    println!(
+        "KOEDERFELD: {} Lockvogel/Lockvoegel auf der Scheibe.",
+        m.zehle_koeder()
+    );
     if liste {
         for info in m.liste() {
             println!(
-                "  DATEI {:<24} urheber={:<16} {} Byte (Folge {})",
-                info.name, info.urheber, info.laenge, info.folge
+                "  DATEI {:<24} urheber={:<16} {} Byte (Folge {}){}",
+                info.name,
+                info.urheber,
+                info.laenge,
+                info.folge,
+                if info.koeder { " [KOEDER]" } else { "" }
             );
         }
         // Der erste Satz wird zusätzlich durchgelesen: die Daten-LBAs müssen
