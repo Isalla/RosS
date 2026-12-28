@@ -1,23 +1,22 @@
-//! M15-1-Abnahme (docs/33): der Pforten-Kern `rosspaket::pforte::erlaube` —
+//! M15-Abnahme (docs/33): der Pforten-Kern `rosspaket::pforte::erlaube` —
 //! Signatur → Verleger-Allowliste (= Anker-Tafel, zweckgebunden) → Zweck,
 //! feste Reihenfolge, jede Absage benannt.
 //!
 //! Bewiesen wird mit **echter** Krypto (Ed25519 + SHA-256, M13) an echten
 //! Tafel-Bytes (M21-Builder) — nicht mit Platzhalter-Digesten: die Pforte
 //! entscheidet über Vertrauen, und das ist nur mit echter Signaturkette ein
-//! Beweis. Der Kern der Verschärfung gegenüber der Aufnahme: ein Schlüssel
-//! gilt **nur für seinen Zweck** (§17), und die Pforte prüft bei **jedem**
-//! Start gegen die Tafel — nicht einmal bei der Aufnahme.
+//! Beweis. Der Kern gegenüber der Aufnahme: geprüft wird **zweckgebunden**
+//! mit Unterordnung (`update` über `modul`, §17), und die Pforte prüft bei
+//! **jedem** Start gegen die Tafel — nicht einmal bei der Aufnahme.
 
 use rossanker::tafel::{eintrag_von, tafel_bauen, Eintragbau};
 use rossanker::Zweck;
-use rosslib::ed25519::{self, SecretKey};
+use rosslib::ed25519::SecretKey;
 use rossmod::container::{Entry, Package};
-use rossmod::krypto::{Ed25519Signer, Ed25519Verifier, Sha256Digester};
+use rossmod::krypto::{Ed25519Signer, Sha256Digester};
 use rossmod::zweckpruefung::ZweckFehler;
-use rosspaket::angebot::aufnehmen;
-use rosspaket::pforte::{erlaube, Abweisung};
-use rosspaket::verlag::Verlegerliste;
+use rosspaket::pforte::{buergt, erlaube, Abweisung};
+use rosspaket::verwaltung::Verwaltung;
 
 fn saame(text: &[u8]) -> SecretKey {
     rosslib::sha::sha256(text)
@@ -32,6 +31,7 @@ const S_MODUL: &[u8] = b"Pforte-Test Modulverlag modul";
 const S_VERW: &[u8] = b"Pforte-Test Tafelverwaltung";
 const S_FREMD: &[u8] = b"Pforte-Test Unbekannter Schluessel";
 const S_ZUSATZ: &[u8] = b"Pforte-Test zweiter Modulverlag";
+const S_PRUEFER: &[u8] = b"Pforte-Test Gegenpruefer";
 
 // --------------------------------------------------------------- Pakete ----
 // Dasselbe ross/2-Raster wie die Aufnahme-Tests (engine_aufnahme): Manifest
@@ -128,7 +128,8 @@ fn standard_tafel() -> Vec<u8> {
 fn modul_mit_modul_anker_wird_freigegeben() {
     let f =
         erlaube(&modul_paket(S_MODUL), &standard_tafel(), None).expect("Modulanker startet Modul");
-    assert_eq!(f.zweck, Zweck::Modul);
+    assert_eq!(f.pflicht, Zweck::Modul);
+    assert_eq!(f.buerge, Zweck::Modul, "hier buergt der Modulanker selbst");
     assert_eq!(f.angebot.name, "spiele.raider");
     // §17: der Herausgeber kommt aus der Tafel (Eintrag-Index), nie aus
     // einem Feld, das der Paketautor drehen kann.
@@ -140,41 +141,59 @@ fn modul_mit_modul_anker_wird_freigegeben() {
 fn depot_mit_update_anker_wird_freigegeben() {
     let f = erlaube(&depot_paket(S_VERLAG, false), &standard_tafel(), None)
         .expect("Verlagsanker startet Depot");
-    assert_eq!(f.zweck, Zweck::Update);
+    assert_eq!(f.pflicht, Zweck::Update);
+    assert_eq!(f.buerge, Zweck::Update);
     assert!(f.angebot.ist_kernel);
 }
 
 #[test]
-fn verlagsanker_startet_kein_modul_zweckfremd() {
-    // Der M15-Kern gegenüber der Aufnahme: echt signiert, der Schlüssel
-    // steht auf der Tafel — aber nur als `update`. Die Aufnahme liesse ihn
-    // durch (gemischte Verlegerliste, wie der Kernel heute), die Pforte
-    // nicht: Zweck ≠ Recht (§17).
-    let paket = modul_paket(S_VERLAG);
-    let mut gemischt = Verlegerliste::leer();
-    gemischt
-        .aufnehmen(&ed25519::public_key(&saame(S_VERLAG)), "verlag")
-        .expect("verlag");
-    gemischt
-        .aufnehmen(&ed25519::public_key(&saame(S_MODUL)), "modul")
-        .expect("modul");
-    assert!(
-        aufnehmen(&paket, &Ed25519Verifier, &Sha256Digester, &gemischt).is_ok(),
-        "Referenz: die Aufnahme (gemischte Liste) liesse das durch"
-    );
+fn update_anker_startet_modul_unterordnung() {
+    // Die erlaubte Richtung (Unterordnung, docs/33): derselbe Verlag, der
+    // das System überschreiben dürfte, darf ein Modul ausliefern — das ist
+    // keine neue Erlaubnis aus einem Zweck heraus. Sichtbar bleibt sie in
+    // `buerge`, darum ist die Bindung entschieden und nicht verwischt.
+    let f = erlaube(&modul_paket(S_VERLAG), &standard_tafel(), None)
+        .expect("update-Anker buergt fuer ein Modul");
+    assert_eq!(f.pflicht, Zweck::Modul);
+    assert_eq!(f.buerge, Zweck::Update, "gebürgt hat der stärkere Anker");
+}
+
+#[test]
+fn modul_anker_startet_kein_depot_zweckfremd() {
+    // Die scharfe Richtung — der M15-Kern: wer Module liefern darf, darf
+    // **nicht** das System überschreiben. Die Aufnahme liesse ihn durch
+    // (gemischte Verlegerliste, wie der Kernel sie seit M21-2-B führt),
+    // die Pforte nicht (§17: Zweck ≠ Recht).
     assert_eq!(
-        erlaube(&paket, &standard_tafel(), None),
+        erlaube(&depot_paket(S_MODUL, false), &standard_tafel(), None),
         Err(Abweisung::ZweckFremd)
     );
 }
 
 #[test]
-fn modulanker_startet_kein_depot_zweckfremd() {
-    // Die Gegenrichtung: ein Modulverlag schreibt kein Depot.
+fn fremder_zweck_buergt_fuer_keinen_start() {
+    // Ein Gegenprüfer-Anker (`pruefung`, M21-2-C) steht auf der Tafel und
+    // signiert echt — aber er liefert keine Pakete und schreibt kein Depot.
+    // Beide Richtungen nennen denselben Grund, nicht „nicht auf der Liste".
+    let tafel = tafel_bauen_mit(&[
+        eintrag_von(&saame(S_VERLAG), Zweck::Update, false),
+        eintrag_von(&saame(S_MODUL), Zweck::Modul, false),
+        eintrag_von(&saame(S_PRUEFER), Zweck::Pruefung, false),
+        eintrag_von(&saame(S_VERW), Zweck::Tafel, true),
+    ]);
     assert_eq!(
-        erlaube(&depot_paket(S_MODUL, false), &standard_tafel(), None),
+        erlaube(&modul_paket(S_PRUEFER), &tafel, None),
         Err(Abweisung::ZweckFremd)
     );
+    assert_eq!(
+        erlaube(&depot_paket(S_PRUEFER, false), &tafel, None),
+        Err(Abweisung::ZweckFremd)
+    );
+    // Die Stufenfolge selbst ist eine einzige, öffentliche Regel.
+    assert!(buergt(Zweck::Modul, Zweck::Update));
+    assert!(!buergt(Zweck::Update, Zweck::Modul));
+    assert!(!buergt(Zweck::Modul, Zweck::Pruefung));
+    assert!(!buergt(Zweck::Update, Zweck::Akte));
 }
 
 #[test]
@@ -184,7 +203,8 @@ fn unbekannter_schluessel_wird_abgewiesen_und_benannt() {
     let grund =
         erlaube(&modul_paket(S_FREMD), &standard_tafel(), None).expect_err("Unbekannt startet nie");
     assert_eq!(grund, Abweisung::KeinVerlag);
-    assert_eq!(grund.grund(), "Schluessel nicht auf der Tafel");
+    assert_eq!(grund.grund(), "Signaturschluessel nicht auf der Tafel");
+    assert!(grund.ist_vertrauenssache(), "V3-Fund ist Vertrauenssache");
 }
 
 #[test]
@@ -217,26 +237,42 @@ fn unlesbare_tafel_beglaubigt_nichts_fail_closed() {
 }
 
 #[test]
-fn tafel_ohne_anker_dieses_zwecks_keine_anker() {
-    // Nur `update` und `tafel` auf der Tafel — Modul-Starte hat nichts,
-    // wogegen zu prüfen wäre: fail-closed, nicht „ohne Liste durchlassen”.
+fn tafel_ohne_buergenden_anker_keine_anker() {
+    // Nur `tafel` und `pruefung` auf der Tafel — die Verwaltung beglaubigt
+    // Wechsel, aber keine Starts. Für beide Pflichten gilt: nichts, wogegen
+    // zu prüfen wäre ⇒ fail-closed, nicht „ohne Liste durchlassen".
     let tafel = tafel_bauen_mit(&[
-        eintrag_von(&saame(S_VERLAG), Zweck::Update, false),
         eintrag_von(&saame(S_VERW), Zweck::Tafel, true),
+        eintrag_von(&saame(S_PRUEFER), Zweck::Pruefung, false),
     ]);
     assert_eq!(
         erlaube(&modul_paket(S_MODUL), &tafel, None),
         Err(Abweisung::KeineAnker)
     );
-    // Derselbe Schlüssel, derselbe Tafel-Rumpf — Depot geht.
-    assert!(erlaube(&depot_paket(S_VERLAG, false), &tafel, None).is_ok());
+    assert_eq!(
+        erlaube(&depot_paket(S_VERLAG, false), &tafel, None),
+        Err(Abweisung::KeineAnker)
+    );
+    // Derselbe Tafel-Rumpf, ein update-Anker dazu — Depot und Modul des
+    // Verlags gehen (Unterordnung), ein fremder Modulverlag bleibt draussen.
+    let mit_update = tafel_bauen_mit(&[
+        eintrag_von(&saame(S_VERLAG), Zweck::Update, false),
+        eintrag_von(&saame(S_VERW), Zweck::Tafel, true),
+    ]);
+    assert!(erlaube(&depot_paket(S_VERLAG, false), &mit_update, None).is_ok());
+    assert!(erlaube(&modul_paket(S_VERLAG), &mit_update, None).is_ok());
+    assert_eq!(
+        erlaube(&modul_paket(S_MODUL), &mit_update, None),
+        Err(Abweisung::KeinVerlag),
+        "ohne modul-Anker gilt der Modulverlag-Schluessel nicht"
+    );
 }
 
 #[test]
 fn widerrufener_anker_startet_nicht_mehr() {
     // M15-3-Vorweg: Sperre des `modul`-Ankers A, zweiter gültiger Anker B
-    // auf der Tafel. Neu Starts mit A scheitern **benannt** an der Sperre
-    // (nicht unspezifisch an „nicht auf der Liste”).
+    // auf der Tafel. Neue Starts mit A scheitern **benannt** an der Sperre
+    // (nicht unspezifisch an „nicht auf der Liste").
     let mut a = eintrag_von(&saame(S_MODUL), Zweck::Modul, false);
     a.gesperrt = true;
     let tafel = tafel_bauen_mit(&[
@@ -251,6 +287,24 @@ fn widerrufener_anker_startet_nicht_mehr() {
     );
     // Anker B gilt unbenommen.
     assert!(erlaube(&modul_paket(S_ZUSATZ), &tafel, None).is_ok());
+}
+
+#[test]
+fn widerrufener_update_anker_schreibt_kein_depot() {
+    // Dasselbe Gesetz an der stärkeren Pflicht: ist der update-Anker
+    // widerrufen, bleibt das Depot zu — Unterordnung hilft ihm nicht, weil
+    // die Sperre vor der Bürgschaft steht.
+    let mut u = eintrag_von(&saame(S_VERLAG), Zweck::Update, false);
+    u.gesperrt = true;
+    let tafel = tafel_bauen_mit(&[
+        u,
+        eintrag_von(&saame(S_MODUL), Zweck::Modul, false),
+        eintrag_von(&saame(S_VERW), Zweck::Tafel, true),
+    ]);
+    assert_eq!(
+        erlaube(&depot_paket(S_VERLAG, false), &tafel, None),
+        Err(Abweisung::AnkerGesperrt)
+    );
 }
 
 #[test]
@@ -293,6 +347,22 @@ fn zweck_stufe_drei_entscheidet_uber_den_einstieg() {
 }
 
 #[test]
+fn kernfehler_sind_keine_vertrauenssache() {
+    // Die vom Nutzer gewählte Trennung (docs/33): V3 meldet den Fund einer
+    // fremden Quelle, nicht jedes Missgeschick. Ein Geisterpfad bleibt eine
+    // Absage der bisherigen Art — ein Widerruf ist eine Vertrauenssache.
+    let paket = modul_paket_ohne(S_MODUL, &["spiel.rex"]);
+    let fehlend = erlaube(&paket, &standard_tafel(), None).expect_err("Geisterpfad");
+    assert!(
+        !fehlend.ist_vertrauenssache(),
+        "Strukturmangel ist kein V3-Fund: {}",
+        fehlend.grund()
+    );
+    assert!(Abweisung::ZweckFremd.ist_vertrauenssache());
+    assert!(Abweisung::AnkerGesperrt.ist_vertrauenssache());
+}
+
+#[test]
 fn kernel_paket_mit_manifest_eintrag_wird_abgewiesen() {
     // Kernel-Ziel mit Manifest-Eintrag redet mit zwei Mündern — die
     // Zweck-Stufe weist es benannt ab (Angebot-Regel, hier Pfortengrund).
@@ -300,6 +370,38 @@ fn kernel_paket_mit_manifest_eintrag_wird_abgewiesen() {
         erlaube(&depot_paket(S_VERLAG, true), &standard_tafel(), None),
         Err(Abweisung::KernelZusatz)
     );
+}
+
+#[test]
+fn vorrat_durch_pforte_legt_nur_geprueftes_ab() {
+    // Der Produktionsweg des Kernels (M15-2): das Regal fuellt allein die
+    // Pforte — eine Absage erreicht den Vorrat nicht, und ihr Grund bleibt
+    // benannt zurueck (der Meldeweg des Kernels speist ihn unveraendert).
+    let tafel = standard_tafel();
+    let mut v = Verwaltung::neu();
+    // Unterordnung: das Modul des Verlags darf ins Regal.
+    let f = v
+        .vorrat_durch_pforte(&modul_paket(S_VERLAG), &tafel, None)
+        .expect("Verlagsmodul geht durch die Pforte");
+    assert_eq!(f.angebot.name, "spiele.raider");
+    assert!(v.angebot("spiele.raider").is_some(), "das Regal traegt es");
+    // Das Depot mit dem modul-Anker: Absage, und nichts steht im Regal.
+    let absage = v
+        .vorrat_durch_pforte(&depot_paket(S_MODUL, false), &tafel, None)
+        .expect_err("modul-Anker schreibt kein Depot");
+    assert_eq!(absage, Abweisung::ZweckFremd);
+    assert_eq!(
+        v.inventar().len(),
+        1,
+        "die Absage hinterliesse kein Angebot"
+    );
+    // Und ein Geisterpfad-Paket geht ebenfalls nicht durch — als Absage der
+    // bisherigen Art, nicht als V3-Fund.
+    let muell = v
+        .vorrat_durch_pforte(&modul_paket_ohne(S_MODUL, &["spiel.rex"]), &tafel, None)
+        .expect_err("Einstieg fehlt");
+    assert!(!muell.ist_vertrauenssache());
+    assert_eq!(v.inventar().len(), 1);
 }
 
 #[test]

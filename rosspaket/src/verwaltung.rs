@@ -9,7 +9,10 @@
 //! Die Grundregel des Paketwesens bleibt auch hier: **geprueft wird vor
 //! dem Auslegen** — ein Paket ohne gelungene Aufnahme kommt in keinen
 //! Vorrat, ein Kernel-Paket wird nicht zur App, und ein Erststart ohne
-//! passenden Konsent bleibt versperrt (§17).
+//! passenden Konsent bleibt versperrt (§17). Der Produktionsweg des Kernels
+//! legt seit M15-2 nicht mehr direkt hin, sondern durch die Pforte
+//! ([`Verwaltung::vorrat_durch_pforte`]) — dieselbe Aufnahme, dazu die
+//! pflichtgebundene Allowliste der Anker-Tafel (docs/33, V3).
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -21,6 +24,7 @@ use rossshell::{App, Entdecker, Fehler, Huelle, Raster};
 
 use crate::angebot::{aufnehmen, Angebot, AngebotFehler};
 use crate::konsent::{Antwort, Konsentliste};
+use crate::pforte::{erlaube, Abweisung, Freigabe};
 use crate::verlag::Verlegerliste;
 
 #[derive(PartialEq, Eq, Debug)]
@@ -94,16 +98,40 @@ impl Verwaltung {
     ) -> Result<Angebot, VerwaltFehler> {
         let angebot = aufnehmen(bytes, verifizierer, digest, &self.verleger)
             .map_err(VerwaltFehler::Angebot)?;
+        self.leg(&angebot, bytes);
+        Ok(angebot)
+    }
+
+    /// Das Regal fuellen — gleicher Name, neuere Fassung gewinnt (zwei
+    /// Angebote, eine Antwort?). Reachbar nur von dieser Schicht: herein
+    /// kommt ausschliesslich, was Aufnahme oder Pforte geprueft haben.
+    fn leg(&mut self, angebot: &Angebot, bytes: &[u8]) {
         if self.vorrat.iter().any(|v| v.angebot.name == angebot.name) {
-            // Gleiches Modul nochmal: die neuere Fassung gewinnt, das
-            // Regal bleibt einzeilig (zwei Angebote, eine Antwort?).
             self.vorrat.retain(|v| v.angebot.name != angebot.name);
         }
         self.vorrat.push(Vorrat {
             angebot: angebot.clone(),
             bytes: bytes.to_vec(),
         });
-        Ok(angebot)
+    }
+
+    /// Paket durch die **Pforte** in den Vorrat legen (M15-2, V3): die
+    /// Entscheidung faellt [`crate::pforte::erlaube`] gegen die **aktive**
+    /// Anker-Tafel — Signatur, dann zweckgebundene Allowliste, dann Zweck.
+    /// Das Regal fuellt genau die Aufnahme, die die Pforte durchlaufen hat;
+    /// jede Absage kommt benannt zurueck, damit der Meldeweg sie nennen kann.
+    /// Gegen ueber [`Self::vorrat_hinlegen`] liegt der Unterschied in der
+    /// Allowliste: hier gilt sie **pflichtgebunden** (`update` fuer das
+    /// Depot, `modul` oder `update` fuer ein Modul — docs/33).
+    pub fn vorrat_durch_pforte(
+        &mut self,
+        bytes: &[u8],
+        tafel_bytes: &[u8],
+        zeit: Option<u64>,
+    ) -> Result<Freigabe, Abweisung> {
+        let freigabe = erlaube(bytes, tafel_bytes, zeit)?;
+        self.leg(&freigabe.angebot, bytes);
+        Ok(freigabe)
     }
 
     pub fn angebot(&self, name: &str) -> Option<&Angebot> {
