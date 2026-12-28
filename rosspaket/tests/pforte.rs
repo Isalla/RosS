@@ -442,3 +442,89 @@ fn jeder_abweisungsgrund_hat_seinen_text() {
         );
     }
 }
+
+// ------------------------------------------------------------- Widerruf ----
+// M15-3 (docs/33): der Widerruf eines Ankers entzieht **neuen** Starts das
+// Recht — auf beiden Pflichten und ohne die übrigen Anker zu ändern. Der
+// wahre Grund bleibt am eigenen Schlüssel benannt (S-3), nicht als Lücke.
+
+fn eintrag_gesperrt(text: &[u8], zweck: Zweck, quorumfaehig: bool) -> Eintragbau {
+    let mut e = eintrag_von(&saame(text), zweck, quorumfaehig);
+    e.gesperrt = true;
+    e
+}
+
+#[test]
+fn widerrufener_verlagsanker_sperrt_das_depot_aus() {
+    let tafel = tafel_bauen_mit(&[
+        eintrag_gesperrt(S_VERLAG, Zweck::Update, false),
+        eintrag_von(&saame(S_VERW), Zweck::Tafel, true),
+    ]);
+    let a = erlaube(&depot_paket(S_VERLAG, false), &tafel, None)
+        .expect_err("ein widerrufener Anker darf kein Depot starten");
+    assert!(
+        matches!(a, Abweisung::AnkerGesperrt),
+        "wahre Grund erwartet, gefunden: {a:?}"
+    );
+    assert_eq!(a.grund(), "Anker widerrufen");
+    assert!(a.ist_vertrauenssache(), "der Widerruf ist V3-Fund-Art");
+}
+
+#[test]
+fn widerrufener_verlagsanker_sperrt_auch_das_modul() {
+    // Unterordnung hin oder her: was für das Depot nicht mehr bürgt, bürgt
+    // auch nicht für ein Modul desselben Verlegers.
+    let tafel = tafel_bauen_mit(&[
+        eintrag_gesperrt(S_VERLAG, Zweck::Update, false),
+        eintrag_von(&saame(S_VERW), Zweck::Tafel, true),
+    ]);
+    let a = erlaube(&modul_paket(S_VERLAG), &tafel, None)
+        .expect_err("widerrufener Schluessel startet nichts");
+    assert!(matches!(a, Abweisung::AnkerGesperrt), "gefunden: {a:?}");
+}
+
+#[test]
+fn widerrufener_modulanker_buergt_nicht_aber_nennt_sich() {
+    // Der eigene Eintrag steht noch auf der Tafel — absage-Grund ist der
+    // Widerruf, nicht „Schluessel nicht auf der Tafel" (S-3: der wahre
+    // Grund wird genannt, nicht die nächstliegende Luecke geraten).
+    let tafel = tafel_bauen_mit(&[
+        eintrag_von(&saame(S_VERLAG), Zweck::Update, false),
+        eintrag_gesperrt(S_MODUL, Zweck::Modul, false),
+        eintrag_von(&saame(S_VERW), Zweck::Tafel, true),
+    ]);
+    let a = erlaube(&modul_paket(S_MODUL), &tafel, None)
+        .expect_err("widerrufener Modulanker startet nicht");
+    assert!(matches!(a, Abweisung::AnkerGesperrt), "gefunden: {a:?}");
+}
+
+#[test]
+fn widerruf_eines_ankers_laesst_die_uebrigen_gelten() {
+    // Rotationsschärfe: nur der widerrufene Anker fällt; der gültige
+    // Verlags-Anker startet weiter Depot und Modul (Unterordnung).
+    let tafel = tafel_bauen_mit(&[
+        eintrag_von(&saame(S_VERLAG), Zweck::Update, false),
+        eintrag_gesperrt(S_MODUL, Zweck::Modul, false),
+        eintrag_von(&saame(S_VERW), Zweck::Tafel, true),
+    ]);
+    let d = erlaube(&depot_paket(S_VERLAG, false), &tafel, None).expect("Depot gilt weiter");
+    assert_eq!(d.pflicht, Zweck::Update);
+    let m = erlaube(&modul_paket(S_VERLAG), &tafel, None).expect("Modul des Verlags gilt weiter");
+    assert_eq!(m.buerge, Zweck::Update);
+}
+
+#[test]
+fn widerruf_erreicht_auch_das_regal() {
+    // Der Produktionsweg (paket_nachweis) füllt das Regal nur durch die
+    // Pforte — ein widerrufenes Paket darf auch im Regal nicht landen.
+    let tafel = tafel_bauen_mit(&[
+        eintrag_gesperrt(S_VERLAG, Zweck::Update, false),
+        eintrag_von(&saame(S_VERW), Zweck::Tafel, true),
+    ]);
+    let mut v = Verwaltung::neu();
+    let a = v
+        .vorrat_durch_pforte(&depot_paket(S_VERLAG, false), &tafel, None)
+        .expect_err("widerrufenes Paket erreicht das Regal nicht");
+    assert!(matches!(a, Abweisung::AnkerGesperrt), "gefunden: {a:?}");
+    assert!(v.inventar().is_empty(), "nichts abgelegt, was absagt wurde");
+}

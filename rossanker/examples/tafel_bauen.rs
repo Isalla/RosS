@@ -21,6 +21,21 @@
 //!     --anker-text "Ross M21 Tafelverwaltung Platzhalter":tafel
 //! ```
 //!
+//! Ein **Widerruf** (M15-3) schreibt denselben Anker mit Sperrflag: `--sperre`
+//! nennt den Saamen (wie bei `--anker`, ohne `:ZWECK`); der Eintrag bleibt auf
+//! der Tafel, seine Geltung endet — „fruhere Freigaben gelten fur neue Starts
+//! nicht mehr" (docs/33):
+//!
+//! ```text
+//! cargo run -p rossanker --example tafel_bauen -- \
+//!     --seq 3 --n 1 --gegen kandidat.bin \
+//!     --out nachfolger.bin --rahmen nachfolger.rahm \
+//!     --anker-text "Ross Verlagsschluessel M13":update \
+//!     --anker-text "Ross M21 Fremdanker Probe":modul \
+//!     --sperre "Ross M21 Fremdanker Probe" \
+//!     --anker-text "Ross M21 Tafelverwaltung Platzhalter":tafel
+//! ```
+//!
 //! Jeder `--anker`/`--anker-text` ist ein Eintrag: Saame (hex 32 Byte oder
 //! Text — dann `sha256(text)`, dieselbe Ableitung wie `scripts/ed25519.py`)
 //! und Zweck (`update|modul|akte|pruefung|tafel`). Alle `tafel`-Anker
@@ -71,6 +86,7 @@ fn usage() -> ! {
         "Nutzung: tafel_bauen --seq N --n SCHWELLE --out DATEI \
          (--anker SAAME-HEX:ZWECK | --anker-text TEXT:ZWECK)+\n\
          [--gegen ALTTAFEL.bin] (ab seq 2 nötig) [--rahmen KANDIDAT.RAHM]\n\
+         [--sperre SAAME] (widerruft diesen Anker — Eintrag bleibt, Geltung endet)\n\
          ZWECK in: update|modul|akte|pruefung|tafel — alle tafel-Anker unterschreiben."
     );
     std::process::exit(2);
@@ -84,6 +100,9 @@ fn main() {
     let mut gegen: Option<String> = None;
     let mut rahmen: Option<String> = None;
     let mut anker: Vec<(SecretKey, Zweck)> = Vec::new();
+    // Widerrufene Saamen (M15-3): oeffentliche Schluessel, deren Eintrag mit
+    // Sperrflag geschrieben wird. Saame wie bei `--anker` (Text oder hex).
+    let mut sperren: Vec<[u8; 32]> = Vec::new();
 
     /// Holt den Wert hinter einem Flag; ohne Wert: Nutzung.
     fn wert(args: &[String], i: usize) -> String {
@@ -127,6 +146,12 @@ fn main() {
                 i += 1;
                 rahmen = Some(wert(&args, i));
             }
+            "--sperre" => {
+                i += 1;
+                let s = wert(&args, i);
+                let saame = saame_aus_hex(&s).unwrap_or_else(|| rosslib::sha::sha256(s.as_bytes()));
+                sperren.push(ed25519::public_key(&saame));
+            }
             "--anker" | "--anker-text" => {
                 i += 1;
                 let s = wert(&args, i);
@@ -146,14 +171,23 @@ fn main() {
         eprintln!("Fehler: kein Anker angegeben.");
         usage();
     }
+    let ist_gesperrt = |s: &SecretKey| sperren.contains(&ed25519::public_key(s));
     let eintraege: Vec<Eintragbau> = anker
         .iter()
-        .map(|(s, z)| eintrag_von(s, *z, *z == Zweck::Tafel))
+        .map(|(s, z)| {
+            let mut e = eintrag_von(s, *z, *z == Zweck::Tafel);
+            // Widerruf (M15-3): der Eintrag bleibt sichtbar, die Geltung endet.
+            e.gesperrt = ist_gesperrt(s);
+            e
+        })
         .collect();
     let unten: Vec<(&SecretKey, usize)> = anker
         .iter()
         .enumerate()
         .filter(|(_, (_, z))| *z == Zweck::Tafel)
+        // Ein widerrufener Verwaltungs-Anker unterschreibt nichts mehr —
+        // ohne gültigen tafel-Anker bleibt nur die Fail-closed-Meldung unten.
+        .filter(|(_, (s, _))| !ist_gesperrt(s))
         .map(|(j, (s, _))| (s, j))
         .collect();
     if unten.is_empty() {
@@ -252,7 +286,8 @@ fn main() {
     for j in 0..t.anzahl() {
         if let Some(e) = t.eintrag(j) {
             let hex: String = e.schluessel.iter().map(|b| format!("{b:02x}")).collect();
-            println!("  [{j}] {} — {}", e.zweck.as_str(), hex);
+            let sperr = if e.gesperrt { " (gesperrt)" } else { "" };
+            println!("  [{j}] {} — {hex}{sperr}", e.zweck.as_str());
         }
     }
     if !gilt {
