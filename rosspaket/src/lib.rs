@@ -22,12 +22,14 @@ extern crate alloc;
 pub mod angebot;
 pub mod befehle;
 pub mod konsent;
+pub mod pforte;
 pub mod verlag;
 pub mod verwaltung;
 
 pub use angebot::{Angebot, AngebotFehler};
 pub use befehle::ausfuehren;
 pub use konsent::{Antwort, Konsentliste};
+pub use pforte::{erlaube, Abweisung, Freigabe};
 pub use verlag::{Verlegerliste, VERLAG_SCHLUESSEL_MAX};
 pub use verwaltung::{
     grund_text, verwalt_text, PaketSicht, PaketStatus, VerwaltFehler, Verwaltung,

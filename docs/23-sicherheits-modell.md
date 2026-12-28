@@ -66,8 +66,11 @@ Treiberstart gelesen. Bestand ✅.
 **V3 — Allowliste als Ausführungspforte.** Treiber und Pakete starten
 nur aus beglaubigten Quellen; Nutzerprogramme erben dieselbe Pforte.
 Ein Fund „Startversuch aus fremder Quelle“ geht ins Journal (S-3) und
-ist damit unauslöschlich gemeldet. **Geplant als M15** (`docs/33`); der
-Journal-Grund (S-3) wird vorher in **M14** (`docs/32`) gelegt.
+ist damit unauslöschlich gemeldet. **Läuft als M15** (`docs/33`): der
+Pforten-Kern entscheidet seit M15-1 (Signatur → Tafel zweckgebunden →
+Zweck, benannte Gründe) — die Anbindung des Produktionspfads und der
+Journal-Einspeisung fehlt noch (M15-2). Der Journal-Grund (S-3) war
+vorher in **M14** (`docs/32`) gelegt.
 
 **V4 — Ransomware-Bremse.** Zwei Teile: (a) Bestand — A/B-Update mit
 Nonce-Boden, State-Partition, Rescue-Werkzeug; (b) **S-2**, der

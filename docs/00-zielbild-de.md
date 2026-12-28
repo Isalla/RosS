@@ -340,9 +340,13 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   Offen: Zeitquellen-Frage (Urkunden-Fristen
   ohne echte Uhr, `docs/39` offene Punkte).
   → [`docs/39`](39-m21-anker-tafel-und-pruefer-nachweis.md).
-- **M15 — Ausführungspforte (V3)** *(geplant, nach M14)*: verkettet Signatur →
+- **M15 — Ausführungspforte (V3)** *(Baustelle offen, seit M21-2-D)*: verkettet Signatur →
   Verleger-Allowliste (= M21-Anker-Tafel, `docs/39`) → Zweck zu **einer** Pforte im Produktionspfad; nichts
-  Unbeglaubigtes startet, jeder Fund geht ins Journal. → [`docs/33`](33-m15-ausfuehrungspforte.md).
+  Unbeglaubigtes startet, jeder Fund geht ins Journal. **M15-1 Pforten-Kern** ✅ —
+  `rosspaket::pforte::erlaube` entscheidet in fester Reihenfolge (Signatur →
+  Tafel **zweckgebunden** → Zweck), 19 benannte Absagegründe mit festem
+  Journal-Text; die Pforte verschärft die Aufnahme: ein `update`-Anker startet
+  kein Modul, ein `modul`-Anker kein Depot (§17). → [`docs/33`](33-m15-ausfuehrungspforte.md).
 - **M16 — Ransomware-Abwehr: Änderungswächter + Köderfeld (S-2 + S-6; V4/V8)**
   *(geplant, nach M15)*: Änderungsraten-Wächter in Ross' **eigener** FS-Schicht
   mit Auto-Sperre (Rescue bleibt offen) plus Lockvögel/Tarpits; Beweis ist ein

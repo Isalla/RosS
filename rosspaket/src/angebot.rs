@@ -194,7 +194,7 @@ pub fn aufnehmen<V: SignatureVerifier, D: Digester>(
 /// `verify_signature` prueft: [u16 LE Laenge][Schluessel][Signatur]. Die
 /// Pruefung lief ueber genau diese Bytes; hier wird nur abgelesen, was
 /// schon standinghielt.
-fn schluessel_ident(block: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn schluessel_ident(block: &[u8]) -> Option<Vec<u8>> {
     if block.len() < 2 {
         return None;
     }
