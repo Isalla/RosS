@@ -79,14 +79,20 @@ State-Partition (direkt neben dem Journal, gleiche Rückgrat-Logik):
 
 ## Prüfer-Nachweis im Paket (die Idee: wer hat gegengeprüft?)
 
-Jede Gegenprüfung legt eine **Prüf-Urkunde** ans Paket (Ring von Urkunden
-neben der Verleger-Signatur im Manifest):
+Jede Gegenprüfung legt eine **Prüf-Urkunde** (144 Byte, `ROSSRV`-Raster
+`ROSPRV`) vor — seit M21-2-C reisen die Urkunden als **Bündel neben dem
+Paket** (Seitenstück, nicht im Manifest: der Container ist unveränderlich
+signiert, eine nachträgliche Beilage würde genau die Bytes verändern, an
+die die Urkunden binden):
 
 ```
 ROSPRV · Paket-Digest (SHA-256 über Inhalt) · Prüfzweck · Zeitstempel · Ed25519-Signatur des Prüfers
 ```
 
-Maschinell erzwungen (`BeglaubigterVerifizierer`, M13/§13: Prüfung ≠
+Das Bündel (`rossanker::urkunde::buendel_bauen`/`buendel_lesen`) steckt im
+`datei`-Rahmen mit Magie `ROSSPRU1` (seq stets 1, höchstens 32 Urkunden);
+es bindet **kryptografisch an die Paket-Bytes** (Digest), nie namentlich
+(§17). Maschinell erzwungen (`BeglaubigterVerifizierer`, M13/§13: Prüfung ≠
 Beglaubigung):
 
 1. Prüfer-Signatur echt **und** Prüfer-Anker gültig mit Zweck `pruefung`;
@@ -94,13 +100,48 @@ Beglaubigung):
    Urkunde ungültig (wie bei der Akte in M14);
 3. **Der Autor zählt nicht als eigener Prüfer** — die Schlüsselpaare von
    Manifest-Verleger und Prüfern müssen verschieden sein;
-4. Zählregel der Zulassung (wie viele unabhängige Prüfer ein Paket braucht,
-   nach Zweck gestaffelt) ist Teil der M15-Pforte, nicht dieses Dokuments —
-   hier wird nur die **Nachweisbarkeit** gelegt.
+4. **Zählregel der Zulassung** (M21-2-C, siehe nächster Abschnitt): ein
+   unabhängiger Prüfer genügt der Schwelle; wer zählt, ist auf der Tafel
+   nach Zweck `pruefung` ausgewiesen.
 
 Zeitstempel-Ehrlichkeit: Ross hat **keine vertrauenswürdige Uhr**; der
 Zeitstempel in einer Urkunde ist eine **Behauptung des Prüfers**, kein Beweis.
 Der Beweis ist das Tripel *(Schlüssel, Digest, Signatur)*.
+
+## Die Zählung als zweite Stufe (M21-2-C) — Gegenprüfung vor Anzeige
+
+Die Pforte der Paketverwaltung prüft in **zwei Stufen**, und die zweite
+klemmt sich nicht vor die erste:
+
+1. **Signaturentscheidung** (unverändert seit M21-2-A/B): Anker-Kette,
+   Sperren. Eine Signaturentscheidung **bleibt sichtbar** — das bewusst
+   falsch verkettete Depot im Bild weist weiterhin ab; die Zählung kann
+   eine Signaturentscheidung nicht aufheben.
+2. **Gegenprüfung** (neu, nur im Ok-Zweig nach der Sperrenprüfung): Für
+   jedes Paket eines **fremden Verlags** (Anker-Zweck `modul`) muss im
+   Bündel-Ablageordner `/Pakete` ein lesbares Bündel liegen, das auf den
+   Paket-Digest zeigt und **mindestens `GEGENPRUEFUNGEN_MIN = 1`**
+   unabhängige Fremdprüfer zählt; Pakete des `update`-Ankers (des
+   Verlags eigene Software) sind frei — **der Verlag prüft nie sich
+   selbst**. Der Bündel-Leser sammelt `.rpk`-Dateien über die
+   Dateiverzeichnis-Inhalte; Bündel sind **kein Vertrauensgegenstand**,
+   darum keine Sperrliste — unlesbare, übergroße oder fremde Rahmen
+   zählen nicht und werden benannt.
+3. **Fehlweg**: fehlt die Zählung, **nimmt die Pforte ihr Angebot zurück**
+   (`vorrat_entnehmen`) — das Paket wird nicht angezeigt, und jede
+   Absage steht mit **benanntem Grund** im Journal
+   (`journal::melde_gegenpruefung`, S-3): „keine gueltige
+   Pruefer-Urkunde gefunden” nennt die Fundquelle als **Ablage-Pfad**,
+   „Urkunde n: Schluessel nicht auf der Tafel” die einzelne Ursache.
+   Ein echtes Siegel ohne Gegenprüfung öffnet nichts — die Taste `T`
+   allein macht ein Fremd-Paket nicht aufnahmefähig.
+4. **Nachprüfbarkeit**: `urkunden_gegen_tafel` ist reine Funktion über
+   mitgegebene Bytes — Unit-Tests (§19) und die Sonde (§19/§20) teilen
+   denselben Code; das Host-Beispiel `rossanker/examples/
+   urkunden_bauen.rs` baut Bündel, `scripts/mkbtrfs.py --buendel` webt
+   sie ins Goldbild (Inode 273). Was die Zählung im echten Boot tut,
+   beweist `scripts/urkunden-qemu.sh` (Vierfachstart, GRÜN).
+
 
 ## Der Stand auf der Scheibe (M21-2-B) — Wechsel nur auf Befehl
 
@@ -188,17 +229,23 @@ M14-3 bleibt davon unberührt: Export ist **Beweis**, nicht **Zulassung**.
 |---|---|---|---|
 | **M21-1** · **Host-Kern** | neuer Crate `rossanker` (`no_std`, `forbid(unsafe_code)`, nur `rosslib`, kein I/O): **`tafel`** — ROSTAF-Format (Kopf mit `seq`/Quorum, zweckgebundene Einträge mit Frist und Flag-Bits, Signatur-Sektion), Parser `lese_tafel` streng fail-closed (fremde Magie/Fassung, Kürzung, Restbytes, unbekannte Kennung/Bits, Duplikate, toter Briefwechsel `N > M` ⇒ Formatfehler); Geltung getrennt davon: `genesis_pruefen` (gegen eingebrannte Startliste, `seq` muss 1 sein) und `tausch_pruefen` (nur Signaturen quorumfähiger, nicht gesperrter `tafel`-Anker der **alten** Tafel, Schwelle `alt.quorum()` — die neue senkt sich nicht selbst); unechte Signatur ⇒ benannter `SignaturFalsch(j)`, nie verpuffendes „zu wenige”. **`urkunde`** — ROSPRV-Urkunde (144 B: Paket-Digest, Prüfzweck, Zeitstempel, Prüfer-Schlüssel, Ed25519 über Marker ‖ Felder); `pruefen` in beweisender Reihenfolge (Bindung → Echtheit → Autoren-Ausschluss → Grundlage Zweck `pruefung`/Sperre/Frist); `zaehle_pruefen` zählt unabhängig (Duplikat ⇒ `Doppeleintrag`, jede Absage nennt Grund und Index). Fristen **nur** bei mitgegebener echter Zeit (`Option<u64>` — Ross hat keine vertrauenswürdige Uhr) | **Host-Unit-Tests (20 grün):** 3 von 5 gilt / 2 von 5 abgelehnt; fremder Unterzeichner unterschreibt echt, zählt aber nicht; `seq`-Rücklauf benannt; Wechsel nimmt neuen Anker auf; Quorum senkt sich nicht selbst; Gesperrter zählt nicht; gekippeltes Signatur-Byte ⇒ `SignaturFalsch(2)`; Urkunden: Zweck/Digest-Bindung, Autor ≠ Prüfer, Fremd/Gesperrt/ZweckFehlt je benannt, Zeitstempel-Tausch bricht Signatur, Digest-Tausch bricht Signatur **und** Bindung; Format-Grenzen (Kürzung, Rest, Magie, Kennung, Bits, Duplikat, Frist `ab ≥ bis`) ⇒ Ablehnung. Clippy Host **und** UEFI `-D warnings` clean; UEFI-Build läuft (`no_std`-fähig bewiesen); Workspace-Tests grün; rustfmt clean | ✅ |
 | **M21-2-A** · **Starttafel als Root** | eingebrannte `STARTTAFEL` (ROSTAF seq 1) ersetzt `VERLAG_ANKER` als **einzige** Wurzel: `update`-Anker = Verlagschlüssel (unverändert), `tafel`-Anker = Verwaltung (Platzhalter-Saame, s. offene Punkte); Verifizierer und Verlegerliste tafel-getrieben, Absagen benannt (§17) | Unit: `rossanker/tests/starttafel.rs` (Wurzel fest verglichen, Zweckbindung, Wechsel braucht Verwaltungssignatur); QEMU: `journal-qemu.sh` + `akte-qemu.sh` grün — fremd-signiertes Depot bleibt abgewiesen, Verkettung ok, seq-Folge über Boot 2 bewiesen | ✅ |
-| **M21-2-B** · **Wechsel-Pforte + QEMU** | persistierter Tafel-**Stand** (`ROSSAFV1`, State-Partition Abstand 36) und **Anti-Rollback-Boden** (`ROSSAFB1`, Abstand 68) im gemeinsamen Rahmen-Codec `rossanker::datei`; Boot-Reihenfolge Boden → Stand → Pforte; **Kandidat** (`ROSSAFK1`) nackt auf dem Wechselmedium bei LBA 2048, geprüft **gegen die alte Tafel**; Wechsel nur auf echten Tastendruck `T`, Vollzug = schreiben + rücklesen + Boden merken + Journal-Satz; Stand-`seq` unter dem Boden ⇒ verworfen, Stand fehlt bei gemerktem Boden ⇒ niemand beglaubigt (kein Rückfall auf die Starttafel); Pforte ruht bei wurzelloser Wurzel (Rescue); Signatur-Absagen nach Pflicht benannt (§17: `update` fürs Depot, `update`/`modul` für Modul-Sonde) | QEMU-Vierfachstart unter KVM (`scripts/tafel-qemu.sh`, Bilder bleiben zwischen den Läufen erhalten): **Lauf 1** Kandidat seq 2 liegt, keine Taste ⇒ „keine Taste — Wechsel unterbleibt”, Wechselmedium per SHA-256 bytegleich, Fremd-Paket benannt abgewiesen („Signaturschluessel nicht auf der Tafel”); **Lauf 2** Taste `T` per QMP ⇒ „gewechselt seq 1 -> 2”, „gesichert”, Boden gemerkt, **dasselbe Fremd-Paket** (Saame „Ross M21 Fremdanker Probe”, `c6950869…`) jetzt angenommen; **Stand-Prüfung** mit derselben Lesebahn (`kernel/examples/tafel_stand.rs`): seq 2, drei Anker, Boden seq 2 und Journal-Satz „Anker-Tafel: gewechselt seq 1 -> 2” (S-3); **Lauf 3** ohne Befehl ⇒ „Stand von der Scheibe — seq 2”, liegengebliebener Kandidat als Wiederholung abgelehnt, Fremd-Paket gilt weiter; **Lauf 4** Stand-Gebiet gelöscht, Boden erhalten ⇒ „Tafelstand fehlt, Boden merkt seq 2 — niemand beglaubigt (fail-closed)”, Pforte ruht, Paketverwaltung ruht. Dazu 24 Unit-Tests des Rahmen-Codecs (`rossanker::datei`), Host-Prüfer `tafel_pruefen.rs`, Fremd-Saame in `scripts/mkpaket.py`/`mkbtrfs.py --fremdpaket`; Regressionen `journal-qemu.sh` und `akte-qemu.sh` grün; Workspace-Tests und Clippy (Host **und** UEFI) `-D warnings` clean, rustfmt clean | ✅ |
+| **M21-2-B** · **Wechsel-Pforte + QEMU** | persistierter Tafel-**Stand** (`ROSSAFV1`, State-Partition Abstand 36) und **Anti-Rollback-Boden** (`ROSSAFB1`, Abstand 68) im gemeinsamen Rahmen-Codec `rossanker::datei`; Boot-Reihenfolge Boden → Stand → Pforte; **Kandidat** (`ROSSAFK1`) nackt auf dem Wechselmedium bei LBA 2048, geprüft **gegen die alte Tafel**; Wechsel nur auf echten Tastendruck `T`, Vollzug = schreiben + rücklesen + Boden merken + Journal-Satz; Stand-`seq` unter dem Boden ⇒ verworfen, Stand fehlt bei gemerktem Boden ⇒ niemand beglaubigt (kein Rückfall auf die Starttafel); Pforte ruht bei wurzelloser Wurzel (Rescue); Signatur-Absagen nach Pflicht benannt (§17: `update` fürs Depot, `update`/`modul` für Modul-Sonde) | QEMU-Vierfachstart unter KVM (`scripts/tafel-qemu.sh`, Bilder bleiben zwischen den Läufen erhalten): **Lauf 1** Kandidat seq 2 liegt, keine Taste ⇒ „keine Taste — Wechsel unterbleibt”, Wechselmedium per SHA-256 bytegleich, Fremd-Paket benannt abgewiesen („Signaturschluessel nicht auf der Tafel”); **Lauf 2** Taste `T` per QMP ⇒ „gewechselt seq 1 -> 2”, „gesichert”, Boden gemerkt, **dasselbe Fremd-Paket** (Saame „Ross M21 Fremdanker Probe”, `c6950869…`) jetzt angenommen *(seit M21-2-C wandert hier der Grund eine Stufe vor: die Signatur gilt, die Zählung fehlt — `urkunden-qemu.sh` beweist die Aufnahme mit Bündel)*; **Stand-Prüfung** mit derselben Lesebahn (`kernel/examples/tafel_stand.rs`): seq 2, drei Anker, Boden seq 2 und Journal-Satz „Anker-Tafel: gewechselt seq 1 -> 2” (S-3); **Lauf 3** ohne Befehl ⇒ „Stand von der Scheibe — seq 2”, liegengebliebener Kandidat als Wiederholung abgelehnt, Fremd-Paket gilt weiter; **Lauf 4** Stand-Gebiet gelöscht, Boden erhalten ⇒ „Tafelstand fehlt, Boden merkt seq 2 — niemand beglaubigt (fail-closed)”, Pforte ruht, Paketverwaltung ruht. Dazu 24 Unit-Tests des Rahmen-Codecs (`rossanker::datei`), Host-Prüfer `tafel_pruefen.rs`, Fremd-Saame in `scripts/mkpaket.py`/`mkbtrfs.py --fremdpaket`; Regressionen `journal-qemu.sh` und `akte-qemu.sh` grün; Workspace-Tests und Clippy (Host **und** UEFI) `-D warnings` clean, rustfmt clean | ✅ |
+| **M21-2-C** · **Urkunden-Zählung (zweite Stufe)** | Zählung **hinter** der Signaturentscheidung: Im Ok-Zweig nach der Sperrenprüfung muss für jedes Paket eines **fremden Verlags** (Anker-Zweck `modul`) ein **Bündel** (`ROSSPRU1`-Rahmen, 144-Byte-Urkunden, ≤ 32) in `/Pakete` auf den **Paket-Digest** zeigen und **≥ 1 unabhängigen Prüfer** der Tafel zählen; des Verlags eigene Pakete (`update`-Anker) sind frei — **der Verlag prüft nie sich selbst**, der Autor zählt nie mit; fehlt die Zählung, **nimmt die Pforte ihr Angebot zurück** (`vorrat_entnehmen`), jede Absage **benannt** im Journal (`melde_gegenpruefung`, S-3, Fundquelle = Ablage-Pfad); Bündel sind kein Vertrauensgegenstand ⇒ keine Sperrliste, unlesbare Rahmen zählen nicht und werden benannt (`Buendelfehler` vierfach: Rahmen/Leer/RasterFremd/ZuViele); reine Funktion `urkunden_gegen_tafel`, Host-Gerüst `urkunden_bauen.rs`, Bild-Beilage `mkbtrfs.py --buendel` (Inode 273) | QEMU-Vierfachstart (`scripts/urkunden-qemu.sh`): **Lauf 1** ohne Taste ⇒ Kette weist benannt ab, Zählung wirkte nie; **Lauf 2** Taste `T`, **kein Bündel** ⇒ Siegel echt, Angebot zurückgenommen, Vorrat 0, Journal-Rohcheck (`dd skip=24582`) findet „Paket /Pakete/fremd.schub.rpp — Gegenpruefung nicht erreicht: keine gueltige Pruefer-Urkunde gefunden”; **Lauf 3** echtes Bündel (Prüfer-Anker „Ross M21 Prueferanker Probe”, Bindung byte-identisch gegen das Bild-Paket geprüft) ⇒ Fremd-Paket im Vorrat 3/1; **Lauf 4** Bündel vom **fremden** Prüferschlüssel ⇒ „Urkunde 1: Schluessel nicht auf der Tafel”, Vorrat 0. Dazu 2 neue Unit-Tests (`buendel_rahmen_und_raster`, `zaehlung_am_gelesenen_buendel_…`: Duo zählt einfach, Autor und Nicht-Pruefer-Zweck nicht); Regressionen `tafel/journal/akte-qemu.sh` grün, Workspace-Tests, Clippy Host + UEFI `-D warnings`, rustfmt clean | ✅ |
 
 ## Offene Punkte (nicht als erledigt ausgebucht)
 
 1. **Starttafel-Besetzung**: wer sind die ersten M Anker-Inhaber, und wie ist
    ihr Saamen verwahrt (Offline-Saamen, Papier-Fingerabdruck)?
 2. **Quorum-Zahlen** je Zweck (3/5-Vorschlag nur für `tafel`).
-3. **Zählregel der Zulassung** (wie viele `pruefung`-Urkunden je Paketklasse)
-   — gehört in die M15-Pforte und ist **M21-2-C** vorgemerkt: die Pforte von
-   M21-2-B prüft Anker und Signatur, zählt aber **noch keine Urkunden**; die
-   Zählbaustein-Funktion `zaehle_pruefen` liegt seit M21-1 im Host-Kern.
+3. **Zählregel der Zulassung** — seit **M21-2-C** in Kraft (Schwelle 1
+   unabhängiger Prüfer, nur Fremdverlage des Zwecks `modul`, Autor zählt
+   nie, Bündel als Seitenstück, Abschnitt „Die Zählung als zweite Stufe”).
+   **Offen bleibt die Fristen-Auslegung**: `gültig_bis` auf der Tafel und
+   `zeit_stempeln` in der Urkunde kann der Kernel **ohne echte Uhr nicht
+   prüfen** — bis eine Zeitquelle gesetzt ist (Netz-Bezug oder vom
+   Benutzer gesetzte Uhr, beides noch unentschieden), ist jede Urkunde
+   zeitlich unbeschränkt zugelassen; die Anzeige „abgelaufen” gilt nur im
+   Host-Modell (`rossanker::urkunde::pruefen` mit `zeit`).
 4. Der **Platzhalter-Anlagen-Saame** aus M14-3 (`BEWEIS_GEHEIM_ANLAGE`) wird
    von M21 abgelöst: `akte`-Anker kommen dann **aus der Tafel**, nicht aus
    Quelltext-Konstanten.

@@ -9,7 +9,12 @@
 #      Das Fremd-Paket in /Pakete wird abgewiesen: sein Schluessel gilt nicht.
 #   2  BEFEHL: ein echter Tastendruck 'T' über QMP vollzieht den Wechsel auf
 #      seq 2 (Quorum gegen die ALTE Tafel), gesichert auf der State-Partition
-#      und gemerkt im Anti-Rollback-Boden. Dasselbe Fremd-Paket-Byte gilt jetzt.
+#      und gemerkt im Anti-Rollback-Boden. Beim Fremd-Paket wandert der
+#      Absage-Grund eine Stufe vor: erst „Schluessel nicht auf der Tafel”
+#      (Signatur-Stufe, seq 1), nach dem Wechsel „keine gueltige
+#      Pruefer-Urkunde” (Zähl-Stufe M21-2-C — ein Buendel haelt dieser
+#      Harness vor, das zeigt urkunden-qemu.sh). Der Grund-Wandel beweist:
+#      der neue Anker gilt.
 #   3  STAND: der nächste Boot lädt die Tafel von der Scheibe (seq 2), ohne
 #      Taste, ohne Neuen Wurzel-Wechsel. Der liegengebliebene Kandidat seq 2
 #      wird als Wiederholung abgelehnt (Rollschutz).
@@ -200,6 +205,9 @@ tafel_boot() {
 }
 
 # Der Paket-Bericht: "Paket: Vorrat gebaut — N Paket(e), M abgewiesen."
+# Der Grund der Zaehlung (M21-2-C): Schluessel gilt, Gegenpruefung fehlt.
+MARK_GEGEN="Gegenpruefung: /Pakete/fremd.schub.rpp — keine gueltige Pruefer-Urkunde gefunden"
+
 vorrat() { # $1 = Protokoll; setzt VORRAT und ABWIESEN
   local zeile
   zeile=$(grep -aF "$MARK_PAKET" "$1" | tail -1)
@@ -248,16 +256,21 @@ else
   grep -qa "$MARK_WECHSEL" "$S" || { sag "FEHLER: der Wechsel wurde nicht gemeldet."; FEHLER=1; }
   grep -qa "gesichert" "$S" || { sag "FEHLER: Wechsel ohne Ruecklesung bestaetigt."; FEHLER=1; }
   if grep -qa "fremd.schub.rpp abgewiesen" "$S"; then
-    sag "FEHLER: Fremd-Paket bleibt nach dem Wechsel abgewiesen."
+    sag "FEHLER: die Signatur-Stufe weist nach dem Wechsel noch ab — Anker nicht getreten."
     FEHLER=1
-  else
+  elif grep -qaF "$MARK_GEGEN" "$S"; then
     vorrat "$S"
-    if [[ "${VORRAT:-x}" == "1" ]]; then
-      sag "Anker getreten: dasselbe Fremd-Paket-Byte gilt jetzt ($(grep -aF "$MARK_PAKET" "$S" | tail -1))."
+    if [[ "${VORRAT:-x}" == "0" ]]; then
+      sag "Anker getreten: der Absage-Grund wandert von der Signatur- zur"
+      sag "Zaehlung-Stufe (Gegenpruefung fehlt — urkunden-qemu.sh haelt sie bereit)."
     else
-      sag "FEHLER: Fremd-Paket gilt nach dem Wechsel nicht (Vorrat ${VORRAT:-?})."
+      sag "FEHLER: ohne Buendel duerfte nichts im Vorrat stehen (Vorrat ${VORRAT:-?})."
       FEHLER=1
     fi
+  else
+    sag "FEHLER: kein Grund-Wandel am Fremd-Paket — Wechsel wirkungslos?"
+    sag "$(grep -a 'fremd.schub' "$S" | tail -1)"
+    FEHLER=1
   fi
 fi
 
@@ -296,16 +309,20 @@ else
   grep -qa "$MARK_ROLLE" "$S" \
     || { sag "FEHLER: die Wiederholung des Kandidaten wurde nicht abgelehnt."; FEHLER=1; }
   if grep -qa "fremd.schub.rpp abgewiesen" "$S"; then
-    sag "FEHLER: der geladene Stand gilt nicht — Fremd-Paket wieder abgewiesen."
+    sag "FEHLER: der geladene Stand gilt nicht — Signatur-Stufe weist noch ab."
     FEHLER=1
-  else
+  elif grep -qaF "$MARK_GEGEN" "$S"; then
     vorrat "$S"
-    if [[ "${VORRAT:-x}" == "1" ]]; then
-      sag "Stand wirkt: Fremd-Paket gilt weiterhin (seq 2, ohne Taste)."
+    if [[ "${VORRAT:-x}" == "0" ]]; then
+      sag "Stand wirkt: Grund bleibt die Zaehlung (seq 2 ohne Taste, Anker gilt)."
     else
-      sag "FEHLER: geladener Stand ändert nichts am Paket-Urteil (Vorrat ${VORRAT:-?})."
+      sag "FEHLER: ohne Buendel duerfte nichts im Vorrat stehen (Vorrat ${VORRAT:-?})."
       FEHLER=1
     fi
+  else
+    sag "FEHLER: geladener Stand ändert nichts am Paket-Urteil."
+    sag "$(grep -a 'fremd.schub' "$S" | tail -1)"
+    FEHLER=1
   fi
 fi
 

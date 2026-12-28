@@ -22,7 +22,7 @@ Deterministisch: feste Ids, Zeiten null, keine Zufallszahlen — dasselbe
 Skript baut bei jedem Aufruf bytegleich dasselbe Bild.
 
 Nutzung:  python3 scripts/mkbtrfs.py [--v2] [--login <login.wav>] [--pakete]
-          [--fremdpaket] [<out.img>]
+          [--fremdpaket] [--buendel <urkunden.rpk>] [<out.img>]
 (Default: .tools/boot/btrfs.img)
 
 Mit --login wandert eine echte WAV-Datei (PCM, Ross' login.wav von M3-7)
@@ -56,6 +56,17 @@ if FREMDEPAKET:
 PAKETE = "--pakete" in ARGE
 if PAKETE:
     ARGE.remove("--pakete")
+# M21-2-C: --buendel betaettet ein fertiges Urkunden-Buendel (ROSSPRU1-Rahmen,
+# z. B. gebaut mit `urkunden_bauen` oder scripts/mkurkunden.py) als
+# /Pakete/urkunden.rpk ein (Inode 273, inline). Setzt eine Paket-Ablage
+# voraus (--pakete oder --fremdpaket) — ohne sie gibt es kein /Pakete.
+BUENDEL = None
+if "--buendel" in ARGE:
+    _stelle = ARGE.index("--buendel")
+    if _stelle + 1 >= len(ARGE):
+        sys.exit("--buendel braucht den Pfad zum Buendel")
+    BUENDEL = ARGE[_stelle + 1]
+    del ARGE[_stelle : _stelle + 2]
 # M4-6: --modelle betaettet die Modell-Ablage /Modelle ein (Inodes 270/271,
 # inline): ein handgebautes Mini-GGUF, Kopf nur. Gold- und V2-Bilder ohne
 # die Flagge bleiben byte-fuer-byte die alten.
@@ -493,6 +504,27 @@ if PAKETE or FREMDEPAKET:
                 ((269, T_INODE, 0), inode(S_IFREG | 0o644, len(FREMD_PAKET), 1)),
                 ((269, T_INODE_REF, 266), inode_ref(zeiger, b"fremd.schub.rpp")),
                 ((269, T_EXTENT_DATA, 0), file_extent_inline(FREMD_PAKET)),
+            ]
+        )
+
+    if BUENDEL is not None:
+        # M21-2-C: die Seitenstuecke zur Gegenpruefung — der gelesene Rahmen
+        # liegt unveraendert im Bild (das Buendel haengt an den Paket-Bytes,
+        # nicht am Namen; §17). Inode 273 (256 bis 272 sind vergeben), naechster
+        # Verzeichnis-Zeiger im Ordner.
+        with open(BUENDEL, "rb") as _f:
+            BUENDEL_BYTES = _f.read()
+        zeiger = 6 if FREMDEPAKET else 5
+        fs_eintraege.extend(
+            [
+                (
+                    (266, T_DIR_ITEM, name_hash(b"urkunden.rpk")),
+                    dir_item(273, b"urkunden.rpk"),
+                ),
+                ((266, T_DIR_INDEX, zeiger), dir_item(273, b"urkunden.rpk")),
+                ((273, T_INODE, 0), inode(S_IFREG | 0o644, len(BUENDEL_BYTES), 1)),
+                ((273, T_INODE_REF, 266), inode_ref(zeiger, b"urkunden.rpk")),
+                ((273, T_EXTENT_DATA, 0), file_extent_inline(BUENDEL_BYTES)),
             ]
         )
 

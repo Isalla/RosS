@@ -321,7 +321,14 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   QEMU-Vierfachstart (`scripts/tafel-qemu.sh`: Wehr ohne Taste — Wechselmedium
   bytegleich · Befehl `T` — seq 2, Boden gemerkt, dasselbe Fremd-Paket-Byte gilt
   · Stand überlebt den Boot, Wiederholung abgelehnt · Rückbau — niemand
-  beglaubigt, Rescue). Offen: **M21-2-C** (Urkunden-Zählung in der Pforte).
+  beglaubigt, Rescue). **M21-2-C Urkunden-Zählung** ✅ — zweite Stufe hinter
+  der Signaturentscheidung: fremd-verlegte Pakete (Anker-Zweck `modul`)
+  brauchen ein **Urkunden-Bündel** (`ROSSPRU1`, Seitenstück in `/Pakete`,
+  bindet an den Paket-Digest) mit mindestens einem unabhängigen Tafel-Prüfer
+  (`pruefung`); fehlt die Zählung, nimmt die Pforte ihr Angebot zurück und
+  der Grund steht benannt im Journal (S-3) — bewiesen im QEMU-Vierfachstart
+  `scripts/urkunden-qemu.sh`. Offen: Zeitquellen-Frage (Urkunden-Fristen
+  ohne echte Uhr, `docs/39` offene Punkte).
   → [`docs/39`](39-m21-anker-tafel-und-pruefer-nachweis.md).
 - **M15 — Ausführungspforte (V3)** *(geplant, nach M14)*: verkettet Signatur →
   Verleger-Allowliste (= M21-Anker-Tafel, `docs/39`) → Zweck zu **einer** Pforte im Produktionspfad; nichts

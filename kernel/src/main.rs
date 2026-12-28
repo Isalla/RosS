@@ -113,6 +113,16 @@ mod efi {
             }
         }
 
+        /// **M21-2-C:** meldet die Entscheidung der Gegenprüfung — Zählung wie
+        /// Absage (S-3: auch dieser Fehlweg bleibt spürbar). Sie nutzt den
+        /// Beglaubigungs-Kanal: eine Urkunden-Zählung ist eine Entscheidung
+        /// über die Glaubwürdigkeit eines Pakets, wie die Signatur selbst.
+        pub fn melde_gegenpruefung(grund: &str) {
+            if let Some(j) = zugriff() {
+                j.melde_signatur_abgewiesen(Quelle::RossPaket, grund.as_bytes(), None);
+            }
+        }
+
         /// **V7:** meldet einen Gast-Ausstieg, falls sein Grund ein Fund ist
         /// (EPT-Verletzung); jeder andere Grund schreibt nichts (§17).
         pub fn melde_gast(grund: u32, gast_gpe: u64) {
@@ -3918,6 +3928,13 @@ mod efi {
         /// kein Befehl (S-5).
         const TAFEL_WARTEZEIT_MS: u64 = 8_000;
 
+        /// **M21-2-C — die Zählregel (V1, docs/39 offener Punkt 3):** wie viele
+        /// unabhängige, gültige `pruefung`-Urkunden ein Fremd-Paket braucht, um
+        /// überhaupt angeboten zu werden. Eins ist die ehrliche Untergrenze
+        /// („irgendwer hat es gegen geprüft, nicht der Autor"); eine Zahl je
+        /// Paketklasse entscheidet der Betreiber mit der nächsten Tafel.
+        pub(super) const GEGENPRUEFUNGEN_MIN: usize = 1;
+
         /// Der **Boden** direkt hinter dem Tafelgebiet: der gemerkte höchste
         /// `seq`, der auf diesem Gerät je galt (Anti-Rollback, derselbe Gedanke
         /// wie `boden_nonce` in `rossblk::zustand`). Er fängt den Rückbau des
@@ -4188,6 +4205,189 @@ mod efi {
             );
             super::journal::melde_tafel(&alloc::format!("gewechselt seq {alt_seq} -> {seq}"));
             boden_merken(scheibe, state_anfang, seq);
+        }
+
+        /// **M21-2-C — die dritte Frage (Gegenprüfung).** Zaehlt die
+        /// unabhaengigen, gueltigen Pruefer-Urkunden der mitgelesenen Buendel
+        /// fuer genau diese Paket-Bytes: der Digest ist die Bindung (§17 —
+        /// der Dateiname des Buendels besagt nichts), die Grundlage ist die
+        /// **aktive Tafel**. Der Autor des Pakets (sein Schluessel aus dem
+        /// Signaturblock) wird uebergeben, damit er nie als eigener Pruefer
+        /// zaehlt. Die Pflicht liegt beim Zweck des Autoren-Ankers: ein
+        /// `modul`-Anker braucht Gegenpruefung; ein System-Verlag (`update`)
+        /// liefert das System selbst — seine Pakete tragen keine. Buendel mit
+        /// fremder Magie oder falschem Raster zaehlen nicht und werden
+        /// benannt. Fail-closed: ohne gueltige Wurzel zaehlt nichts.
+        pub(super) fn urkunden_gegen_tafel(
+            paket_bytes: &[u8],
+            buendel: &[alloc::vec::Vec<u8>],
+        ) -> (usize, alloc::vec::Vec<String>) {
+            let mut gruende = alloc::vec::Vec::new();
+            let Some(wurzel) = wurzel_bytes() else {
+                gruende.push(String::from("keine gueltige Wurzel — es zaehlt nichts"));
+                return (0, gruende);
+            };
+            let Ok(tafel) = rossanker::tafel::lese_tafel(wurzel) else {
+                gruende.push(String::from("Tafel unlesbar — es zaehlt nichts"));
+                return (0, gruende);
+            };
+            let Some(autor) = paket_autor(paket_bytes) else {
+                gruende.push(String::from("Autoren-Schluessel der Signatur unlesbar"));
+                return (0, gruende);
+            };
+            let pflicht = match tafel.findet(&autor) {
+                Some(e) => e.zweck,
+                None => {
+                    gruende.push(String::from("Autorenschluessel nicht auf der Tafel"));
+                    return (0, gruende);
+                }
+            };
+            if pflicht == rossanker::Zweck::Update {
+                return (1, alloc::vec::Vec::new()); // der System-Verlag liefert — keine Gegenpruefung
+            }
+            use rossmod::Digester as _;
+            let digest = rossmod::Sha256Digester.digest(paket_bytes);
+            let mut stuecke: alloc::vec::Vec<&[u8]> = alloc::vec::Vec::new();
+            for (i, b) in buendel.iter().enumerate() {
+                match rossanker::urkunde::buendel_lesen(b) {
+                    Ok(s) => stuecke.extend(s),
+                    Err(f) => gruende.push(alloc::format!("Buendel {i}: {}", buendel_text(&f))),
+                }
+            }
+            let zeugnisse: alloc::vec::Vec<rossanker::urkunde::Urkunde> = stuecke
+                .iter()
+                .filter_map(|bytes| rossanker::urkunde::lese_urkunde(bytes).ok())
+                .collect();
+            if zeugnisse.len() != stuecke.len() {
+                gruende.push(String::from(
+                    "Urkunde im Buendel unlesbar — sie zaehlt nicht",
+                ));
+            }
+            let halte: alloc::vec::Vec<&rossanker::urkunde::Urkunde> = zeugnisse.iter().collect();
+            let z = rossanker::urkunde::zaehle_pruefer(
+                &halte,
+                &tafel,
+                &digest,
+                pflicht,
+                Some(&autor),
+                None,
+            );
+            for (i, f) in z.gruende {
+                gruende.push(alloc::format!("Urkunde {}: {}", i + 1, urkunden_text(&f)));
+            }
+            (z.gezahlt, gruende)
+        }
+
+        /// Der Schluessel, der das Paket zeichnete: die 32 Byte der
+        /// Schluesselkennung aus dem Signaturblock — nur wenn die Laenge exakt
+        /// passt (§17: aus einer anderen Laenge wird nichts gedeutet).
+        fn paket_autor(paket: &[u8]) -> Option<[u8; 32]> {
+            let inhalt = Package::inspect(paket).ok()?;
+            let b = &inhalt.sig_block;
+            if b.len() < 2 {
+                return None;
+            }
+            let idlen = u16::from_le_bytes([b[0], b[1]]) as usize;
+            if idlen != 32 {
+                return None;
+            }
+            let kid = b.get(2..34)?;
+            kid.try_into().ok()
+        }
+
+        /// Benannter Grund eines Buendel-Bruchs (§17).
+        fn buendel_text(f: &rossanker::urkunde::Buendelfehler) -> &'static str {
+            use rossanker::urkunde::Buendelfehler as B;
+            match f {
+                B::Rahmen(_) => "kein Urkunden-Buendel (fremde Magie oder Riss)",
+                B::Leer => "leeres Buendel — keine Beilage",
+                B::RasterFremd => "Urkunden-Raster fremd",
+                B::ZuViele => "Buendel ueber der Kappe",
+            }
+        }
+
+        /// Benannter Grund, warum eine Urkunde nicht zaehlte (§17).
+        fn urkunden_text(f: &rossanker::urkunde::Urkundenfehler) -> &'static str {
+            use rossanker::urkunde::Urkundenfehler as U;
+            match f {
+                U::Format => "unlesbar",
+                U::ZweckPasstNicht => "gilt einem anderen Zweck — sie zaehlt hier nicht",
+                U::DigestPasstNicht => "gilt einem anderen Paket — sie zaehlt hier nicht",
+                U::SignaturFalsch => "Signatur ungueltig",
+                U::IstAutor => "der Autor prueft nie sich selbst",
+                U::Fremd => "Schluessel nicht auf der Tafel",
+                U::Gesperrt => "Prueferschluessel gesperrt",
+                U::ZweckFehlt => "Schluessel traegt nicht den Zweck pruefung",
+                U::AusserhalbDerFrist => "ausserhalb der Frist",
+                U::Doppeleintrag => "derselbe Pruefer — gezaehlt wird er einmal",
+            }
+        }
+
+        /// Sammelt die Urkunden-Buendel (`.rpk`) aus der Paket-Ablage jeder
+        /// Platte — die Seitenstuecke zur dritten Frage. Kein Buendel ist
+        /// Vertrauensgegenstand (er enthaelt nur Zeugnisse), darum keine
+        /// Sperrliste; unlesbare und uebergrosse Rahmen zaehlen nicht und
+        /// bleiben benannt.
+        pub(super) fn buendel_suchen(bs: &BootServices) -> alloc::vec::Vec<alloc::vec::Vec<u8>> {
+            use rossblk::{gpt, plan};
+            use rossbtrfs::Art;
+            use uefi::proto::media::block::BlockIO;
+            use uefi::table::boot::SearchType;
+            const RPZ: &str = ".rpk";
+            const RPZ_MAX: u64 = 8 * 1024; // 32 × 144 Byte + Kopf, gerundet
+            let mut out = alloc::vec::Vec::new();
+            let Ok(handles) = bs.locate_handle_buffer(SearchType::from_proto::<BlockIO>()) else {
+                return out;
+            };
+            for &handle in handles.iter() {
+                let Ok(io) = bs.open_protocol_exclusive::<BlockIO>(handle) else {
+                    continue;
+                };
+                let Some(dev) = super::disks::UefiDisk::new(&io) else {
+                    continue;
+                };
+                let dev = &dev as &dyn BlockDevice;
+                let Ok(tabelle) = gpt::parse(dev) else {
+                    continue;
+                };
+                let Ok(layout) = plan::resolve(&tabelle) else {
+                    continue;
+                };
+                // wie die Paket-Ablage: die erste geoeffnete Root zaehlt.
+                let fs = match Btrfs::oeffnen(dev, layout.root_a.first_lba) {
+                    Ok(fs) => fs,
+                    Err(_) => match Btrfs::oeffnen(dev, layout.root_b.first_lba) {
+                        Ok(fs) => fs,
+                        Err(_) => continue,
+                    },
+                };
+                let Ok(eintraege) = fs.liste(super::pakete::ABLAGE) else {
+                    continue;
+                };
+                for e in eintraege {
+                    let Some(name) = core::str::from_utf8(&e.name).ok() else {
+                        continue;
+                    };
+                    if e.art != Art::Datei || !name.ends_with(RPZ) {
+                        continue;
+                    }
+                    let pfad = alloc::format!("{}/{}", super::pakete::ABLAGE, name);
+                    if e.groesse < rossanker::datei::KOPF_BYTES as u64 || e.groesse > RPZ_MAX {
+                        uefi::println!(
+                            "Gegenpruefung: {pfad} ausserhalb der Groessenkappe — es zaehlt nicht."
+                        );
+                        continue;
+                    }
+                    let mut puffer = alloc::vec![0u8; e.groesse as usize];
+                    match fs.lies_datei(&pfad, &mut puffer) {
+                        Ok(n) if n == e.groesse as usize => out.push(puffer),
+                        _ => uefi::println!(
+                            "Gegenpruefung: {pfad} nicht vollstaendig gelesen — es zaehlt nicht."
+                        ),
+                    }
+                }
+            }
+            out
         }
 
         /// Beweist, dass ein Slot ein bootfaehiges Ross-Bild traegt: Btrfs
@@ -7560,7 +7760,7 @@ mod efi {
         const PAKET_MAX: u64 = 8 << 20;
         /// Ablagepfad der Modulpakete auf der Root und deren Einzelkappe:
         /// hier wohnen Programme, keine Scheibenbilder.
-        const ABLAGE: &str = "/Pakete";
+        pub(super) const ABLAGE: &str = "/Pakete";
         const ABLAGE_MAX: u64 = 1 << 20;
 
         // ---------------------------------------------------------------- Lesewege
@@ -7888,6 +8088,10 @@ mod efi {
                 );
                 return;
             }
+            // M21-2-C: die Seitenstücke zur dritten Frage — die Buendel reisen
+            // mit den Paket-Bytes; gebunden wird nicht per Name, sondern per
+            // Digest (und der Pruefer-Schluessel muss auf der Tafel stehen).
+            let buendel = super::nvme::buendel_suchen(st.boot_services());
             let mut abgewiesen = 0usize;
             for (quelle, bytes) in &funde {
                 match v.vorrat_hinlegen(bytes, &anker, &rossmod::Sha256Digester) {
@@ -7902,7 +8106,31 @@ mod efi {
                                 a.name
                             );
                         } else {
-                            uefi::println!("Paket: {quelle} — {anzeige}", anzeige = a.anzeige());
+                            let (gezahlt, gruende) =
+                                super::nvme::urkunden_gegen_tafel(bytes, &buendel);
+                            if gezahlt < super::nvme::GEGENPRUEFUNGEN_MIN {
+                                // Die zweite Stufe (M21-2-C): echtes Siegel allein
+                                // macht ein Fremd-Paket noch nicht aufnehmbar —
+                                // „keine Übernahme ohne Gegenprüfung" (§17, docs/39)
+                                // ist hier maschinell erzwungen. Der Name des
+                                // Grundes steht im Journal (S-3).
+                                v.vorrat_entnehmen(&a.name);
+                                abgewiesen += 1;
+                                let grund = if gruende.is_empty() {
+                                    String::from("keine gueltige Pruefer-Urkunde gefunden")
+                                } else {
+                                    gruende.join(", ")
+                                };
+                                uefi::println!("Gegenpruefung: {quelle} — {grund}");
+                                super::journal::melde_gegenpruefung(&alloc::format!(
+                                    "Paket {quelle} — Gegenpruefung nicht erreicht: {grund}"
+                                ));
+                            } else {
+                                uefi::println!(
+                                    "Paket: {quelle} — {anzeige}",
+                                    anzeige = a.anzeige()
+                                );
+                            }
                         }
                     }
                     Err(f) => {

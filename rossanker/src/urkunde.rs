@@ -262,6 +262,74 @@ pub fn zaehle_pruefer(
     gez
 }
 
+// ——— Das Bündel (M21-2-C): Urkunden reisen **neben** dem Paket — ————————
+//
+// Ein Paket-Container ist unveraenderlich signiert; nachtraegliche Urkunden
+// duerften die Signatur nicht brechen. Darum liegt die Gegenpruefung als
+// eigenes Sidecar-Medium neben dem Paket: ein **Bündel** im Rahmen-Codec aus
+// `crate::datei` (Magie `ROSSPRU1`), Leib = die Urkunden aneinandergereiht.
+// Die Bindung an das Paket ist **kryptografisch, nicht namentlich**: jede
+// Urkunde traegt den Paket-Digest, das Bundle braucht keinen Dateinamen
+// (§17 — aus Naehe wird nichts gefolgert).
+
+/// Magie eines Urkunden-Bündels (Rahmen aus `crate::datei`).
+pub const BUENDEL_MAGIE: &[u8; 8] = b"ROSSPRU1";
+
+/// Obergrenze der Urkunden je Bündel (gegen Muellberge; 32 × 144 Byte).
+pub const BUENDEL_MAX: usize = 32;
+
+/// Warum ein Bündel nicht lesbar ist. Benannt, nie geraten (§17).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Buendelfehler {
+    /// Der Rahmen selbst ist defekt (fremde Magie, Kopf, Laenge).
+    Rahmen(crate::datei::Rahmenfehler),
+    /// Kein einziges Zeugnis — eine leere Beilage ist kein Gegenstand.
+    Leer,
+    /// Der Leib ist kein Vielfaches von [`URKUNDE_LEN`] — keine saubere
+    /// Urkunden-Aneinanderreihung.
+    RasterFremd,
+    /// Mehr Urkunden als [`BUENDEL_MAX`] — kein Zählgegenstand.
+    ZuViele,
+}
+
+/// Baut das Bündel: Rahmen `ROSSPRU1` (seq stets 1 — das Bündel ist eine
+/// loses Beilage, ihr Wert haengt an den Signaturen, nicht an ihrer Folge).
+/// Jede Urkunde muss genau [`URKUNDE_LEN`] Byte haben — teile werden nicht
+/// interpretiert, sondern zurueckgewiesen.
+pub fn buendel_bauen(urkunden: &[Vec<u8>]) -> Result<Vec<u8>, Buendelfehler> {
+    if urkunden.is_empty() {
+        return Err(Buendelfehler::Leer);
+    }
+    if urkunden.len() > BUENDEL_MAX {
+        return Err(Buendelfehler::ZuViele);
+    }
+    let mut leib = Vec::with_capacity(urkunden.len() * URKUNDE_LEN);
+    for u in urkunden {
+        if u.len() != URKUNDE_LEN {
+            return Err(Buendelfehler::RasterFremd);
+        }
+        leib.extend_from_slice(u);
+    }
+    Ok(crate::datei::rahmen_bauen(BUENDEL_MAGIE, 1, &leib))
+}
+
+/// Liest das Bündel streng und liefert die Urkunden-Bytes (je genau
+/// [`URKUNDE_LEN`] Byte; das einzelne Parsen bleibt [`lese_urkunde`] ueberlassen).
+pub fn buendel_lesen(rahmen: &[u8]) -> Result<Vec<&[u8]>, Buendelfehler> {
+    let (_seq, leib) =
+        crate::datei::rahmen_lesen(rahmen, BUENDEL_MAGIE).map_err(Buendelfehler::Rahmen)?;
+    // Ein leerer Leib wird schon vom Rahmen benannt (`LeibNull`) — hier bleibt
+    // das fremde Raster.
+    if !leib.len().is_multiple_of(URKUNDE_LEN) {
+        return Err(Buendelfehler::RasterFremd);
+    }
+    let anzahl = leib.len() / URKUNDE_LEN;
+    if anzahl > BUENDEL_MAX {
+        return Err(Buendelfehler::ZuViele);
+    }
+    Ok(leib.chunks(URKUNDE_LEN).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -506,5 +574,97 @@ mod tests {
         let mut zweck = gut.clone();
         zweck[OFF_ZWECK] = 9;
         assert_eq!(lese_urkunde(&zweck).err(), Some(Urkundenfehler::Format));
+    }
+
+    #[test]
+    fn buendel_rahmen_und_raster() {
+        let a = Anlage::neu();
+        let d = digest();
+        let u = urkunde_bauen(a.saeule(1), &d, Zweck::Update, 1);
+        // Leerbuendel gibt es nicht — eine leere Beilage ist kein Gegenstand.
+        assert_eq!(buendel_bauen(&[]).err(), Some(Buendelfehler::Leer));
+        // Ein leergeraeumter Leib wird schon vom Rahmen benannt (LeibNull).
+        let hohl = crate::datei::rahmen_bauen(BUENDEL_MAGIE, 1, &[]);
+        assert!(matches!(
+            buendel_lesen(&hohl).err(),
+            Some(Buendelfehler::Rahmen(crate::datei::Rahmenfehler::LeibNull))
+        ));
+        // Eine Urkunde mit falscher Laenge wird nicht aneinandergereiht.
+        let stummel = vec![0u8; URKUNDE_LEN - 1];
+        assert_eq!(
+            buendel_bauen(&[stummel]).err(),
+            Some(Buendelfehler::RasterFremd)
+        );
+        // Bauen und Lesen ist verlustfrei; der Leser liefert exakte Scheiben.
+        let b = buendel_bauen(&[u.clone(), u.clone()]).unwrap();
+        let ges = buendel_lesen(&b).unwrap();
+        assert_eq!(ges.len(), 2);
+        assert_eq!(ges[0], &u[..]);
+        // Sektor-Auffüllung dahinter ist erlaubt (wie bei jedem Rahmen).
+        let mut aufgefuallt = b.clone();
+        aufgefuallt.resize(1024, 0xAA);
+        assert_eq!(buendel_lesen(&aufgefuallt).unwrap().len(), 2);
+        // Fremde Magie (z. B. ein Tafel-Stand) ist kein Buendel.
+        let fremd = crate::datei::rahmen_bauen(crate::datei::STAND_MAGIE, 1, &u);
+        assert!(matches!(
+            buendel_lesen(&fremd).err(),
+            Some(Buendelfehler::Rahmen(_))
+        ));
+        // Zerrissener Raster (Leib kein Vielfaches von 144) wird benannt.
+        let schief = crate::datei::rahmen_bauen(BUENDEL_MAGIE, 1, &u[..100]);
+        assert_eq!(
+            buendel_lesen(&schief).err(),
+            Some(Buendelfehler::RasterFremd)
+        );
+        // Uber der Kappe: 33 Urkunden sind kein Zaehlgegenstand.
+        let viele = vec![u; BUENDEL_MAX + 1];
+        assert_eq!(buendel_bauen(&viele).err(), Some(Buendelfehler::ZuViele));
+    }
+
+    #[test]
+    fn zaehlung_am_gelesenen_buendel_zwei_pruefer_duo_autor() {
+        // Die M21-2-C-Szene: ein Buendel mit zwei gueltigen Urkunden
+        // (unabhaengig), einer Doppelung, einer Eigenurkunde des Autors und
+        // einem Schluessel, der auf der Tafel nicht als Pruefer steht.
+        let a = Anlage::neu();
+        let d = digest();
+        let baum = vec![
+            eintrag_von(a.saeule(0), Zweck::Update, false), // der Verlag (Autor)
+            eintrag_von(a.saeule(1), Zweck::Pruefung, false), // unabhaengiger Pruefer
+            eintrag_von(a.saeule(2), Zweck::Pruefung, false), // zweiter Pruefer
+            eintrag_von(a.saeule(5), Zweck::Modul, false),  // steht nicht als Pruefer da
+            eintrag_von(a.saeule(4), Zweck::Tafel, true),   // unterschreibt die Tafel
+        ];
+        let tafel_bytes = a.baue(&baum);
+        let tafel = lese_tafel(&tafel_bytes).unwrap();
+        let autor = a.schluessel(0);
+        let urkunden = vec![
+            urkunde_bauen(a.saeule(1), &d, Zweck::Update, 5),
+            urkunde_bauen(a.saeule(1), &d, Zweck::Update, 6), // derselbe Schluessel
+            urkunde_bauen(a.saeule(2), &d, Zweck::Update, 7),
+            urkunde_bauen(a.saeule(0), &d, Zweck::Update, 8), // der Autor selbst
+            urkunde_bauen(a.saeule(5), &d, Zweck::Update, 9), // Zweck modul auf der Tafel
+        ];
+        let b = buendel_bauen(&urkunden).unwrap();
+        let scheiben: Vec<&[u8]> = buendel_lesen(&b).unwrap();
+        let ges: Vec<Urkunde> = scheiben
+            .into_iter()
+            .map(|bytes| lese_urkunde(bytes).unwrap())
+            .collect();
+        let zeugnisse: Vec<&Urkunde> = ges.iter().collect();
+        let z = zaehle_pruefer(&zeugnisse, &tafel, &d, Zweck::Update, Some(&autor), None);
+        assert_eq!(
+            z.gezahlt, 2,
+            "zwei unabhaengige Pruefer — ein Schluessel nur einmal"
+        );
+        let gruende: Vec<_> = z.gruende.iter().map(|(_, f)| *f).collect();
+        assert_eq!(
+            gruende,
+            vec![
+                Urkundenfehler::Doppeleintrag,
+                Urkundenfehler::IstAutor,
+                Urkundenfehler::ZweckFehlt,
+            ]
+        );
     }
 }
