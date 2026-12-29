@@ -13,7 +13,8 @@
 use alloc::vec::Vec;
 
 /// Länge des Standard-Kopfs eines Type-0-/Type-1-Configraums.
-const KOPF_LEN: usize = 64;
+/// Die Kernel-Naht (M17-1) liest genau so viele Bytes pro Gerät.
+pub const KOPF_LEN: usize = 64;
 /// Äußerste Kappe der Capability-Kette (Spec: max. 48; wir kürzen früher).
 const KETTEN_KAPPE: usize = 40;
 
@@ -23,9 +24,10 @@ const ORT_PRODUKT: usize = 0x02;
 const ORT_BEFEHL: usize = 0x04;
 const ORT_STATUS: usize = 0x06;
 const ORT_REVISION: usize = 0x08;
-const ORT_UNTERKLASSE: usize = 0x09;
-const ORT_BASISKLASSE: usize = 0x0a;
-const ORT_PROGIF: usize = 0x0b;
+/// Klassen-Code (Spec 4.1.5): Byte 09h = Prog IF, 0Ah = Sub-Class, 0Bh = Base-Class.
+const ORT_PROGIF: usize = 0x09;
+const ORT_UNTERKLASSE: usize = 0x0a;
+const ORT_BASISKLASSE: usize = 0x0b;
 const ORT_KOPFTYP: usize = 0x0e;
 const ORT_BAR_ANFANG: usize = 0x10;
 const ORT_KAP_ZEIGER: usize = 0x34;
@@ -253,6 +255,25 @@ pub enum PlanGrund {
     KopfAufbauFremd,
 }
 
+/// Deutet den **Ist-Wort** eines BAR-Slots ohne Vermessung (Bestandsmeldung):
+/// Typ und Basis aus dem Konfigurationswort, Größe 0 heißt „nicht vermessen".
+pub fn bar_ist(slot: u8, ist: u32) -> Option<Bar> {
+    if ist == 0 {
+        return None;
+    }
+    let typ = bar_typ(ist);
+    let basis = match typ {
+        BarTyp::EingangAusgabe => u64::from(ist & !3),
+        BarTyp::Speicher { .. } => u64::from(ist & !0xF),
+    };
+    Some(Bar {
+        slot,
+        typ,
+        basis,
+        groesse: 0,
+    })
+}
+
 /// Plant die belegten BAR-Slots eines Type-0-Kopfs: leer gelassene Slots
 /// (`Ist-Wort == 0`) fehlen, 64-Bit-Paare belegen nur den Unter-Slot.
 pub fn bar_plan(scheibe: &[u8], kopf: &Kopf) -> Result<Vec<u8>, PlanGrund> {
@@ -346,9 +367,9 @@ mod prüfe {
         ka[0..2].copy_from_slice(&hersteller.to_le_bytes());
         ka[2..4].copy_from_slice(&produkt.to_le_bytes());
         ka[8] = 0x01; // Revision
-        ka[9] = ((tripel >> 8) & 0xFF) as u8;
-        ka[10] = ((tripel >> 16) & 0xFF) as u8;
-        ka[11] = (tripel & 0xFF) as u8;
+        ka[9] = (tripel & 0xFF) as u8; // Prog IF
+        ka[10] = ((tripel >> 8) & 0xFF) as u8; // Unterklasse
+        ka[11] = ((tripel >> 16) & 0xFF) as u8; // Basisklasse
         ka[0x0E] = aufbau;
         ka
     }
@@ -486,6 +507,24 @@ mod prüfe {
                 vorholbar: true
             }
         );
+    }
+
+    #[test]
+    fn bar_ist_meldet_zuweisung_ohne_groesse() {
+        // Die Naht (M17-1) meldet ungemessene BARs mit Ist-Wort: Typ und
+        // Basis aus dem Konfigurationswort, Groesse 0 = "nicht vermessen".
+        let bar = bar_ist(0, 0xE000_0008).expect("BAR");
+        assert_eq!(bar.basis, 0xE000_0000);
+        assert_eq!(bar.groesse, 0);
+        assert!(matches!(
+            bar.typ,
+            BarTyp::Speicher {
+                breit: false,
+                vorholbar: true
+            }
+        ));
+        assert_eq!(bar_ist(0, 0), None);
+        assert_eq!(bar_ist(0, 0x0000_C001).unwrap().typ, BarTyp::EingangAusgabe);
     }
 
     #[test]

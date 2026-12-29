@@ -544,6 +544,11 @@ mod efi {
         // Boot mit dem Stand des letzten Boot füllen (siehe nvme_suche).
         journal::einrichten();
 
+        // M17-1 (docs/35): Geraete-Schau vor dem ersten Treiber — Inventar
+        // zuerst, Verhalten spaeter. Der Report geht auf Konsole und
+        // Seriellog; hier wird kein einziges Gerat angefasst.
+        inventar::aufnahme(&st);
+
         // Feuerprobe des Modul-Mechanismus auf diesem Target (dieselbe
         // Routine wie im Host-Test): no_std + alloc durch echten Code.
         let mechanismus_ok = match ross_kernel::mechanism_selftest() {
@@ -4067,6 +4072,52 @@ mod efi {
                 unsafe { self.cfg(0x10 + 4 * nr as u32) }
             }
 
+            /// 32-Bit-Lesung an freier Stelle des Konfigurationsraums —
+            /// der Inventar-Walk (M17-1) liest damit Kopf und BARs.
+            pub fn cfg_wort(&self, offset: u32) -> Option<u32> {
+                unsafe { self.cfg(offset) }
+            }
+
+            /// 32-Bit-Schreibung in den Konfigurationsraum. Der Inventar-
+            /// Walk braucht sie nur fuer die BAR-Vermessung und zieht den
+            /// Ist-Wert sofort wieder zurueck.
+            pub fn cfg_schreiben(&self, offset: u32, wert: u32) -> bool {
+                let mut wert = wert;
+                unsafe {
+                    (self.pci.write)(
+                        self.ptr(),
+                        W32,
+                        offset,
+                        1,
+                        core::ptr::addr_of_mut!(wert).cast(),
+                    ) == Status::SUCCESS
+                }
+            }
+
+            /// Sitz des Geraets (Segment, Bus, Device, Function) direkt von
+            /// der Firmware erfragt — das Inventar fuehrt keine eigene
+            /// Busnummer.
+            pub fn sitz(&self) -> Option<(u8, u8, u8)> {
+                let mut segment = 0usize;
+                let mut bus = 0usize;
+                let mut geraet = 0usize;
+                let mut funktion = 0usize;
+                let status = unsafe {
+                    (self.get_location)(
+                        self.ptr(),
+                        core::ptr::addr_of_mut!(segment),
+                        core::ptr::addr_of_mut!(bus),
+                        core::ptr::addr_of_mut!(geraet),
+                        core::ptr::addr_of_mut!(funktion),
+                    )
+                };
+                if status != Status::SUCCESS {
+                    return None;
+                }
+                let eng = |wert: usize| u8::try_from(wert).ok();
+                Some((eng(bus)?, eng(geraet)?, eng(funktion)?))
+            }
+
             /// Physische Basis eines 32-Bit-Speicher-BARs aus dem
             /// Konfigurationsraum (Typ-Bits abgeblendet, 64-Bit-Slots
             /// werden nicht Unterstuetzt — das Bildwerk fuehrt keiner).
@@ -5563,6 +5614,301 @@ mod efi {
             // keinen Altballast; Set Features hat 32 Paare bewilligt.
             treiber.io_erzeugen_auf(32, 32)?;
             Ok(treiber)
+        }
+    }
+
+    /// M17-1 (docs/35): die Geräte-Schau. Die Naht liegt hier, das Deuten
+    /// dort: dieses Modul liest PCI-Konfigräume über das PciIo-Protokoll
+    /// der Firmware und ACPI-Tafeln über den UEFI-Config-Tafel-Eintrag;
+    /// `rossinventar` prüft (Grenze → Kennung → Länge → Prüfsumme) und
+    /// bindet nach der Treiber-Tafel. Ross meldet nur — kein Treiber
+    /// fasst hier ein Gerät an, keine BAR wird verstellt, ohne dass der
+    /// Ist-Wort sofort zurückkehrt. Jeder Fehlweg nennt sich auf Konsole
+    /// und Seriellog (S-3); nichts panics (§13-Tor 1).
+    mod inventar {
+        use super::nvme::PciIo;
+        use alloc::string::String;
+        use alloc::vec::Vec;
+        use rossinventar::akpi;
+        use rossinventar::bindung::{treiber_tafel, Inventar, Ort};
+        use rossinventar::pci::{self, Bar, BarTyp, Kopf};
+        use uefi::table::boot::{
+            BootServices, OpenProtocolAttributes, OpenProtocolParams, SearchType,
+        };
+        use uefi::table::cfg::{ConfigTableEntry, ACPI_GUID};
+        use uefi::table::{Boot, SystemTable};
+        use uefi::{guid, Guid};
+
+        /// GUID des Config-Tafel-Eintrags „ACPI 2 Table“ (zeigt auf eine
+        /// RSDP-Aufnahme ab Fassung 2). Ältere Firmware meldet stattdessen
+        /// „ACPI Table“ (`ACPI_GUID`, RSDP Fassung 1 mit nur RSDT).
+        const AKPI_ZWEI: Guid = guid!("8868e871-e8f1-11d4-bc78-00bb06b50ea2");
+        /// Trägerlänge der RSDP-Aufnahme in Fassung 1 — ohne gültigen
+        /// Fassung-2-Nachweis liest die Naht nicht mehr.
+        const RSDP_GRUND: usize = 20;
+        /// Wie weit die Naht einer ACPI-Längenangabe folgen darf. Echte
+        /// Tafeln bleiben weit darunter; die Kappe sichert nur gegen ein
+        /// vergiftetes Längenfeld, das Deuten prüft danach trotzdem nach.
+        const TAFEL_KAPPE: usize = 64 * 1024;
+
+        /// Boot-Naht: erst ACPI-Schau, dann PCI-Walk, dann der Report.
+        pub fn aufnahme(st: &SystemTable<Boot>) {
+            uefi::println!("Inventar — M17: Geraete-Schau (docs/35).");
+            akpi_schau(st);
+            pci_schau(st.boot_services());
+        }
+
+        /// Holt die RSDP-Aufnahme aus dem Config-Tafel-Eintrag und prüft
+        /// sie. Bei Absage steht das Inventar benannt ohne ACPI da —
+        /// gedeutet wird nur, was die Prüfung bestand.
+        fn akpi_schau(st: &SystemTable<Boot>) {
+            let tafel = st.config_table();
+            let eintrag = tafel
+                .iter()
+                .find(|t| t.guid == AKPI_ZWEI)
+                .or_else(|| tafel.iter().find(|t| t.guid == ACPI_GUID));
+            let Some(eintrag) = eintrag else {
+                uefi::println!("akpi: kein Config-Eintrag — Inventar ohne ACPI.");
+                return;
+            };
+            match akpi::rsdp(rsdp_scheibe(eintrag)) {
+                Ok(fund) => match fund.wurzel() {
+                    Some((name, zeiger)) => {
+                        wurzel_schau(name, usize::try_from(zeiger).unwrap_or(0))
+                    }
+                    None => uefi::println!(
+                        "akpi: Wurzel-Tafel bei {:#x} leer — Inventar ohne ACPI.",
+                        eintrag.address as usize
+                    ),
+                },
+                Err(g) => uefi::println!("akpi: RSDP-Aufnahme abgesagt — {g}. Inventar ohne ACPI."),
+            }
+        }
+
+        /// Die RSDP-Scheibe so schneiden, wie `akpi::rsdp` sie erwartet:
+        /// 20 Byte Grundlänge; nur wenn die Fassung ≥ 2 ist und ihr
+        /// Längenfeld (Offset 20) eine plausible Größe nennt, folgt die
+        /// erweiterte Aufnahme bis zur Längenangabe — enge Kappe 256.
+        fn rsdp_scheibe(eintrag: &ConfigTableEntry) -> &[u8] {
+            // SAFETY: Die Firmware sichert der RSDP mindestens 20 Byte zu;
+            // das Längenfeld einer Fassung-2-Aufnahme liegt innerhalb der
+            // von ihr selbst erklärten 36 Byte. Alles Weitere prüft
+            // `akpi::rsdp` an der geschnittenen Scheibe nach.
+            unsafe {
+                let grund = eintrag.address.cast::<u8>();
+                let fassung = *grund.add(15);
+                let mut laenge = RSDP_GRUND;
+                if fassung >= 2 {
+                    let gemeldet = core::ptr::read_unaligned(eintrag.address.cast::<u32>().add(5));
+                    if let Ok(gemeldet) = usize::try_from(gemeldet) {
+                        if (akpi::KOPF_LEN..=256).contains(&gemeldet) {
+                            laenge = gemeldet;
+                        }
+                    }
+                }
+                core::slice::from_raw_parts(grund, laenge)
+            }
+        }
+
+        /// Eine ACPI-Tafel an ihrer Adresse als Byte-Scheibe: das Längenfeld
+        /// (Offset 4) wird nur bis zur Kappe geglaubt; `akpi::tafelkopf`
+        /// prüft Grenze, Kennung und Quersumme erst danach.
+        unsafe fn tafel_scheibe(zeiger: usize) -> Option<&'static [u8]> {
+            if zeiger == 0 || zeiger > isize::MAX as usize {
+                return None;
+            }
+            let ort = zeiger.checked_add(4)?;
+            let laenge = usize::try_from(core::ptr::read_unaligned(ort as *const u32)).ok()?;
+            if !(akpi::KOPF_LEN..=TAFEL_KAPPE).contains(&laenge) {
+                return None;
+            }
+            // SAFETY: Die Länge liegt in der Kappe und die Firmware hat
+            // das ACPI-Gebiet seit dem Boot durchgehend abgebildet.
+            Some(core::slice::from_raw_parts(zeiger as *const u8, laenge))
+        }
+
+        /// Wurzeltafel (XSDT) prüfen und jede Untertafel mit Kopf-Prüfung
+        /// besuchen. Der Report nennt Kennungen und Zahlen — was die
+        /// Tafeln enthalten, entscheidet erst M17-2.
+        fn wurzel_schau(name: &str, zeiger: usize) {
+            let Some(scheibe) = (unsafe { tafel_scheibe(zeiger) }) else {
+                uefi::println!("akpi: {name} ausser Reichweite — Inventar ohne ACPI.");
+                return;
+            };
+            let erwartet = name.as_bytes().try_into().ok();
+            if let Err(g) = akpi::tafelkopf(scheibe, erwartet) {
+                uefi::println!("akpi: {name} abgesagt — {g}. Inventar ohne ACPI.");
+                return;
+            }
+            let saetze = match if name == "RSDT" {
+                akpi::rsdt_eintraege(scheibe)
+            } else {
+                akpi::xsdt_eintraege(scheibe)
+            } {
+                Ok(s) => s,
+                Err(g) => {
+                    uefi::println!("akpi: {name} ohne gueltige Saetze — {g}. Inventar ohne ACPI.");
+                    return;
+                }
+            };
+            let mut kennungen = String::new();
+            let mut geprueft = 0usize;
+            let mut absagen = 0usize;
+            for satz in &saetze {
+                let ort = usize::try_from(*satz).unwrap_or(0);
+                match unsafe { tafel_scheibe(ort) }.map(|s| akpi::tafelkopf(s, None)) {
+                    Some(Ok(kopf)) => {
+                        geprueft += 1;
+                        kennungen.push(' ');
+                        kennungen.push_str(&String::from_utf8_lossy(&kopf.kennung));
+                    }
+                    Some(Err(g)) => {
+                        absagen += 1;
+                        uefi::println!("akpi: Tafel bei {ort:#x} abgesagt — {g}.");
+                    }
+                    None => {
+                        absagen += 1;
+                        uefi::println!("akpi: Tafel bei {ort:#x} ausser Reichweite.");
+                    }
+                }
+            }
+            uefi::println!(
+                "akpi: {name} nennt {} Tabellen — geprueft {geprueft}, absagen {absagen}.",
+                saetze.len()
+            );
+            if !kennungen.is_empty() {
+                uefi::println!("akpi:{kennungen}");
+            }
+        }
+
+        /// PCI-Walk über alle PciIo-Handles: die Naht liest den 64-Byte-
+        /// Kopf Wort für Wort und vermisst die BARs, `rossinventar` deutet
+        /// beides. Leere Slots und ungedeutete Köpfe fallen still heraus —
+        /// die Zahl der verworfenen Handles wird trotzdem genannt.
+        fn pci_schau(bs: &BootServices) {
+            let Ok(handles) = bs.locate_handle_buffer(SearchType::from_proto::<PciIo>()) else {
+                uefi::println!("pci: PciIo-Protokoll nicht auffindbar — kein Gerate-Inventar.");
+                return;
+            };
+            let tafel = treiber_tafel();
+            let mut inventar = Inventar::neu();
+            let mut verworfen = 0usize;
+            for &handle in handles.iter() {
+                // Derselbe GetProtocol-Zugriff wie bei NVMe und HDA —
+                // Ross schaut nur, er beansprucht nichts (docs/07-Lehre).
+                let Ok(protokoll) = (unsafe {
+                    bs.open_protocol::<PciIo>(
+                        OpenProtocolParams {
+                            handle,
+                            agent: bs.image_handle(),
+                            controller: None,
+                        },
+                        OpenProtocolAttributes::GetProtocol,
+                    )
+                }) else {
+                    verworfen += 1;
+                    continue;
+                };
+                let Some((bus, geraet, funktion)) = protokoll.sitz() else {
+                    verworfen += 1;
+                    uefi::println!("pci: ein Handle nennt seinen Sitz nicht — verworfen.");
+                    continue;
+                };
+                let Some(kopf_scheibe) = kopf_lesen(&protokoll) else {
+                    verworfen += 1;
+                    continue;
+                };
+                let Some(kopf) = Kopf::aus(&kopf_scheibe) else {
+                    // Leerer Slot (0000/FFFF): die Firmware meldet einen
+                    // Phantom-Handle — gehen lassen, er ist kein Gerät.
+                    verworfen += 1;
+                    continue;
+                };
+                let bars = bars_vermessen(&protokoll, &kopf_scheibe, &kopf);
+                inventar.aufnehme(
+                    Ort {
+                        bus,
+                        geraet,
+                        funktion,
+                    },
+                    kopf,
+                    bars,
+                    &tafel,
+                );
+            }
+            inventar.sortiere();
+            uefi::println!(
+                "pci: {} PciIo-Handles gelesen, {verworfen} verworfen.",
+                handles.len()
+            );
+            for zeile in inventar.zeilen() {
+                uefi::println!("{zeile}");
+            }
+            uefi::println!("{}", inventar.zusammenfassung());
+        }
+
+        /// Den Standardkopf lesen: 16 Langworte ab 0x00 — genau die
+        /// Scheibe, die `Kopf::aus` und `bar_plan` erwarten.
+        fn kopf_lesen(schacht: &PciIo) -> Option<[u8; pci::KOPF_LEN]> {
+            let mut scheibe = [0u8; pci::KOPF_LEN];
+            for i in 0..16usize {
+                let wort = schacht.cfg_wort(u32::try_from(4 * i).ok()?)?;
+                scheibe[4 * i..4 * i + 4].copy_from_slice(&wort.to_le_bytes());
+            }
+            Some(scheibe)
+        }
+
+        /// Vermessung je geplantem Slot: Ist-Wort notieren, Maske
+        /// schreiben, Rückwort lesen, Ist-Wort sofort zurück. Das Paar
+        /// deutet allein `rossinventar` (`bar_messen`, `bar_messen_breit`);
+        /// was es verwirft, erscheint nicht im Inventar.
+        fn bars_vermessen(schacht: &PciIo, scheibe: &[u8], kopf: &Kopf) -> Vec<Bar> {
+            let Ok(plan) = pci::bar_plan(scheibe, kopf) else {
+                return Vec::new();
+            };
+            let mut bars = Vec::new();
+            for slot in plan {
+                let anfang = 0x10 + 4 * u32::from(slot);
+                let Some(ist) = schacht.cfg_wort(anfang) else {
+                    continue;
+                };
+                if ist == 0 {
+                    continue; // von der Firmware nicht zugewiesen
+                }
+                let typ = pci::bar_typ(ist);
+                // Maskenwerte, die die Typ-Bits unangetastet lassen:
+                // io behaelt Bit 0, mem64 unten liest 10 in den Bits 2:1.
+                let (maske_unten, maske_oben) = match typ {
+                    BarTyp::EingangAusgabe => (0xFFFF_FFFD, None),
+                    BarTyp::Speicher { breit: true, .. } if slot < 5 => {
+                        (0xFFFF_FFF4, Some(0xFFFF_FFFF))
+                    }
+                    BarTyp::Speicher { .. } => (0xFFFF_FFF0, None),
+                };
+                if !schacht.cfg_schreiben(anfang, maske_unten) {
+                    continue;
+                }
+                let rueck_unten = schacht.cfg_wort(anfang).unwrap_or(0);
+                schacht.cfg_schreiben(anfang, ist);
+                let bar = match maske_oben {
+                    Some(maske_oben) => {
+                        let oben_anfang = anfang + 4;
+                        let ist_oben = schacht.cfg_wort(oben_anfang).unwrap_or(0);
+                        if schacht.cfg_schreiben(oben_anfang, maske_oben) {
+                            let rueck_oben = schacht.cfg_wort(oben_anfang).unwrap_or(0);
+                            schacht.cfg_schreiben(oben_anfang, ist_oben);
+                            pci::bar_messen_breit(ist, ist_oben, rueck_unten, rueck_oben)
+                        } else {
+                            pci::bar_messen(ist, rueck_unten)
+                        }
+                    }
+                    None => pci::bar_messen(ist, rueck_unten),
+                };
+                if let Some(bar) = bar {
+                    bars.push(bar);
+                }
+            }
+            bars
         }
     }
 

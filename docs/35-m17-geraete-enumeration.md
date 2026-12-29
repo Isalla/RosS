@@ -33,7 +33,7 @@ abnehmbar, ohne dass ein echtes Blech nötig wäre. Die geparkten Hardware-Punkt
 | Paket | Inhalt | Abnahme | Stand |
 |---|---|---|---|
 | **M17-0** · **Fundament-Crate `rossinventar`** | Reine no_std-Logik ohne I/O: `akpi` (RSDP-/Tafelkopf-Prüfung: Grenze → Kennung → Länge → Prüfsumme, benannter `Grund` bei jedem Fehlweg), `pci` (Konfigraum-Scheibe: Kopf, BAR-Plan inkl. 64-Bit-Partner, BAR-Deutung, Capability-Kette mit Kappe), `bindung` (Treiber-Tafel nach Vendor/Device/Class, erste Zeile gewinnt; `Karte`/`Inventar` mit Reportzeilen) | Host: 37 Prüfungen — kaputte Prüfsumme/abgeschnittene Tafel/falsche Kennung ⇒ benannte Absage, kein Panic; Selbstbezug und Riesenketten in Capability-Ketten verkürzt die Kappe; kein `unsafe`, keine Fremd-Crate | ✅ 2026-12-29 |
-| **M17-1** · **ACPI- + PCI-Enumeration (M10-1)** | ACPI-Tabellen parsen (Grenzen/Prüfsummen geprüft), PCI-Bus-Walk, Geräte nach Class/ID; Inventar-Report auf Seriellog + Konsole | QEMU (q35): Inventar listet nachweislich die q35-Geräte (host bridge, `ich9-ahci`, `ich9 usb`, `intel-hda`, `e1000`, secondary-vga); fehlerhafte Checksumme/abgeschnittene Tabelle ⇒ fail-closed, kein Panic | ⏳ |
+| **M17-1** · **ACPI- + PCI-Enumeration (M10-1)** | ACPI-Tabellen parsen (Grenzen/Prüfsummen geprüft), PCI-Bus-Walk, Geräte nach Class/ID; Inventar-Report auf Seriellog + Konsole | QEMU (q35): Inventar listet nachweislich die q35-Geräte (host bridge, `ich9-ahci`, `ich9 usb`, `intel-hda`, `e1000`, secondary-vga); fehlerhafte Checksumme/abgeschnittene Tabelle ⇒ fail-closed, kein Panic | ✅ 2026-12-29 |
 | **M17-2** · **Treiber-Bindung nach IDs (M10-2)** | Treiber registrieren (Vendor/Device/Class), binden zur Bootzeit; **Gerätetausch-Beweis**: identischer Code bindet anderes Gerät | QEMU: ein als `if=virtio` und einmal als echtes PCI-Gerät angebotenes Gerät wird von **derselben** Bindung erkannt; Test vertauscht Geräte und erwartet dieselbe Zuordnung | ⏳ |
 
 ## M17-0 — das Fundament-Crate `rossinventar` (geliefert 2026-12-29)
@@ -67,11 +67,36 @@ Benennung der Bindungen (Report, ASCII): `nvme`, `ahci`, `masse`, `netz`,
 `  bb:gg.f hhhh:pppp <Klassenname> — Treiber 'x' [mem32 0x…+…, io 0x…+…]`,
 darunter die Zusammenfassung `Inventar: n Geraete, m gebunden — …`.
 
-**Weiter mit M17-1:** die Naht im Kernel — ACPI über die UEFI-Config-Tafeln
-(RSDP im `ACPI_20_TABLE_GUID`), PCI-Walk über EFI-PciIo (bestehende
-`PciIo`-Roh-Bindung in `mod nvme` verallgemeinern), Report auf Seriellog und
-Konsole; QEMU-Harness `scripts/gervat-qemu.sh` mit erzwungenem Gerätebestand
-(`-device ich9-usb-ehci1`, `-device secondary-vga`, e1000, nvme).
+## M17-1 — die Kernel-Naht + QEMU-Beweis (geliefert 2026-12-29)
+
+Die Naht in `kernel/src/main.rs` (`mod inventar`) liefert nur Rohe Bytes —
+gedeutet wird ausschließlich im Crate (seit ihr: **42** Host-Prüfungen):
+
+* **ACPI über die UEFI-Config-Tafeln:** der RSDP kommt aus dem `ACPI_20`-Eintrag
+  (Rückfall: `ACPI_GUID`), Scheibe mit Kappe 256. `Rsdp::wurzel()` wählt: Fassung ≥ 2
+  und Zeiger ≠ 0 ⇒ XSDT (64-Bit-Sätze), sonst **RSDT** (32-Bit-Sätze, dafür ergänzt:
+  `rsdt_eintraege`). Tafel-Scheiben bis Kappe 64 KiB; jede Absage nennt ihren Grund
+  in der `akpi:`-Zeile. QEMU-Lehre: OVMF meldet Fassung 0/RSDT — wer den RSDT nur
+  *benennen*, aber nicht *lesen* wollte, fiele auf der ersten echten Maschine um.
+* **PCI über EFI-PciIo:** `nvme::PciIo` ist um `cfg_wort`, `cfg_schreiben` und `sitz()`
+  verallgemeinert; jeder BAR wird mit den bekannten Ist/Maske-Paaren vermessen
+  (io `0xFFFF_FFFD`, mem32 `0xFFFF_FFF0`, mem64 `0xFFFF_FFF4`/`0xFFFF_FFFF`) und der
+  Ist-Wert **sofort zurückgeschrieben** — die Naht deutet, sie erfasst nichts (§17).
+* **Klassen-Lehre des ersten Boots:** PCI Spec 4.1.5 — Offset 09h ist Prog IF,
+  0Ah Sub-Class, 0Bh Base-Class. Das Crate hatte 09↔0B vertauscht; damit waren
+  Klassen-Tripel und Bindungen falsch (`masse` hing an der LPC-Brücke). Kein Host-Test
+  hat das erwischt — **die echte Firmware ist die bessere Prüferin.**
+* **Harness `scripts/gervat-qemu.sh`:** q35 mit festgenageltem Gerätebestand (nvme,
+  e1000, ich9-ehci/uhci, intel-hda, secondary-vga neben std-VGA) und harten Asserts:
+  ACPI-Zeile mit `geprueft == genannt` und **0 Absagen** (FACP in der Liste), PciIo-Walk
+  mit **0 Verwurf**, Klassenbindungen `nvme/ahci/netz/ton/usb/bruecke/bildwerk`, und
+  beide Köpfe von Vendor:Device 1234:1111 binden **verschieden** — 03/80 bindet,
+  03/00 nicht (GOP bleibt bei der Firmware; die Klasse entscheidet, nie die Kennung
+  allein) — plus „11 Geraete, 9 gebunden" und durchlaufender Boot bis zum
+  Journal-Report ohne `[PANIC]`.
+
+**Weiter mit M17-2:** Bootzeit-Bindung im Treiber-Registry + **Gerätetausch-Beweis**
+in QEMU (derselbe Bindungscode auf e1000 ↔ virtio-net, Geräte vertauscht).
 
 ## Bezug zu Bestand und Toren
 

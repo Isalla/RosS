@@ -33,6 +33,7 @@ rossmedia = { path = "../rossmedia" }
 rossvideo = { path = "../rossvideo" }
 rossspiele = { path = "../rossspiele" }
 rossinstall = { path = "../rossinstall" }
+rossinventar = { path = "../rossinventar" }
 rosspaket = { path = "../rosspaket" }
 rossjournal = { path = "../rossjournal" }
 rossanker = { path = "../rossanker" }

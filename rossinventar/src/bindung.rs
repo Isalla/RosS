@@ -164,6 +164,7 @@ pub fn klassen_wort(kopf: &Kopf) -> String {
 }
 
 /// Kurze BAR-Zusammenfassung für eine Reportzeile (`speicher`/`io`, Basis, Größe).
+/// Größe 0 heißt „nicht vermessen" und bleibt dann fort.
 #[must_use]
 pub fn bar_kurz(bar: &Bar) -> String {
     let typ = match bar.typ {
@@ -171,7 +172,11 @@ pub fn bar_kurz(bar: &Bar) -> String {
         BarTyp::Speicher { breit: true, .. } => "mem64",
         BarTyp::Speicher { .. } => "mem32",
     };
-    format!("{} {:#x}+{}", typ, bar.basis, bar.groesse)
+    if bar.groesse == 0 {
+        format!("{} {:#x}", typ, bar.basis)
+    } else {
+        format!("{} {:#x}+{}", typ, bar.basis, bar.groesse)
+    }
 }
 
 /// Ein Inventar-Stück: ein Gerät mit Ort, Kopf, BARs und Bindungsurteil.
@@ -569,6 +574,17 @@ mod prüfe {
             inventar.zeilen()[0],
             "  00:1f.2 8086:2922    AHCI-Controller — Treiber 'ahci' [mem32 0xe0000000+536870912, io 0xc000+64]"
         );
+    }
+
+    #[test]
+    fn unvermessene_bar_erscheint_ohne_plus() {
+        // Groesse 0 (Ist-Wort ohne Vermessung) faehlt in der Klammer
+        // kommentarlos — die Zeile erfindet keine Groesse.
+        let tafel = treiber_tafel();
+        let mut inventar = Inventar::neu();
+        let bars = vec![crate::pci::bar_ist(0, 0xE000_0004).expect("BAR")];
+        inventar.aufnehme(ort(0, 1, 0), kopf(0x1234, 0x1112, 0x038000), bars, &tafel);
+        assert!(inventar.zeilen()[0].contains("[mem64 0xe0000000]"));
     }
 
     #[test]

@@ -14,7 +14,8 @@ use alloc::vec::Vec;
 /// Jede ACPI-Tafel beginnt mit einem 36-Byte-Kopf (ACPI-Spec kap. 5.2.5.3):
 /// Kennung (4) · Länge (4) · Fassung (1) · Prüfsumme (1) · Hersteller (6) ·
 /// Hersteller-ID (8) · Hersteller-Fassung (4) · Erzeuger (4) · Erzeuger-Fassung (4).
-const KOPF_LEN: usize = 36;
+/// Länge der RSDP-Aufnahme in Fassung 2 (und ACPI-Tafelkopf) in Byte.
+pub const KOPF_LEN: usize = 36;
 /// RSDP: feste Länge der Fassung-1-Aufnahme; ab Fassung 2 sagt das Längenfeld 36.
 const RSDP_V1_LEN: usize = 20;
 /// Signatur des RSDP: die ersten acht Bytes („RSD PTR “ mit Leerzeichen).
@@ -115,6 +116,21 @@ pub struct Rsdp {
     pub xsdt: Option<u64>,
 }
 
+impl Rsdp {
+    /// Die Wurzel, die diese Aufnahme wirklich nennt: ab Fassung 2 und mit
+    /// gesetztem XSDT-Zeiger die XSDT (64-Bit-Saetze), sonst die RSDT
+    /// (32-Bit-Saetze, Fassung 1). Name und Zeiger gehören zusammen — der
+    /// Aufrufer prüft die Tafel selbst gegen die Kopf-Kennung.
+    #[must_use]
+    pub fn wurzel(&self) -> Option<(&'static str, u64)> {
+        match (self.fassung, self.xsdt, u64::from(self.rsdt)) {
+            (2.., Some(z), _) if z != 0 => Some(("XSDT", z)),
+            (_, _, z) if z != 0 => Some(("RSDT", z)),
+            _ => None,
+        }
+    }
+}
+
 /// Prüft die RSDP-Scheibe: Signatur, Fassung-1-Prüfsumme (20 Byte) und —
 /// ab Fassung 2 — Länge ≥ 36 samt zweiter Prüfsumme über das Längenfeld.
 pub fn rsdp(scheibe: &[u8]) -> Result<Rsdp, Grund> {
@@ -197,6 +213,42 @@ pub fn xsdt_eintraege(scheibe: &[u8]) -> Result<Vec<u64>, Grund> {
             return Err(Grund::EintragNull);
         }
         liste.push(wert);
+    }
+    Ok(liste)
+}
+
+/// Liest die 32-Bit-Tafelzeiger aus einer **bereits als RSDT geprüften**
+/// Scheibe (Aufnahmen in Fassung 1). Die Kopf-Prüfung durch [`tafelkopf`]
+/// mit `Some(b"RSDT")` muss der Aufrufer vorher bestanden haben.
+pub fn rsdt_eintraege(scheibe: &[u8]) -> Result<Vec<u64>, Grund> {
+    if scheibe.len() < KOPF_LEN {
+        return Err(Grund::ScheibeZuKurz);
+    }
+    let laenge = usize::try_from(u32::from_le_bytes([
+        scheibe[4], scheibe[5], scheibe[6], scheibe[7],
+    ]))
+    .map_err(|_| Grund::LaengeUnstimmig)?;
+    if laenge != scheibe.len() {
+        return Err(Grund::LaengeUnstimmig);
+    }
+    let rest = laenge - KOPF_LEN;
+    if !rest.is_multiple_of(4) {
+        return Err(Grund::EintragsRiss);
+    }
+    let anzahl = rest / 4;
+    if anzahl > EINTRAGS_KAPPE {
+        return Err(Grund::EintragSuechtig);
+    }
+    let mut liste = Vec::with_capacity(anzahl);
+    for i in 0..anzahl {
+        let ort = KOPF_LEN + i * 4;
+        let ortsende = ort.checked_add(4).ok_or(Grund::EintragsRiss)?;
+        let felder = scheibe.get(ort..ortsende).ok_or(Grund::EintragsRiss)?;
+        let wert = u32::from_le_bytes([felder[0], felder[1], felder[2], felder[3]]);
+        if wert == 0 {
+            return Err(Grund::EintragNull);
+        }
+        liste.push(u64::from(wert));
     }
     Ok(liste)
 }
@@ -338,7 +390,7 @@ mod prüfe {
     #[test]
     fn xsdt_v2_laesst_sich_pruefen_aber_nicht_fassung_1_deuten() {
         // Fassung 2 mit kaputter zweiter Quersumme: die 20-Byte-Summe traegt
-        // zwar, doch dieextendede Aufnahme bleibt ungedeckt -> Absage.
+        // zwar, doch die erweiterte Aufnahme bleibt ungedeckt -> Absage.
         let mut ka = rsdp_scheibe(2, 9, Some(0x1000), false);
         ka[30] ^= 0xFF; // nur hinter Byte 20 — zweite Summe reisst
         assert_eq!(rsdp(&ka), Err(Grund::PruefsummeFehlt));
@@ -369,6 +421,42 @@ mod prüfe {
         let koerper = vec![1u8; 129 * 8];
         let ka = tafel(b"XSDT", &koerper, 2);
         assert_eq!(xsdt_eintraege(&ka), Err(Grund::EintragSuechtig));
+    }
+
+    #[test]
+    fn rsdt_eintraege_zaehlt_und_prueft() {
+        let koerper: Vec<u8> = [0x1000u32, 0x2000, 0x3000]
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        let ka = tafel(b"RSDT", &koerper, 1);
+        tafelkopf(&ka, Some(b"RSDT")).expect("gepruefter Kopf");
+        assert_eq!(rsdt_eintraege(&ka).unwrap(), vec![0x1000, 0x2000, 0x3000]);
+    }
+
+    #[test]
+    fn rsdt_satz_riss_und_nulleintrag() {
+        // Rest von 3 Byte: kein voller 32-Bit-Satz.
+        let ka = tafel(b"RSDT", &[0u8; 3], 1);
+        assert_eq!(rsdt_eintraege(&ka), Err(Grund::EintragsRiss));
+        let mut koerper = 0x9000u32.to_le_bytes().to_vec();
+        koerper.extend_from_slice(&0u32.to_le_bytes());
+        let ka = tafel(b"RSDT", &koerper, 1);
+        assert_eq!(rsdt_eintraege(&ka), Err(Grund::EintragNull));
+    }
+
+    #[test]
+    fn wurzel_waehlt_die_Echte_Tafel() {
+        // Fassung 2 mit XSDT -> XSDT; Fassung 0/1 oder XSDT Null -> RSDT.
+        let r = |f: u8, x: Option<u64>, z: u32| crate::akpi::Rsdp {
+            fassung: f,
+            rsdt: z,
+            xsdt: x,
+        };
+        assert_eq!(r(2, Some(0xaaaa), 0x9000).wurzel(), Some(("XSDT", 0xaaaa)));
+        assert_eq!(r(2, Some(0), 0x9000).wurzel(), Some(("RSDT", 0x9000)));
+        assert_eq!(r(0, None, 0x9000).wurzel(), Some(("RSDT", 0x9000)));
+        assert_eq!(r(2, Some(0), 0).wurzel(), None);
     }
 
     #[test]
