@@ -85,6 +85,11 @@ pub enum Art {
     /// S-6: Das Köderfeld hat gesprochen (M16-2) — Lockvogel gelegt oder
     /// angetroffen, Tarpit gehemmt; jede Köder-Aktion bleibt so benannt.
     KoederTreffer,
+    /// M16-3/V8: der Muster-Report hat aus mehreren Fund-Gruppen eine
+    /// Anomalie erkannt und eine Karte gemalt — der Report selbst ist ein
+    /// Ereignis (S-3), er zählt in [`crate::muster`] jedoch **nie** als
+    /// Fund mit (kein Eigenfeuer).
+    Musterbericht,
     /// Das Journal selbst meldet Not: Partition voll / unkalzbar, Ereignis nur
     /// flüchtig gemeldet (fail-closed, nie stummer Verlust).
     JournalNot,
@@ -111,6 +116,7 @@ impl Art {
             Art::Sonstiges => 6,
             Art::TafelWechsel => 7,
             Art::KoederTreffer => 8,
+            Art::Musterbericht => 9,
             Art::Unbekannt(c) => c,
         }
     }
@@ -128,6 +134,7 @@ impl Art {
             6 => Art::Sonstiges,
             7 => Art::TafelWechsel,
             8 => Art::KoederTreffer,
+            9 => Art::Musterbericht,
             o => Art::Unbekannt(o),
         }
     }

@@ -150,6 +150,22 @@ impl Journal {
         text.extend_from_slice(meldung);
         self.schreibe(Art::KoederTreffer, quelle, &text, zeit)
     }
+
+    /// M16-3/V8 — der Satz des Muster-Reports: genau einer pro erdachter
+    /// Anomalie (docs/34-Abnahme: „eine Karte, mehrere Journaleinträge").
+    /// Der Report schreibt nur, was die Zusammenschau trägt: die benannten
+    /// Gruppen mit ihren Fundzahlen ([`crate::muster::bericht_zeile`]).
+    pub fn muster_satz(
+        &mut self,
+        quelle: Quelle,
+        muster: &crate::muster::Muster,
+        zeit: Option<u64>,
+    ) -> Option<u64> {
+        let mut text = Vec::with_capacity(15 + 5 * 40);
+        text.extend_from_slice(b"Musterbericht: ");
+        text.extend_from_slice(crate::muster::bericht_zeile(muster).as_bytes());
+        self.schreibe(Art::Musterbericht, quelle, &text, zeit)
+    }
 }
 
 #[cfg(test)]
@@ -241,6 +257,34 @@ mod tests {
         assert_eq!(s.art.zahl(), 8);
         assert_eq!(Art::von_zahl(8), Art::KoederTreffer);
         assert_eq!(s.text(), b"Koederfeld: gelegt: .lockvogel");
+    }
+
+    #[test]
+    fn muster_satz_traegt_gruppen_und_fundzahlen() {
+        // M16-3/V8: der Report schreibt genau einen Satz — die
+        // Zusammenschau mit benannten Gruppen und ihren Fundzahlen.
+        use crate::muster;
+        let mut j = Journal::neu(8);
+        j.melde_fremde_quelle(Quelle::RossPaket, b"pfad /fremd", None);
+        j.melde_loeschmuster(Quelle::RossBlk, b"Akteur skript.sturm: 65 Taten", None);
+        let m = muster::betrachte(j.fenster()).expect("zwei Gruppen sind die Schwelle");
+        assert_eq!(j.muster_satz(Quelle::RossAnker, &m, None), Some(2));
+        let s = &j.fenster()[2];
+        assert_eq!(s.art, Art::Musterbericht);
+        assert_eq!(s.art.zahl(), 9);
+        assert_eq!(s.quelle, Quelle::RossAnker);
+        assert_eq!(
+            s.text(),
+            b"Musterbericht: Anomalie: Ausfuehrung (1 Fund), Schreibsturm (1 Fund)"
+        );
+        // Der eigene Report zählt nie mit — kein Eigenfeuer.
+        assert!(matches!(j.pruefen(), Pruefung::Ok { eintraege: 3, .. }));
+        let m2 = muster::betrachte(j.fenster()).expect("dieselben zwei Gruppen");
+        assert_eq!(
+            m2.funde_gesamt(),
+            2,
+            "der Report selbst wurde nicht gezählt"
+        );
     }
 
     #[test]

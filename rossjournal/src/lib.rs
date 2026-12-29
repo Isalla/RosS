@@ -38,6 +38,7 @@ pub use satz::{
 pub mod ablage;
 pub mod akte;
 pub mod einspeis;
+pub mod muster;
 
 /// Der vertraute Kopf einer Kette: letzte Folge-Nummer und ihr Fort.
 ///

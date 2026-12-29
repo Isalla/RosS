@@ -354,7 +354,7 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   als „Start aus fremder Quelle” im Journal (`Art::FremdeQuelle`,
   Journal-Rohcheck in `tafel-qemu.sh`). → [`docs/33`](33-m15-ausfuehrungspforte.md).
 - **M16 — Ransomware-Abwehr: Änderungswächter + Köderfeld (S-2 + S-6; V4/V8)**
-  *(M16-0/M16-1/M16-2 ✅ 2026-12-28/29, M16-3 offen)*: Änderungsraten-Wächter in
+  *(M16-0 bis M16-3 ✅ 2026-12-28/29)*: Änderungsraten-Wächter in
   Ross' **eigener** Dateiablage (`rossmappe`, M16-0 — `rossbtrfs` bleibt der
   reine Leseweg) mit umkehrbarer Auto-Sperre auf der Modulsperrliste (Rescue
   bleibt offen); Beweis ist ein Ross-Skript mit 1000 Schreibvorgängen (Host)
@@ -363,7 +363,11 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   Satz-Kennzeichnung in die Mappe und bremst maschinelle Lesegänge stufig
   (50→200 ms, **nie eine Sperre**); der QEMU-Beweis `scripts/koeder-qemu.sh`
   zeigt Treffer ⇒ Journaleintrag (`Art::KoederTreffer`) und die Gegenprobe:
-  kein legitimer Nutzerpfad wird gehemmt. → [`docs/34`](34-m16-ransomware-abwehr.md).
+  kein legitimer Nutzerpfad wird gehemmt. Der Muster-Report (M16-3) fügt die
+  Funde ab Schwelle `GRUPPEN_MIN = 2` zu genau **einem** `Musterbericht` und
+  einer **Anomalie-Karte** zusammen (kein Eigenfeuer, Schwelle auf der Karte);
+  QEMU-Beweis `scripts/muster-qemu.sh`: eine Karte, eigene Einträge, Rechner
+  bedienbar, keine Sperre. → [`docs/34`](34-m16-ransomware-abwehr.md).
 - **M17 — Geräte-Grundlage: PCI-/ACPI-Enumeration + Treiber-Bindung (M10-1/2)**
   *(geplant — entkoppelt die QEMU-abnehmbare Hälfte der V2-Spur vom echten Blech)*:
   prüfsummengeprüfte ACPI-/PCI-Enumeration, Bindung nach Vendor/Device/Class,

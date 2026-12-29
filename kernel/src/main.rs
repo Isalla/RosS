@@ -123,6 +123,24 @@ mod efi {
             j.melde_koederfeld(Quelle::RossBlk, meldung.as_bytes(), None)
         }
 
+        /// **M16-3/V8:** die Muster-Zusammenschau des aktuellen Fensters —
+        /// trägt das Fenster mindestens [`GRUPPEN_MIN`](rossjournal::muster::GRUPPEN_MIN)
+        /// verschiedene Fund-Gruppen, kommt genau ein Muster zurück. Der
+        /// Report selbst zählt nie mit (kein Eigenfeuer); Arten außerhalb der
+        /// drei Gruppen werden nicht gedeutet (§17).
+        pub fn muster_erfassen() -> Option<rossjournal::muster::Muster> {
+            anblick().and_then(|j| rossjournal::muster::betrachte(j.fenster()))
+        }
+
+        /// **M16-3/V8:** schreibt den Muster-Report als genau einen Satz in
+        /// das globale Journal — Quelle ist Mappe/Wächter wie bei Sturm und
+        /// Köderfeld. `None` = kein Schreibpfad; dann bleibt die Zusammenfassung
+        /// unausgesprochen und wird benannt (S-3).
+        pub fn muster_melden(muster: &rossjournal::muster::Muster) -> Option<u64> {
+            let j = zugriff()?;
+            j.muster_satz(Quelle::RossBlk, muster, None)
+        }
+
         /// **M21-2:** meldet ein Tafel-Ereignis — vollzogener Wechsel oder
         /// benannte Absage (S-3: jede Vertrauensänderung bleibt spürbar).
         pub fn melde_tafel(grund: &str) {
@@ -331,6 +349,7 @@ mod efi {
                 Art::FremdeQuelle => "fremde Quelle",
                 Art::LoeschMuster => "Loeschmuster",
                 Art::KoederTreffer => "Koederfeld",
+                Art::Musterbericht => "Muster",
                 Art::JournalNot => "JournalNot",
                 Art::Systemstart => "Systemstart",
                 Art::TafelWechsel => "Tafel",
@@ -731,9 +750,12 @@ mod efi {
         use rossrecovery::sperren::{Sperren, SPERR_LBA_ABSTAND};
         use uefi::table::{Boot, SystemTable};
 
+        use super::{BltOp, BltPixel, BltRegion, GraphicsOutput};
+
         /// Wartezeit auf die Befehlstaste — dieselbe Frist wie beim Aktenruf.
         /// Niemand antwortet ⇒ geschieht nichts (S-5: die Wehr wartet auf
-        /// Befehl, sie handelt nicht von selbst).
+        /// Befehl, sie handelt nicht von selbst). Auch die Musterkarte (`A`)
+        /// fragt in dieser einen Frist — ein Befehl, kein Dauerlauf.
         const STURM_WARTEZEIT_MS: u64 = 8_000;
 
         /// Der Name, unter dem das Sturm-Skript des Beweises auftritt —
@@ -855,12 +877,13 @@ mod efi {
                 return; // kein Schreibpfad — nichts zu fragen, nichts zu schreiben
             }
             uefi::println!(
-                "Mappe: bereit — Taste M fuer den Sturm-Beweis, Taste K fuer das Koederfeld (docs/34 §13)."
+                "Mappe: bereit — Taste M fuer den Sturm-Beweis, Taste K fuer das Koederfeld, Taste A fuer die Anomalie-Karte (docs/34 §13)."
             );
             match super::journal::taste_warten(st, STURM_WARTEZEIT_MS) {
                 None => uefi::println!("Mappe: keine Taste — Beweis unterbleibt (nur auf Befehl)."),
                 Some('m') | Some('M') => sturm_beweis(),
                 Some('k') | Some('K') => koeder_beweis(st),
+                Some('a') | Some('A') => muster_beweis(st),
                 Some(c) => {
                     uefi::println!("Mappe: Taste '{c}' ist nicht der Befehl — Beweis unterbleibt.")
                 }
@@ -1251,6 +1274,313 @@ mod efi {
                 }
             }
             (gelesen, treffer)
+        }
+
+        /// Passt einen Text in `max` Zeichen — läuft er über, wird an einer
+        /// Grenze gekürzt und mit drei Punkten gezeichnet (die Karte erfindet
+        /// keine Abkürzung, sie zeigt nur, was passt).
+        fn einpassen(t: &str, max: usize) -> String {
+            if t.chars().count() <= max {
+                return t.to_string();
+            }
+            let mut out: String = t.chars().take(max.saturating_sub(1)).collect();
+            out.push('.');
+            out
+        }
+
+        /// Die Gruppen, die eine Maske trägt — dieselben Namen in derselben
+        /// Reihenfolge wie [`rossjournal::muster::Muster::namen`].
+        fn namen_der_maske(maske: u8) -> String {
+            let mut teile: Vec<&'static str> = Vec::new();
+            for g in [
+                rossjournal::muster::GRUPPE_AUSFUEHRUNG,
+                rossjournal::muster::GRUPPE_STURM,
+                rossjournal::muster::GRUPPE_KOEDER,
+            ] {
+                if maske & g != 0 {
+                    teile.push(rossjournal::muster::gruppen_name(g));
+                }
+            }
+            if teile.is_empty() {
+                teile.push("keine Fund-Gruppe");
+            }
+            teile.join(", ")
+        }
+
+        /// Der **Muster-Beweis** auf Befehl — nur Taste `A` (M16-3/V8,
+        /// docs/34-Abnahme). Das Szenario inszeniert den Angriff aus echten
+        /// Taten und der Report sagt nur, was wirklich geschah:
+        ///
+        /// 1. Schreibsturm (S-2): `SKRIPT` überschreibt eigene Akten, bis der
+        ///    Wächter abstößt — der Fund geschieht wirklich.
+        /// 2. Köderfeld (S-6): `VERW` legt den Lockvogel, `ROLLE` trifft ihn —
+        ///    der Treffer geschieht wirklich. Danach entlässt der Wächter den
+        ///    Leser wieder (§13-Tor 2: umkehrbar, der Köder bleibt Daten).
+        /// 3. Was das Fenster sonst an echten Funden trägt (etwa die
+        ///    `Fremde Quelle` der Paketpforte) zählt mit — ins Journal kommt
+        ///    nie etwas, das nicht geschah (§17).
+        ///
+        /// Ab der Schwelle [`GRUPPEN_MIN`](rossjournal::muster::GRUPPEN_MIN):
+        /// genau ein Report-Satz, genau eine Karte, die Funde bleiben eigene
+        /// Einträge, und der Rechner bleibt bedienbar — dieser Beweis schreibt
+        /// nie eine Sperre und bestraft keinen Leser.
+        fn muster_beweis(st: &mut SystemTable<Boot>) {
+            use rossjournal::muster::{bericht_zeile, gruppe_eines, GRUPPEN_MIN};
+            let Some((gerat, anfang)) = leihe() else {
+                uefi::println!("Muster: keine Scheibe — Beweis unterbleibt.");
+                return;
+            };
+            let Some((mut m, _)) = geoeffnet(gerat, anfang) else {
+                uefi::println!("Muster: oeffnen fehlgeschlagen — Beweis unterbleibt.");
+                return;
+            };
+            let zeit = uhr_ms(st).unwrap_or(0);
+            // 1. Die Sturm-Stufe: jede `ersetze`-Tat zählt dem Wächter, bis er
+            //    abstößt. Die Datei muss einmal liegen; was ein früherer Lauf
+            //    hinterließ, bleibt — kein zweites Auslegen, kein Überschreiben
+            //    fremder Arbeit (§17).
+            const STURM_DATEI: &str = "muster-sturm.txt";
+            match m.lege_an(SKRIPT, STURM_DATEI, b"muster-ausgang", 3_000) {
+                Ok(_) | Err(Fehler::Existiert) => {}
+                Err(f) => {
+                    uefi::println!(
+                        "Muster: Sturm-Datei nicht angelegt ({}) — Stufe benannt, sie handelt nicht.",
+                        f.grund()
+                    );
+                    super::journal::melde_sturm(&format!(
+                        "Musterbeweis: Sturm-Datei abgesagt: {}",
+                        f.grund()
+                    ));
+                }
+            }
+            let kap = rossmappe::waechter::KAPPE;
+            let mut sturm_gemeldet = false;
+            for i in 0..kap.saturating_add(2) {
+                let daten = format!("muster-stufe-{i}");
+                match m.ersetze(SKRIPT, STURM_DATEI, daten.as_bytes(), 3_000) {
+                    Ok(_) => {}
+                    Err(Fehler::Sturm(s)) => {
+                        let grund = format!(
+                            "Akteur {}: {} Taten in {} ms — {}",
+                            s.verursacher(),
+                            s.zaehler,
+                            rossmappe::waechter::FENSTER_MS,
+                            s.grund()
+                        );
+                        uefi::println!("Muster: STURM — {grund}");
+                        super::journal::melde_sturm(&grund);
+                        sturm_gemeldet = true;
+                        break;
+                    }
+                    Err(f) => {
+                        uefi::println!("Muster: Sturm-Stufe endet benannt ({}).", f.grund());
+                        super::journal::melde_sturm(&format!(
+                            "Musterbeweis: Sturm-Stufe endet: {}",
+                            f.grund()
+                        ));
+                        break;
+                    }
+                }
+            }
+            if !sturm_gemeldet {
+                uefi::println!(
+                    "Muster: Sturm-Stufe ohne Wächter-Riss geendet — Kappe {kap} nicht erreicht (benannt)."
+                );
+            }
+            // 2. Die Köder-Stufe: Auslage, Treffer, Entlassen — nur Taste `A`
+            //    inszeniert sie, niemals ein Dienst (S-5).
+            match m.lege_koeder(VERW, KOEDER_NAME, KOEDER_INHALT, zeit) {
+                Ok(folge) => {
+                    super::journal::melde_koederfeld(&format!(
+                        "gelegt: {KOEDER_NAME} durch {VERW} (Mappen-Folge {folge})"
+                    ));
+                    uefi::println!(
+                        "Muster: KOEDER — {KOEDER_NAME} neu ausgelegt (Mappen-Folge {folge})."
+                    );
+                }
+                Err(Fehler::Existiert) => uefi::println!(
+                    "Muster: {KOEDER_NAME} liegt schon auf der Scheibe — der Treffer gilt dem bestehenden Lockvogel."
+                ),
+                Err(f) => {
+                    uefi::println!(
+                        "Muster: Koeder-Auslage abgesagt ({}) — benannt, die uebrigen Stufen bleiben.",
+                        f.grund()
+                    );
+                    super::journal::melde_sturm(&format!(
+                        "Musterbeweis: Koeder-Auslage abgesagt: {}",
+                        f.grund()
+                    ));
+                }
+            }
+            let treffer = match m.lies_als(ROLLE, KOEDER_NAME, zeit) {
+                Ok((_, _, trip)) => trip,
+                Err(f) => {
+                    uefi::println!(
+                        "Muster: {ROLLE} erreichte den Lockvogel nicht ({}) — benannt, kein Treffer.",
+                        f.grund()
+                    );
+                    false
+                }
+            };
+            if treffer {
+                let hemmung = m.waechter().hemmzeit(ROLLE);
+                let gemessen = bremse(st, hemmung);
+                super::journal::melde_koederfeld(&format!(
+                    "angetroffen: {KOEDER_NAME} durch {ROLLE} — Hemmung {hemmung} ms"
+                ));
+                uefi::println!(
+                    "Muster: TREFFER — {ROLLE} traf {KOEDER_NAME}, Hemmung {hemmung} ms ({}).",
+                    match gemessen {
+                        Some(ms) => format!("{ms} ms von der Uhr bestaetigt"),
+                        None => "von der Uhr nicht messbar bestaetigt".to_string(),
+                    }
+                );
+            } else {
+                uefi::println!(
+                    "Muster: kein Treffer — die Koeder-Gruppe bleibt leer, wenn nichts sie trägt."
+                );
+            }
+            // Umkehrbarkeit (§13-Tor 2): der Leser wird entlassen, der Köder
+            // bleibt liegen — er ist Daten, keine Falle.
+            let hemmung_vorher = m.waechter().hemmzeit(ROLLE);
+            if m.waechter_mut().entschaerfen(ROLLE) {
+                super::journal::melde_koederfeld(&format!(
+                    "entlassen: {ROLLE} — Hemmung {hemmung_vorher} ms aufgehoben"
+                ));
+                uefi::println!(
+                    "Muster: {ROLLE} entlassen — Hemmung {hemmung_vorher} ms aufgehoben, {KOEDER_NAME} liegt weiter."
+                );
+            } else {
+                uefi::println!("Muster: {ROLLE} fuehrte keine Hemmung — Entlassen unterbleibt.");
+            }
+            // 3. Die Zusammenschau: was das Fenster wirklich trägt. Die Mappe
+            //    ist zurückgelegt — die Scheibe braucht niemand mehr.
+            drop(m);
+            let Some(j) = super::journal::anblick() else {
+                uefi::println!(
+                    "Muster: kein Journal — ohne Fenster keine Zusammenschau, keine Karte."
+                );
+                return;
+            };
+            let maske = j
+                .fenster()
+                .iter()
+                .filter_map(gruppe_eines)
+                .fold(0u8, |a, g| a | g);
+            let anzahl = maske.count_ones();
+            uefi::println!(
+                "Muster: Fenster traegt {anzahl} Gruppe(n) — {} — Schwelle {GRUPPEN_MIN} (docs/34, nicht versteckt).",
+                namen_der_maske(maske)
+            );
+            let Some(muster) = super::journal::muster_erfassen() else {
+                uefi::println!(
+                    "Muster: unter der Schwelle — keine Anomalie, keine Karte, nichts erfunden."
+                );
+                return;
+            };
+            // 4. Über der Schwelle: ein Report-Satz und eine Karte — die Funde
+            //    bleiben die einzelnen Einträge (docs/34-Abnahme).
+            uefi::println!(
+                "Muster: {} — {anzahl} Gruppen, Schwelle {GRUPPEN_MIN} erreicht.",
+                bericht_zeile(&muster)
+            );
+            match super::journal::muster_melden(&muster) {
+                Some(seq) => uefi::println!(
+                    "Muster: Report als ein Satz geschrieben (Folge {seq}) — eine Karte, die Funde bleiben eigene Eintraege."
+                ),
+                None => uefi::println!(
+                    "Muster: Report nicht geschrieben — kein Schreibpfad; die Zusammenfassung bleibt beim Wort der Konsole (benannt, S-3)."
+                ),
+            }
+            match super::media::leinwand(st.boot_services()) {
+                Some(mut gop) => muster_karte(&mut gop, &muster, anzahl),
+                None => {
+                    uefi::println!("Muster: keine Leinwand — die Karte bleibt der Serienbericht.")
+                }
+            }
+            // 5. Bedienbarkeit: dieser Beweis hat niemanden gesperrt. Der
+            //    Serienbericht folgt am Boot-Ende ohnehin (:718) — er nennt
+            //    dann die Art „Muster" in der Kette.
+            uefi::println!(
+                "Muster: keine Sperre geschrieben, kein Leser gesperrt — die Maschine ist weiter bedienbar."
+            );
+        }
+
+        /// Die **Anomalie-Karte** (M16-3): ein Blatt über der Schwelle, die
+        /// Gruppen beim Namen — dieselben Worte wie auf Konsole und im Journal
+        /// (§18-Parität). Die Blauprobe-Zeile nennt die Goldstelle, damit das
+        /// Harness die Pixelprobe abliest statt sie zu raten.
+        fn muster_karte(
+            gop: &mut GraphicsOutput,
+            muster: &rossjournal::muster::Muster,
+            gruppen: u32,
+        ) {
+            use alloc::vec;
+            use rossdisplay::{Flaeche, FOKUS, KOERPER, RAND, TEXT};
+            use rossjournal::muster::{
+                gruppen_name, zeile, GRUPPEN_MIN, GRUPPE_AUSFUEHRUNG, GRUPPE_KOEDER, GRUPPE_STURM,
+            };
+            const B: usize = 420;
+            const H: usize = 190;
+            let (sw, sh) = gop.current_mode_info().resolution();
+            if sw < B + 8 || sh < H + 8 {
+                uefi::println!(
+                    "Muster: Karte passt nicht auf {sw}x{sh} — sie bleibt der Serienbericht."
+                );
+                return;
+            }
+            let kx = (sw - B) / 2;
+            let ky = (sh - H) / 2;
+            let mut flaeche = Flaeche::neu(B as u32, H as u32, KOERPER);
+            flaeche.rand(0, 0, B as u32, H as u32, RAND);
+            flaeche.text(10, 8, "ANOMALIE-KARTE", FOKUS);
+            let spalten = (B - 20) / 6;
+            flaeche.text(10, 26, &einpassen(&zeile(muster), spalten), TEXT);
+            let mut y = 48usize;
+            for g in [GRUPPE_AUSFUEHRUNG, GRUPPE_STURM, GRUPPE_KOEDER] {
+                if muster.traegt(g) {
+                    let n = muster.funde_der(g);
+                    let t = if n == 1 {
+                        format!("{}: 1 Fund", gruppen_name(g))
+                    } else {
+                        format!("{}: {n} Funde", gruppen_name(g))
+                    };
+                    flaeche.text(10, y as u32, &einpassen(&t, spalten), TEXT);
+                    y += 18;
+                }
+            }
+            flaeche.text(
+                10,
+                (H - 26) as u32,
+                &einpassen(
+                    &format!("Schwelle {GRUPPEN_MIN}: {gruppen} Gruppen. Funde bleiben eigene Eintraege."),
+                    spalten,
+                ),
+                TEXT,
+            );
+            let mut puffer = vec![BltPixel::new(0, 0, 0); B * H];
+            for py in 0..H {
+                for px in 0..B {
+                    if let Some([r, g, b, _]) = flaeche.pixel(px as u32, py as u32) {
+                        puffer[py * B + px] = BltPixel::new(r, g, b);
+                    }
+                }
+            }
+            let (bx, by) = (kx + 10, ky + 8);
+            uefi::println!(
+                "Muster: Karte gemalt — {B}x{H} bei ({kx},{ky}), Blauprobe FOKUS bei ({bx},{by})."
+            );
+            if gop
+                .blt(BltOp::BufferToVideo {
+                    buffer: &puffer,
+                    src: BltRegion::Full,
+                    dest: (kx, ky),
+                    dims: (B, H),
+                })
+                .is_err()
+            {
+                uefi::println!("Muster: Karte gemalt, GOP wies den Blt ab — benannt.");
+            }
         }
     }
 
