@@ -369,9 +369,11 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   QEMU-Beweis `scripts/muster-qemu.sh`: eine Karte, eigene Einträge, Rechner
   bedienbar, keine Sperre. → [`docs/34`](34-m16-ransomware-abwehr.md).
 - **M17 — Geräte-Grundlage: PCI-/ACPI-Enumeration + Treiber-Bindung (M10-1/2)**
-  *(M17-0 ✅ 2026-12-29 — Fundament-Crate `rossinventar`: prüfsummengeprüfte
-  ACPI-Schau, grenzgeprüfter PCI-Konfigraum, Treiber-Bindung nach Vendor/Device/
-  Class als Tafel — 37 Host-Prüfungen, kein `unsafe`; M17-1/2 geplant)*:
+  *(M17-0/1 ✅ 2026-12-29 — Fundament-Crate `rossinventar` (42 Host-Prüfungen, kein
+  `unsafe`) plus Kernel-Naht: ACPI-Schau über die UEFI-Config-Tafeln (XSDT **und**
+  RSDT-Pfad, prüfsummengeprüft, 0 Absagen), PciIo-Walk ohne Verwurf, Klassen-Bindung
+  als Tafel; QEMU-Beweis `scripts/gervat-qemu.sh`: 11 Geräte, 9 gebunden, VGA (03/00)
+  bewusst ungebunden; M17-2 geplant)*:
   prüfsummengeprüfte ACPI-/PCI-Enumeration, Bindung nach Vendor/Device/Class,
   Gerätetausch-Beweis; alles in **QEMU (q35)** abnehmbar. → [`docs/35`](35-m17-geraete-enumeration.md).
 - **M18 — Echte Block-/Eingabegeräte: AHCI + USB-HID (M10-3/4)** *(geplant, nach M17)*:
@@ -406,6 +408,20 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   genau diese echten PCI-Geräte bereit, also sind M10 und M11-1 im QEMU
   gültig abnehmbar; nur Vulkan-Vollbild und Blank-Metal-Boot brauchen den
   echten AMD-Rechner.
+- **Ferne Ziele — Andock-Schicht & Tausch-Modus** *(Visionsschrift 2026-12-29, nicht
+  eingeplant; Voraussetzung sind M18/M19, SMP und ein **eingefrorenes Dienst-AB**)*:
+  Die **Andock-Schicht** lässt fremde Software *in* Ross laufen, indem sie die
+  dokumentierte Linux-Syscall-Fläche in Ross-Dienste übersetzt und den Rest namentlich
+  absagt (Linuxulator-Weg; wine läuft *auf* dieser Schicht → Windows-Software ohne
+  eigenes Win32). Der **Tausch-Modus** lässt ganze Betriebssysteme *neben* Ross in
+  Hardware-Partitionen laufen — eigene Kerne je CCD/CCX (vermessen, nicht geraten),
+  Geräte direkt per IOMMU, Übergabe über `ross.api` und mitgebrachte Inbox-Treiber;
+  Erst-Szenario ist ein **selbst gebauter schlanker Windows-Arbeitsplatz** aus der
+  ISO des Nutzers (Bau-Rezept, keine fremden ISO-Bytes). Vorboten: **Blech-Korpus**
+  (Sammler-Skript auf Linux-Live-Stick; echte Firmware-Bytes füttern die
+  `rossinventar`-Host-Tests — Realitäts-Prüfung statt QEMU-Erfindungen) und
+  **Ross-Diagnose-Stick** (M17-Inventar auf echtem Blech, Report zurück auf den
+  Stick). → [`docs/40`](40-ferne-ziele-andock-tausch.md).
 
 **Meilenstein-Gate (Regel):** Nach jedem erreichten Meilenstein wird vor dem Start des
 nächsten ein ausführlicher **Sicherheits- und Bug-Check** durchgeführt: Code-Audit des
