@@ -369,7 +369,9 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   QEMU-Beweis `scripts/muster-qemu.sh`: eine Karte, eigene Einträge, Rechner
   bedienbar, keine Sperre. → [`docs/34`](34-m16-ransomware-abwehr.md).
 - **M17 — Geräte-Grundlage: PCI-/ACPI-Enumeration + Treiber-Bindung (M10-1/2)**
-  *(geplant — entkoppelt die QEMU-abnehmbare Hälfte der V2-Spur vom echten Blech)*:
+  *(M17-0 ✅ 2026-12-29 — Fundament-Crate `rossinventar`: prüfsummengeprüfte
+  ACPI-Schau, grenzgeprüfter PCI-Konfigraum, Treiber-Bindung nach Vendor/Device/
+  Class als Tafel — 37 Host-Prüfungen, kein `unsafe`; M17-1/2 geplant)*:
   prüfsummengeprüfte ACPI-/PCI-Enumeration, Bindung nach Vendor/Device/Class,
   Gerätetausch-Beweis; alles in **QEMU (q35)** abnehmbar. → [`docs/35`](35-m17-geraete-enumeration.md).
 - **M18 — Echte Block-/Eingabegeräte: AHCI + USB-HID (M10-3/4)** *(geplant, nach M17)*:

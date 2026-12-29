@@ -184,6 +184,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rossinventar"
+version = "0.0.0"
+
+[[package]]
 name = "rossjournal"
 version = "0.0.0"
 dependencies = [

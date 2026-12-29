@@ -32,8 +32,46 @@ abnehmbar, ohne dass ein echtes Blech nötig wäre. Die geparkten Hardware-Punkt
 
 | Paket | Inhalt | Abnahme | Stand |
 |---|---|---|---|
+| **M17-0** · **Fundament-Crate `rossinventar`** | Reine no_std-Logik ohne I/O: `akpi` (RSDP-/Tafelkopf-Prüfung: Grenze → Kennung → Länge → Prüfsumme, benannter `Grund` bei jedem Fehlweg), `pci` (Konfigraum-Scheibe: Kopf, BAR-Plan inkl. 64-Bit-Partner, BAR-Deutung, Capability-Kette mit Kappe), `bindung` (Treiber-Tafel nach Vendor/Device/Class, erste Zeile gewinnt; `Karte`/`Inventar` mit Reportzeilen) | Host: 37 Prüfungen — kaputte Prüfsumme/abgeschnittene Tafel/falsche Kennung ⇒ benannte Absage, kein Panic; Selbstbezug und Riesenketten in Capability-Ketten verkürzt die Kappe; kein `unsafe`, keine Fremd-Crate | ✅ 2026-12-29 |
 | **M17-1** · **ACPI- + PCI-Enumeration (M10-1)** | ACPI-Tabellen parsen (Grenzen/Prüfsummen geprüft), PCI-Bus-Walk, Geräte nach Class/ID; Inventar-Report auf Seriellog + Konsole | QEMU (q35): Inventar listet nachweislich die q35-Geräte (host bridge, `ich9-ahci`, `ich9 usb`, `intel-hda`, `e1000`, secondary-vga); fehlerhafte Checksumme/abgeschnittene Tabelle ⇒ fail-closed, kein Panic | ⏳ |
 | **M17-2** · **Treiber-Bindung nach IDs (M10-2)** | Treiber registrieren (Vendor/Device/Class), binden zur Bootzeit; **Gerätetausch-Beweis**: identischer Code bindet anderes Gerät | QEMU: ein als `if=virtio` und einmal als echtes PCI-Gerät angebotenes Gerät wird von **derselben** Bindung erkannt; Test vertauscht Geräte und erwartet dieselbe Zuordnung | ⏳ |
+
+## M17-0 — das Fundament-Crate `rossinventar` (geliefert 2026-12-29)
+
+Das Crate ist **bewusst IO-frei**: es sieht ACPI-Tafeln und Konfigräume nur als
+Byte-Scheiben, die die Kernel-Naht (M17-1) vorliest. Damit liegen alle
+§13-Entscheidungen, die das Inventar betreffen, hinter Host-Prüfungen:
+
+* **Tor 1 (Prüfsummen fail-closed):** `akpi::tafelkopf` und `akpi::rsdp`
+  prüfen Grenze → Kennung → Länge → Quersumme, in genau dieser Reihenfolge;
+  jede Verletzung ergibt einen benannten `akpi::Grund`
+  (`ScheibeZuKurz`, `KennungFremd`, `LaengeUnstimmig`, `PruefsummeFehlt`,
+  `EintragsRiss`, `EintragNull`, `EintragSuechtig`) und ein leeres Ergebnis.
+  Die XSDT-Einträge werden **nur nach bestander Kopf-Prüfung** gedeutet.
+* **Tor 2 (grenzgeprüft):** jede Adressarithmetik in `pci` ist `checked_*`
+  oder Scheiben-grenzengeprüft; die Capability-Kette hat äußere Kappe (40)
+  und bricht bei Selbstbezug, Ausreißer und Kennung 0; 64-Bit-BARs verbrauchen
+  ihren Partner-Slot im Plan nie einzeln.
+* **Tor 3:** kein `unsafe` im ganzen Crate, keine Fremd-Abhängigkeit.
+* **Tor 4 (Daten, kein Code):** `Inventar` zählt, benennt und formatiert nur;
+  kein Fund löst hier Ausführung aus.
+* **Grundlage für Tor 5 (Tauschbeweis):** `bindung::treiber_tafel()` bindet
+  **nach Klassen, nicht nach Vendor-Sonderwegen**; die Prüfung
+  `tauschbeweis_dieselbe_zeile_fuer_beide_netze` hält fest, dass e1000
+  (8086:100E) und virtio-net (1AF4:1041) von derselben Zeile `netz` getroffen
+  werden. VGA (03h/00h) bleibt Absicht **ohne** Bindung — der GOP-Kopf gehört
+  der Firmware (M5-1-Lehre); Ross' Bildwerk ist 03h/80h.
+
+Benennung der Bindungen (Report, ASCII): `nvme`, `ahci`, `masse`, `netz`,
+`bildwerk`, `ton`, `usb`, `bruecke`. Reportzeile je Gerät:
+`  bb:gg.f hhhh:pppp <Klassenname> — Treiber 'x' [mem32 0x…+…, io 0x…+…]`,
+darunter die Zusammenfassung `Inventar: n Geraete, m gebunden — …`.
+
+**Weiter mit M17-1:** die Naht im Kernel — ACPI über die UEFI-Config-Tafeln
+(RSDP im `ACPI_20_TABLE_GUID`), PCI-Walk über EFI-PciIo (bestehende
+`PciIo`-Roh-Bindung in `mod nvme` verallgemeinern), Report auf Seriellog und
+Konsole; QEMU-Harness `scripts/gervat-qemu.sh` mit erzwungenem Gerätebestand
+(`-device ich9-usb-ehci1`, `-device secondary-vga`, e1000, nvme).
 
 ## Bezug zu Bestand und Toren
 

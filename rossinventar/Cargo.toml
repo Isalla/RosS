@@ -1,0 +1,12 @@
+[package]
+name = "rossinventar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ross' Geräte-Grundlage (M17-0, docs/35): prüfsummengeprüfte ACPI-Tafel-Schau, grenzgeprüfter PCI-Konfigkraum und Treiber-Bindung nach Vendor/Device/Class — reine no_std-Logik ohne I/O, host-geprüft, kein unsafe."
+
+[lib]
+name = "rossinventar"
+path = "src/lib.rs"
+
+[dependencies]
