@@ -34,7 +34,7 @@ abnehmbar, ohne dass ein echtes Blech nötig wäre. Die geparkten Hardware-Punkt
 |---|---|---|---|
 | **M17-0** · **Fundament-Crate `rossinventar`** | Reine no_std-Logik ohne I/O: `akpi` (RSDP-/Tafelkopf-Prüfung: Grenze → Kennung → Länge → Prüfsumme, benannter `Grund` bei jedem Fehlweg), `pci` (Konfigraum-Scheibe: Kopf, BAR-Plan inkl. 64-Bit-Partner, BAR-Deutung, Capability-Kette mit Kappe), `bindung` (Treiber-Tafel nach Vendor/Device/Class, erste Zeile gewinnt; `Karte`/`Inventar` mit Reportzeilen) | Host: 37 Prüfungen — kaputte Prüfsumme/abgeschnittene Tafel/falsche Kennung ⇒ benannte Absage, kein Panic; Selbstbezug und Riesenketten in Capability-Ketten verkürzt die Kappe; kein `unsafe`, keine Fremd-Crate | ✅ 2026-12-29 |
 | **M17-1** · **ACPI- + PCI-Enumeration (M10-1)** | ACPI-Tabellen parsen (Grenzen/Prüfsummen geprüft), PCI-Bus-Walk, Geräte nach Class/ID; Inventar-Report auf Seriellog + Konsole | QEMU (q35): Inventar listet nachweislich die q35-Geräte (host bridge, `ich9-ahci`, `ich9 usb`, `intel-hda`, `e1000`, secondary-vga); fehlerhafte Checksumme/abgeschnittene Tabelle ⇒ fail-closed, kein Panic | ✅ 2026-12-29 |
-| **M17-2** · **Treiber-Bindung nach IDs (M10-2)** | Treiber registrieren (Vendor/Device/Class), binden zur Bootzeit; **Gerätetausch-Beweis**: identischer Code bindet anderes Gerät | QEMU: ein als `if=virtio` und einmal als echtes PCI-Gerät angebotenes Gerät wird von **derselben** Bindung erkannt; Test vertauscht Geräte und erwartet dieselbe Zuordnung | ⏳ |
+| **M17-2** · **Treiber-Bindung nach IDs (M10-2)** | Treiber registrieren (Vendor/Device/Class), binden zur Bootzeit; **Gerätetausch-Beweis**: identischer Code bindet anderes Gerät | QEMU: ein als `if=virtio` und einmal als echtes PCI-Gerät angebotenes Gerät wird von **derselben** Bindung erkannt; Test vertauscht Geräte und erwartet dieselbe Zuordnung | ✅ 2026-12-30 |
 
 ## M17-0 — das Fundament-Crate `rossinventar` (geliefert 2026-12-29)
 
@@ -97,6 +97,52 @@ gedeutet wird ausschließlich im Crate (seit ihr: **42** Host-Prüfungen):
 
 **Weiter mit M17-2:** Bootzeit-Bindung im Treiber-Registry + **Gerätetausch-Beweis**
 in QEMU (derselbe Bindungscode auf e1000 ↔ virtio-net, Geräte vertauscht).
+
+## M17-2 — Fähigkeits-Registry + Gerätetausch-Beweis (geliefert 2026-12-30)
+
+M17-2 trennt zwei Fragen, die vorher an neun Stellen als eine galten: **Bindung**
+(wem gehört ein Gerät nach Klasse — `treiber_tafel`) und **Fähigkeit** (kann der
+*gebaute* Treiber-Code das konkrete Blech antreiben — neu `faehigkeits_tafel` mit
+`kann_treiben(treiber, kopf)`). Die Bindung bleibt wohlwollend (sie meldet das
+Gerät), die Fähigkeit entscheidet hart (sie lässt nur gebauten Code an
+Register-Griffe):
+
+* **Fähigkeits-Zeilen (nur was erwiesen ist):** `nvme` = Klasse 01h/08h/Progif 02h
+  und `ton` = 04h/03h/00h — beide herstellerspezifikationsgetrieben, vendor-blind;
+  `netz` = **allein** `8086:100E` (Ross' Netz-Code ist e1000-Erkenntnis) und
+  `bildwerk` = `1234:1111`. Wer keine eigene Zeile hat (`bruecke`, `ahci`, `usb`,
+  `masse`), kann auch nichts antreiben: `kann_treiben` ist nie ein Blindgriff.
+* **Die Bootsentscheidung liegt ab:** der Walk leakt das Inventar wie das Journal
+  (`BESTAND`), `inventar::angesprochen(treiber, schacht)` antwortet mit `Bescheid`
+  (`Anmelden`/`AndererTreiber`/`KeinTreiber`/`OhneHand`/`NichtImInventar`/
+  `KeinInventar`), `schleusse()` destilliert daraus den `Durchlass`
+  (`Los`/`Still`/`Absage(Text)`) für jede Treiber-Schleife. Fail-closed: ohne
+  aufgenommenes Inventar fährt **kein** Treiber — die `KeinInventar`-Absage nennt
+  ihren Namen. Die neun `ist_*`-Filterstellen sind alle umgestellt;
+  `ist_nvme`/`ist_hda`/`ist_netz`/`ist_bildwerk` und die `KLASSE_*`-Konstanten sind
+  **entfernt** — kein Treiber deutet mehr selbst am Konfigraum (§17).
+* **Gerätetausch-Beweis `scripts/tausch-qemu.sh`:** zwei q35-Boots mit vertauschten
+  Slots — e1000 und `virtio-net-pci` wandern von `03↔08`. Behauptet und asserts:
+  beide Netze binden in **beiden** Lagen als `'netz'` (dieselbe Bindung, Klasse
+  entscheidet), der e1000 fährt in beiden Läufen seinen eigenen Treiber, für
+  virtio-net steht die Fähigkeits-Absage **benannt** im Log, und kein Treiber-Griff
+  gilt ihr (eine `Netz (1af4`-Zeile wäre der Blindgriff — sie darf nicht
+  erscheinen); die Zuordnungs-Menge Kennung→Treiber ist über beide Läufe
+  **identisch**, Boot jeweils durch bis zum Journal-Report ohne `[PANIC]`. QEMU-
+  Lehre aus dem ersten Lauf: virtio-net zeigt zur Bootzeit `1AF4:1000`
+  (transitional), nicht `1041` — gemessen statt gedeutet, das Harness nennt die
+  Ist-Kennung. Jeder Boot darf einmal anlaufen (ein vereinzeltes Verhungern der
+  Umwelt ist kein Gegenbeweis; ein echter Rückschlag scheitert zweimal).
+* **Regression:** `gervat-qemu.sh` bleibt GRÜN (11 Geräte, 9 gebunden — ohne
+  virtio-Anteil unverändert), Inventar-Report und Bindungstafel sind unangetastet.
+
+**Host und Werk:** Crate `rossinventar` jetzt **46** Prüfungen (neu: Tauschbeweis
+„Bindung trifft beide, Fähigkeit scheidet", klassengetriebene nvme/ton-Fähigkeit,
+fremder Treibername ohne Fähigkeit, `karte_am` als Bootzeit-Entscheidung);
+Workspace **809** Tests grün; UEFI-Build + `clippy -D warnings` + `fmt` sauber.
+
+**Weiter mit M18:** AHCI/USB-HID auf dem Inventar — erste Geräte, deren I/O über
+die bloße Bindung hinausgeht.
 
 ## Bezug zu Bestand und Toren
 

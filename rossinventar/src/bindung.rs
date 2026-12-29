@@ -13,6 +13,14 @@
 //! immer — einem Ergebnis: gebundener Treibername **oder** benannter Absage-Grund
 //! (S-3). Der Report (`zeilen`, `zusammenfassung`) ist reine Ausgabe, kein Code
 //! (§13-Tor 4).
+//!
+//! M17-2 trennt zwei Fragen, die bis dahin als eine galten: **Bindung**
+//! ([`treiber_tafel`], wem ein Gerät nach Klasse gehört) und **Fähigkeit**
+//! ([`faehigkeits_tafel`], ob der gebaute Treiber-Code das konkrete Blech kann).
+//! Der Gerätetausch-Beweis lebt von dieser Trennung: dieselbe Klassen-Zeile
+//! `netz (02h/00h)` erkennt e1000 wie virtio-net, doch nur der e1000 hat eine
+//! Fähigkeits-Zeile — für virtio-net bleibt eine **benannte Absage** (S-3),
+//! nie ein Blindgriff in fremde Register.
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -96,6 +104,20 @@ impl TreiberKap {
         }
     }
 
+    /// Bindung auf volle Klassenangabe (Basis + Unterklasse + Progif) — für
+    /// Fähigkeits-Zeilen, die exakt nehmen, was der gebaute Code erwiesen hat.
+    #[must_use]
+    pub fn nach_progif(treiber: &'static str, basis: u8, unter: u8, progif: u8) -> Self {
+        TreiberKap {
+            treiber,
+            hersteller: None,
+            produkt: None,
+            basis: Some(basis),
+            unter: Some(unter),
+            progif: Some(progif),
+        }
+    }
+
     /// Past die Zeile auf diesen Kopf? Nur gesetzte Felder zählen.
     #[must_use]
     pub fn passt(&self, kopf: &Kopf) -> bool {
@@ -134,6 +156,43 @@ pub fn binden(kopf: &Kopf, tafel: &[TreiberKap]) -> Option<&'static str> {
         .iter()
         .find(|kap| kap.passt(kopf))
         .map(|kap| kap.treiber)
+}
+
+/// Die **Fähigkeits-Tafel** (M17-2): welche Kennungen der tatsächlich gebaute
+/// Ross-Treiber anzusteuern vermag. Bindung sagt, **wem** ein Gerät gehört
+/// (Zuständigkeit nach Klasse); Fähigkeit sagt, ob die Umsetzung dieses
+/// Treibers das konkrete Blech schon kann. Beide Fragen trennen ist der
+/// Kern des Gerätetausch-Beweises: die `netz`-Bindung (02h/00h) trifft e1000
+/// und virtio-net gleich, Ross' Netz-Treiber aber spricht e1000-Register —
+/// virtio-net bleibt eine **benannte Absage**, kein Blindgriff.
+///
+/// Der Bestand ist ehrlich abgeleitet: jede Zeile nennt, was in QEMU oder auf
+/// echtem Blech erwiesen fährt. Wächst ein Treiber (z. B. ein zweiter
+/// Netzwerk-Code für virtio), wächst hier eine Zeile — nie umgekehrt.
+#[must_use]
+pub fn faehigkeits_tafel() -> Vec<TreiberKap> {
+    vec![
+        // NVMe ist klassengetrieben (MMIO, Progif 02h = PCI Memory Block);
+        // Ross' Code fährt damit herstellerunabhängig.
+        TreiberKap::nach_progif("nvme", 0x01, 0x08, 0x02),
+        // HD Audio likewise klassengetrieben (04h/03h/00h).
+        TreiberKap::nach_progif("ton", 0x04, 0x03, 0x00),
+        // Ross' Netz-Treiber spricht e1000-Register — nur dieser Chip ist
+        // erwiesen. Andere 02h/00h-Geräte (virtio-net 1AF4:1000 …) binden
+        // zwar als `netz`, bleiben aber ohne Treiber-Hand.
+        TreiberKap::nach_ids("netz", 0x8086, 0x100E),
+        // Bildwerk-Ausgang: QEMU `secondary-vga`/`bochs-display` 1234:1111.
+        TreiberKap::nach_ids("bildwerk", 0x1234, 0x1111),
+    ]
+}
+
+/// Kann der gebaute Code für `treiber` dieses Gerät antreiben? Nur Zeilen mit
+/// demselben Treibernetnamen zählen; wie bei der Bindung gilt AND-Semantik.
+#[must_use]
+pub fn kann_treiben(treiber: &str, kopf: &Kopf) -> bool {
+    faehigkeits_tafel()
+        .iter()
+        .any(|kap| kap.treiber == treiber && kap.passt(kopf))
 }
 
 /// ASCII-Name einer Klasse für Report und Seriellog (nie Umlaute, kein Deuten
@@ -250,6 +309,14 @@ impl Inventar {
     #[must_use]
     pub fn karten(&self) -> &[Karte] {
         &self.karten
+    }
+
+    /// Die Karte an einem Ort — die **Bootzeit-Entscheidung**, die Treiber
+    /// abfragen (M17-2): Bindung und Kopf hängen an ihr. `None` heißt:
+    /// dieses Gerät hat die Aufnahme nicht gesehen.
+    #[must_use]
+    pub fn karte_am(&self, ort: Ort) -> Option<&Karte> {
+        self.karten.iter().find(|k| k.ort == ort)
     }
 
     /// Nimmt ein gelesenes Gerät auf und **bindet es sofort** gegen die Tafel:
@@ -387,7 +454,7 @@ mod prüfe {
             Some("netz-e1000")
         );
         assert_eq!(
-            binden(&kopf(0x1AF4, 0x1041, 0x020000), &tafel),
+            binden(&kopf(0x1AF4, 0x1000, 0x020000), &tafel),
             Some("netz")
         );
         // Umgekehrt: ohne ID-Zeile erwischt die Klassenzeile beide.
@@ -402,7 +469,7 @@ mod prüfe {
         // M17-2-Kern: die Standard-Tafel bindet e1000 und virtio-net gleich.
         let tafel = treiber_tafel();
         let e1000 = binden(&kopf(0x8086, 0x100E, 0x020000), &tafel);
-        let virtio = binden(&kopf(0x1AF4, 0x1041, 0x020000), &tafel);
+        let virtio = binden(&kopf(0x1AF4, 0x1000, 0x020000), &tafel);
         assert_eq!(e1000, Some("netz"));
         assert_eq!(
             virtio, e1000,
@@ -594,6 +661,57 @@ mod prüfe {
         assert_eq!(
             inventar.zusammenfassung(),
             "Inventar: 0 Geraete, 0 gebunden — ohne Bindung"
+        );
+    }
+
+    #[test]
+    fn tauschbeweis_bindung_und_faehigkeit_trennen_sich() {
+        // M17-2-Kern: dieselbe Bindung trifft beide Netze, die Fähigkeit
+        // unterscheidet — e1000 darf angefasst werden, virtio-net nicht.
+        let tafel = treiber_tafel();
+        let e1000 = kopf(0x8086, 0x100E, 0x020000);
+        let virtio = kopf(0x1AF4, 0x1000, 0x020000);
+        assert_eq!(binden(&e1000, &tafel), Some("netz"));
+        assert_eq!(binden(&virtio, &tafel), Some("netz"));
+        assert!(kann_treiben("netz", &e1000), "e1000 fährt Ross' Netz-Code");
+        assert!(
+            !kann_treiben("netz", &virtio),
+            "Gerätetausch: virtio-net bindet, bleibt aber ohne Treiber-Hand"
+        );
+    }
+
+    #[test]
+    fn faehigkeit_nvme_und_ton_sind_klassengetrieben() {
+        // NVMe/HDA herstellerunabhängig: fremde Vendor:Device, gleiche Klasse.
+        assert!(kann_treiben("nvme", &kopf(0x144D, 0xA808, 0x010802)));
+        assert!(kann_treiben("ton", &kopf(0x10DE, 0x0001, 0x040300)));
+        // Falsche Klasse => keine Fähigkeit, trotz gleichen Namens.
+        assert!(!kann_treiben("nvme", &kopf(0x144D, 0xA808, 0x010601)));
+    }
+
+    #[test]
+    fn fremder_treibername_hat_keine_faehigkeit() {
+        // Ein Treiber ohne eigene Fähigkeits-Zeile (z. B. bruecke/masse) kann
+        // nichts antreiben — kann_treiben ist nie ein Blindgriff.
+        assert!(!kann_treiben("bruecke", &kopf(0x8086, 0x29C0, 0x060000)));
+        assert!(!kann_treiben("masse", &kopf(0x8086, 0x2926, 0x01018A)));
+    }
+
+    #[test]
+    fn karte_am_liefert_die_bootzeit_entcheidung() {
+        let tafel = treiber_tafel();
+        let mut inventar = Inventar::neu();
+        inventar.aufnehme(
+            ort(0, 3, 0),
+            kopf(0x8086, 0x100E, 0x020000),
+            Vec::new(),
+            &tafel,
+        );
+        let fund = inventar.karte_am(ort(0, 3, 0)).expect("Karte am Ort");
+        assert_eq!(fund.treiber, Some("netz"));
+        assert!(
+            inventar.karte_am(ort(0, 9, 0)).is_none(),
+            "fremder Ort bleibt leer"
         );
     }
 }

@@ -544,9 +544,11 @@ mod efi {
         // Boot mit dem Stand des letzten Boot füllen (siehe nvme_suche).
         journal::einrichten();
 
-        // M17-1 (docs/35): Geraete-Schau vor dem ersten Treiber — Inventar
+        // M17 (docs/35): Geraete-Schau vor dem ersten Treiber — Inventar
         // zuerst, Verhalten spaeter. Der Report geht auf Konsole und
-        // Seriellog; hier wird kein einziges Gerat angefasst.
+        // Seriellog; die Aufnahme legt die Bootsentscheidung ab, von der an
+        // alle Treiber fragen (M17-2) — keiner deutet mehr selbst Klasse
+        // oder Kennung.
         inventar::aufnahme(&st);
 
         // Feuerprobe des Modul-Mechanismus auf diesem Target (dieselbe
@@ -2114,7 +2116,15 @@ mod efi {
                 }) else {
                     continue;
                 };
-                if !protokoll.ist_hda() || !protokoll.einschalten() {
+                match super::inventar::schleusse("ton", &protokoll) {
+                    super::inventar::Durchlass::Los => {}
+                    super::inventar::Durchlass::Absage(grund) => {
+                        uefi::println!("Gast-Ton: {grund}");
+                        continue;
+                    }
+                    super::inventar::Durchlass::Still => continue,
+                }
+                if !protokoll.einschalten() {
                     continue;
                 }
                 let mut steuer = match rosshda::treiber::Steuerwerk::anschalten(
@@ -4002,17 +4012,10 @@ mod efi {
         const EIN_SCHALTEN: u64 = 0x0100 | 0x0200 | 0x0400;
         /// EfiPciIoAttributeOperationEnable.
         const OP_ENABLE: u32 = 2;
-        /// NVMe-Controller: Klasse 01h, Subklasse 08h, Progif 02h (MMIO).
-        const KLASSE_NVME: u32 = 0x0001_0802;
-        /// HDA-Audio-Controller: Klasse 04h, Subklasse 03h, Progif 00h.
-        const KLASSE_HDA: u32 = 0x0004_0300;
-        /// Ethernet-Controller: Basisklasse 02h (Netz) — M2-15.
-        const KLASSE_NETZ: u32 = 0x0002_0000;
-        /// Bildwerk ohne VGA-Bios (Klasse 03h, Subklasse 80h) — M5-1:
-        /// genau dieser Kopf ist Ross' zweiter Ausgang. Der erste
-        /// (0300, VGA) haelt still zur GOP der Firmware und wird nicht
-        /// angefasst.
-        const KLASSE_BILDWERK: u32 = 0x0003_8000;
+        // M17-2: die Klassen-Konstanten (NVMe, HDA, Netz, Bildwerk) sind
+        // weg — kein Treiber deutet mehr selbst am Konfigraum. Zuständig
+        // ist allein das Inventar: Bindung in `treiber_tafel`, Fähigkeit
+        // in `faehigkeits_tafel`; die Naht fragt `inventar::schleusse`.
 
         impl PciIo {
             fn ptr(&self) -> *mut PciIo {
@@ -4032,38 +4035,11 @@ mod efi {
                 (status == Status::SUCCESS).then_some(wert)
             }
 
-            /// Klassen-Kennung: nur Klasse/Subklasse/Progif (Bits 31:8),
-            /// das Revisionsfeld bleibt aussen vor.
-            pub fn ist_nvme(&self) -> bool {
-                unsafe { self.cfg(8).is_some_and(|k| k >> 8 == KLASSE_NVME) }
-            }
-
-            /// HDA-Audio-Controller (Klasse 04.03.00) — M2-14 nutzt
-            /// dieselbe Roh-Bindung wie NVMe, nur mit mehr Breiten.
-            pub fn ist_hda(&self) -> bool {
-                unsafe { self.cfg(8).is_some_and(|k| k >> 8 == KLASSE_HDA) }
-            }
-
-            /// Ethernet-Controller (Basisklasse 02h) — M2-15. QEMUs
-            /// virtio-Uebergangsgeraete (1af4:1001 als Platte) fuehrt
-            /// Klasse 00h und laeuft hier nicht durch.
-            pub fn ist_netz(&self) -> bool {
-                unsafe { self.cfg(8).is_some_and(|k| k >> 8 == KLASSE_NETZ) }
-            }
-
             pub fn hersteller(&self) -> Option<(u16, u16)> {
                 unsafe {
                     let id = self.cfg(0)?;
                     Some((id as u16, (id >> 16) as u16))
                 }
-            }
-
-            /// Bildwerk ohne VGA-Bios (Klasse 03h Subklasse 80h, z. B.
-            /// QEMU `secondary-vga` 1234:1111) — Ross' zweiter Ausgang
-            /// (M5-1b). Der VGA-Kopf 0300 bleibt unberuehrt: die
-            /// Firmware-hat ihn schon an die GOP uebergeben.
-            pub fn ist_bildwerk(&self) -> bool {
-                unsafe { self.cfg(8).is_some_and(|k| k >> 8 == KLASSE_BILDWERK) }
             }
 
             /// Roher BAR-Wort aus dem Konfigurationsraum (Diagnose:
@@ -4565,8 +4541,13 @@ mod efi {
                 }) else {
                     continue;
                 };
-                if !protokoll.ist_nvme() {
-                    continue;
+                match super::inventar::schleusse("nvme", &protokoll) {
+                    super::inventar::Durchlass::Los => {}
+                    super::inventar::Durchlass::Absage(grund) => {
+                        uefi::println!("NVMe-Suche: {grund}");
+                        continue;
+                    }
+                    super::inventar::Durchlass::Still => continue,
                 }
                 funde += 1;
                 if !protokoll.einschalten() {
@@ -5627,10 +5608,12 @@ mod efi {
     /// und Seriellog (S-3); nichts panics (§13-Tor 1).
     mod inventar {
         use super::nvme::PciIo;
+        use alloc::boxed::Box;
+        use alloc::format;
         use alloc::string::String;
         use alloc::vec::Vec;
         use rossinventar::akpi;
-        use rossinventar::bindung::{treiber_tafel, Inventar, Ort};
+        use rossinventar::bindung::{kann_treiben, treiber_tafel, Inventar, Ort};
         use rossinventar::pci::{self, Bar, BarTyp, Kopf};
         use uefi::table::boot::{
             BootServices, OpenProtocolAttributes, OpenProtocolParams, SearchType,
@@ -5650,6 +5633,117 @@ mod efi {
         /// Tafeln bleiben weit darunter; die Kappe sichert nur gegen ein
         /// vergiftetes Längenfeld, das Deuten prüft danach trotzdem nach.
         const TAFEL_KAPPE: usize = 64 * 1024;
+
+        /// Die abgelegte Bootsentscheidung (M17-2): der Walk legt das Inventar
+        /// einmal ab, von da an fragen alle Treiber **hier** — keiner deutet
+        /// mehr selbst Klasse oder Kennung. Dieselbe Regel wie beim Journal:
+        /// ein Mal geleakt, Boot-lebig.
+        static mut BESTAND: *const Inventar = core::ptr::null();
+
+        fn bestand() -> Option<&'static Inventar> {
+            unsafe {
+                if BESTAND.is_null() {
+                    None
+                } else {
+                    Some(&*BESTAND)
+                }
+            }
+        }
+
+        /// Was die Bootsentscheidung über ein Gerät sagt, plus ob der gebaute
+        /// Code es antreiben kann — die zwei Fragen des M17-2-Tauschbeweises.
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub enum Bescheid {
+            /// Mir Binding zugeteilt **und** fähig — der Treiber darf losfahren.
+            Anmelden,
+            /// Der Ort gehört einem anderen Treiber — nicht mein Gerät.
+            AndererTreiber(&'static str),
+            /// Das Inventar nennt keinen Treiber für dieses Gerät (z. B. VGA).
+            KeinTreiber,
+            /// Als dieser Treiber gebunden, aber Ross' gebauter Code kann
+            /// diesen Chip nicht treiben — die Absage wird benannt (S-3).
+            OhneHand,
+            /// Dieser Ort steht nicht im Inventar (verworfen/Phantom-Handle).
+            NichtImInventar,
+            /// Das Inventar wurde nie aufgenommen — kein Treiber fährt los
+            /// (fail-closed, im Text benannt).
+            KeinInventar,
+        }
+
+        /// Die Treiber-Frage an die Bootsentscheidung (M17-2): hat das
+        /// Inventar `treiber` an diesen Ort gebunden **und** kann der gebaute
+        /// Code das Blech treiben? Der Treiber liest keine Klasse mehr selbst —
+        /// das Inventar ist die einzige Geräte-Wahrheit (§17: kein Deuten im
+        /// Treiber, Fragen an die Tafel).
+        #[must_use]
+        pub fn angesprochen(treiber: &'static str, schacht: &PciIo) -> Bescheid {
+            let Some(inventar) = bestand() else {
+                return Bescheid::KeinInventar;
+            };
+            let Some((bus, geraet, funktion)) = schacht.sitz() else {
+                return Bescheid::NichtImInventar;
+            };
+            let Some(karte) = inventar.karte_am(Ort {
+                bus,
+                geraet,
+                funktion,
+            }) else {
+                return Bescheid::NichtImInventar;
+            };
+            match karte.treiber {
+                Some(t) if t == treiber => {
+                    if kann_treiben(treiber, &karte.kopf) {
+                        Bescheid::Anmelden
+                    } else {
+                        Bescheid::OhneHand
+                    }
+                }
+                Some(t) => Bescheid::AndererTreiber(t),
+                None => Bescheid::KeinTreiber,
+            }
+        }
+
+        /// Was die Durchlass-Regel an der Schleuse heißt — dorthin, wo ein
+        /// Treiber ohne passende Karte nicht einfach durchfallen darf.
+        #[must_use]
+        pub enum Durchlass {
+            /// Das Inventar meldet dich an — ab in die Arbeitsschleife.
+            Los,
+            /// Nicht dein Gerät (andere Bindung, keine Bindung, nicht im
+            /// Inventar) — schweigend weitergehen; das Inventar hat jedes
+            /// solche Gerät in seinem Report für alle benannt.
+            Still,
+            /// Deine Klasse, aber ein benannter Grund, nicht loszufahren —
+            /// dieser Text gehört ins Log (S-3: kein Fehlweg schweigt).
+            Absage(String),
+        }
+
+        /// Die Schleuse für jede Treiber-Schleife: sie trennt die drei Wege
+        /// eines Handles — vorfahren, still gehen, Absage mit Namen. Ein
+        /// Treiber, der statt `Still` vorfährt, greift blind in fremde
+        /// Register; darum entscheidet hier allein die Bootsentscheidung.
+        pub fn schleusse(treiber: &'static str, schacht: &PciIo) -> Durchlass {
+            match angesprochen(treiber, schacht) {
+                Bescheid::Anmelden => Durchlass::Los,
+                Bescheid::OhneHand => {
+                    let sitz = schacht
+                        .sitz()
+                        .map(|(b, g, f)| format!("{b:02x}:{g:02x}.{f:x}"))
+                        .unwrap_or_else(|| "ortlos".into());
+                    let vid = schacht
+                        .hersteller()
+                        .map(|(v, d)| format!("{v:04x}:{d:04x}"))
+                        .unwrap_or_else(|| "unbekannt".into());
+                    Durchlass::Absage(format!(
+                        "{vid} am Ort {sitz}: als '{treiber}' gebunden, aber Ross' {treiber}-Code kann diesen Chip nicht treiben — Absage benannt."
+                    ))
+                }
+                Bescheid::KeinInventar => Durchlass::Absage(format!(
+                    "Inventar nicht aufgenommen — {treiber}-Treiber bleibt zu (fail-closed)."
+                )),
+                _ => Durchlass::Still,
+            }
+        }
 
         /// Boot-Naht: erst ACPI-Schau, dann PCI-Walk, dann der Report.
         pub fn aufnahme(st: &SystemTable<Boot>) {
@@ -5845,6 +5939,9 @@ mod efi {
                 uefi::println!("{zeile}");
             }
             uefi::println!("{}", inventar.zusammenfassung());
+            // M17-2: Die Entscheidung bleibt liegen — von nun an fragen alle
+            // Treiber dieses Inventar, keiner deutet mehr selbst am Konfigraum.
+            unsafe { BESTAND = Box::leak(Box::new(inventar)) as *const Inventar };
         }
 
         /// Den Standardkopf lesen: 16 Langworte ab 0x00 — genau die
@@ -6015,8 +6112,13 @@ mod efi {
                 }) else {
                     continue;
                 };
-                if !protokoll.ist_hda() {
-                    continue;
+                match super::inventar::schleusse("ton", &protokoll) {
+                    super::inventar::Durchlass::Los => {}
+                    super::inventar::Durchlass::Absage(grund) => {
+                        uefi::println!("Audio-Suche: {grund}");
+                        continue;
+                    }
+                    super::inventar::Durchlass::Still => continue,
                 }
                 funde += 1;
                 if !protokoll.einschalten() {
@@ -6280,7 +6382,15 @@ mod efi {
                 }) else {
                     continue;
                 };
-                if !protokoll.ist_hda() || !protokoll.einschalten() {
+                match super::inventar::schleusse("ton", &protokoll) {
+                    super::inventar::Durchlass::Los => {}
+                    super::inventar::Durchlass::Absage(grund) => {
+                        uefi::println!("Audio-Dienst: {grund}");
+                        continue;
+                    }
+                    super::inventar::Durchlass::Still => continue,
+                }
+                if !protokoll.einschalten() {
                     continue;
                 }
                 match rosshda::treiber::Steuerwerk::anschalten(UefiGeraet::neu(&protokoll, bs)) {
@@ -7052,8 +7162,13 @@ mod efi {
                 }) else {
                     continue;
                 };
-                if !protokoll.ist_hda() {
-                    continue;
+                match super::inventar::schleusse("ton", &protokoll) {
+                    super::inventar::Durchlass::Los => {}
+                    super::inventar::Durchlass::Absage(grund) => {
+                        uefi::println!("Medien: {grund}");
+                        continue;
+                    }
+                    super::inventar::Durchlass::Still => continue,
                 }
                 if !protokoll.einschalten() {
                     uefi::println!("Medien: Busmaster nicht aktivierbar — Stueck ungespielt.");
@@ -7468,8 +7583,13 @@ mod efi {
                 }) else {
                     continue;
                 };
-                if !protokoll.ist_netz() {
-                    continue;
+                match super::inventar::schleusse("netz", &protokoll) {
+                    super::inventar::Durchlass::Los => {}
+                    super::inventar::Durchlass::Absage(grund) => {
+                        uefi::println!("Netz-Suche: {grund}");
+                        continue;
+                    }
+                    super::inventar::Durchlass::Still => continue,
                 }
                 funde += 1;
                 if !protokoll.einschalten() {
@@ -7684,7 +7804,15 @@ mod efi {
                 }) else {
                     continue;
                 };
-                if !protokoll.ist_netz() || !protokoll.einschalten() {
+                match super::inventar::schleusse("netz", &protokoll) {
+                    super::inventar::Durchlass::Los => {}
+                    super::inventar::Durchlass::Absage(grund) => {
+                        uefi::println!("KI-Dienst: {grund}");
+                        continue;
+                    }
+                    super::inventar::Durchlass::Still => continue,
+                }
+                if !protokoll.einschalten() {
                     continue;
                 }
                 let vid = protokoll
@@ -8282,7 +8410,15 @@ mod efi {
                 }) else {
                     continue;
                 };
-                if !protokoll.ist_netz() || !protokoll.einschalten() {
+                match super::inventar::schleusse("netz", &protokoll) {
+                    super::inventar::Durchlass::Los => {}
+                    super::inventar::Durchlass::Absage(grund) => {
+                        uefi::println!("Cloud: {grund}");
+                        continue;
+                    }
+                    super::inventar::Durchlass::Still => continue,
+                }
+                if !protokoll.einschalten() {
                     continue;
                 }
                 let vid = protokoll
@@ -8556,10 +8692,13 @@ mod efi {
                 }) else {
                     continue;
                 };
-                if !protokoll.ist_bildwerk()
-                    || protokoll.hersteller() != Some((PCI_ANBIETER, PCI_BILDWERK))
-                {
-                    continue;
+                match super::inventar::schleusse("bildwerk", &protokoll) {
+                    super::inventar::Durchlass::Los => {}
+                    super::inventar::Durchlass::Absage(grund) => {
+                        uefi::println!("Bild: {grund}");
+                        continue;
+                    }
+                    super::inventar::Durchlass::Still => continue,
                 }
                 funde += 1;
                 if !protokoll.einschalten() {

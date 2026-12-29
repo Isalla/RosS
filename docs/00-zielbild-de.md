@@ -369,11 +369,17 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   QEMU-Beweis `scripts/muster-qemu.sh`: eine Karte, eigene Einträge, Rechner
   bedienbar, keine Sperre. → [`docs/34`](34-m16-ransomware-abwehr.md).
 - **M17 — Geräte-Grundlage: PCI-/ACPI-Enumeration + Treiber-Bindung (M10-1/2)**
-  *(M17-0/1 ✅ 2026-12-29 — Fundament-Crate `rossinventar` (42 Host-Prüfungen, kein
-  `unsafe`) plus Kernel-Naht: ACPI-Schau über die UEFI-Config-Tafeln (XSDT **und**
+  *(M17-0/1/2 ✅ — M17-0/1 2026-12-29: Fundament-Crate `rossinventar` (kein `unsafe`)
+  plus Kernel-Naht: ACPI-Schau über die UEFI-Config-Tafeln (XSDT **und**
   RSDT-Pfad, prüfsummengeprüft, 0 Absagen), PciIo-Walk ohne Verwurf, Klassen-Bindung
   als Tafel; QEMU-Beweis `scripts/gervat-qemu.sh`: 11 Geräte, 9 gebunden, VGA (03/00)
-  bewusst ungebunden; M17-2 geplant)*:
+  bewusst ungebunden. M17-2 2026-12-30: Bindung und **Fähigkeit** getrennt
+  (`faehigkeits_tafel`/`kann_treiben`), alle neun `ist_*`-Filterstellen fragen jetzt
+  die abgelegte Bootsentscheidung (`schleusse`/`Durchlass`, fail-closed ohne Inventar),
+  die `KLASSE_*`-Konstanten sind weg; QEMU-Tauschbeweis `scripts/tausch-qemu.sh`:
+  e1000 und virtio-net binden in vertauschten Slots identisch als `netz`, gefahren
+  wird nur der e1000, für virtio-net steht die Absage benannt im Log, die
+  Zuordnung ist über beide Läufe identisch; Crate 46 Prüfungen, Workspace 809 Tests)*:
   prüfsummengeprüfte ACPI-/PCI-Enumeration, Bindung nach Vendor/Device/Class,
   Gerätetausch-Beweis; alles in **QEMU (q35)** abnehmbar. → [`docs/35`](35-m17-geraete-enumeration.md).
 - **M18 — Echte Block-/Eingabegeräte: AHCI + USB-HID (M10-3/4)** *(geplant, nach M17)*:
