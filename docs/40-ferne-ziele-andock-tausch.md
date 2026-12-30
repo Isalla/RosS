@@ -210,6 +210,17 @@ Ablage der Sammlungen: `.share/referenz/blech/<rechner>/`. Der Windows-only-Umwe
 (`GetSystemFirmwareTable` — ACPI ja, rohe Konfigräume nein) wurde erwogen und **nicht**
 gewählt: der Linux-Weg liefert in einem Lauf alles, und die Platte wird nicht angefasst.
 
+> **Status 2026-12-30 — erster Korpus eingetroffen:** **`wz`** (Build-Gast-Wirt,
+> i3-N305/Alder-Lake-N, Debian 13 + PVE-Kernel, UEFI): Ablage
+> `.share/ross/blech-sammler/blech-wz-20261230-0529/` — **DMAR vorhanden**
+> (IOMMU-Anlage für Durchreichung und M19), **82599ES `0x8086:0x10FB` rev 01**
+> (zwei SFP+-Ports, je BAR0 128 KiB MMIO — Gerät von `docs/41`), I226-V
+> `0x125C` (×2), Wi-Fi `0x272B`, NVMe-Controller MAXIO MAP1202 `0x1E4B:0x1202`
+> rev 01 (Datenträger „GIGASTONE PCIe SSD GEN3“);
+> `fehlwege.txt` leer, `SHA256SUMS` deckt jeden Posten. Weitere Maschinen
+> folgen. Die Korpus-Prüfungen von `rossinventar` gegen diese echten Bytes
+> stehen noch aus — das ist der erste Auftrag dieser Stufe.
+
 **Maschinen-Rollen (Arbeitsteilung):**
 
 | Maschine | Rolle |

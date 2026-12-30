@@ -382,13 +382,24 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   Zuordnung ist über beide Läufe identisch; Crate 46 Prüfungen, Workspace 809 Tests)*:
   prüfsummengeprüfte ACPI-/PCI-Enumeration, Bindung nach Vendor/Device/Class,
   Gerätetausch-Beweis; alles in **QEMU (q35)** abnehmbar. → [`docs/35`](35-m17-geraete-enumeration.md).
-- **M18 — Echte Block-/Eingabegeräte: AHCI + USB-HID (M10-3/4)** *(geplant, nach M17)*:
+- **M18 — Echte Block-/Eingabegeräte: AHCI + USB-HID (M10-3/4)** *(Erstdurchgang
+  2026-12-30früh verloren: ein System-Rückfall auf den Stand `11ee62b` (M17-2)
+  hat Arbeit, Commits und Harness von M18-1 (AHCI) und M18-2 (USB-HID) auf
+  dieser Maschine ausgelöscht; sie waren nie auf GitHub — Neuaufbau offen,
+  alle Design-Entscheidungen sind dokumentiert)*:
   pollender `ich9-ahci`-Zugriff mit **Hash-Identitäts-Beweis** gegen den virtio-Pfad,
   USB-Tastatur über `qemu-xhci`; QEMU-abnehmbar. → [`docs/36`](36-m18-echte-block-eingabe.md).
 - **M19 — Anzeige-Laufzeit + IOMMU + echter Klang (M10-5/6 + M11-1)** *(geplant, nach M18)*:
   Anzeige per PCI-BAR zur Laufzeit, DMA-Isolation-Nachweis via `intel-iommu`,
   echtes `intel-hda`-Backend am selben `rossaudio`-Mixer; danach bleibt nur echtes
   Blech (Vulkan-Vollbild, Blank-Metal, AMD-V/M9) geparkt. → [`docs/37`](37-m19-anzeige-iommu-klang.md).
+- **M22 — Glasfaser: 82599ES (ixgbe) per VFIO-Durchreichung** *(geöffnet
+  2026-12-30, Auftrag des Autors; erste Stufe braucht kein Blech)*: zweiter
+  Netztreiber-Kern (`rossnet::neun_zehn`, datenblatt-verifizierte Zahlen am Mock),
+  Bindung `netz` nach `0x8086:0x10FB`, Silizium-Abnahme per VFIO-Durchreichung
+  der 82599ES (Port-an-Port-Beweis über Linkpartner); QEMU kennt keinen 82599 —
+  Beweisregel steht in docs/41. Erster Blech-Korpus (`wz`) eingetroffen und
+  gesichert. → [`docs/41`](41-m22-glasfaser-82599.md).
 - **M20 — Desktop-Sitzung** *(Fernziel der Folge; in QEMU unabhängig von M14–M19)*:
   macht aus Ross' heutiger Desktop-*Vorführung* (ein Rahmen, ein Tastendruck, ein
   Pixel-Beweis) eine **durchgehende, bedienbare Sitzung** — Ereignis-Loop, Maus-/
