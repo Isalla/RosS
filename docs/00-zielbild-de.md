@@ -382,11 +382,12 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   Zuordnung ist über beide Läufe identisch; Crate 46 Prüfungen, Workspace 809 Tests)*:
   prüfsummengeprüfte ACPI-/PCI-Enumeration, Bindung nach Vendor/Device/Class,
   Gerätetausch-Beweis; alles in **QEMU (q35)** abnehmbar. → [`docs/35`](35-m17-geraete-enumeration.md).
-- **M18 — Echte Block-/Eingabegeräte: AHCI + USB-HID (M10-3/4)** *(Erstdurchgang
-  2026-12-30früh verloren: ein System-Rückfall auf den Stand `11ee62b` (M17-2)
-  hat Arbeit, Commits und Harness von M18-1 (AHCI) und M18-2 (USB-HID) auf
-  dieser Maschine ausgelöscht; sie waren nie auf GitHub — Neuaufbau offen,
-  alle Design-Entscheidungen sind dokumentiert)*:
+- **M18 — Echte Block-/Eingabegeräte: AHCI + USB-HID (M10-3/4)** *(offen, Bau
+  2026-12-30 gestartet; Vorgeschichte richtiggestellt: ein als „M18 fertig"
+  verbuchter Abschnitt im Gesprächskontext stellte sich als fehlerhaft
+  heraus — Provider-Log, Git-Historie, GitHub und System-Protokolle zeigen
+  einhellig, dass dieser Durchgang nie stattgefunden hat; kein Datenverlust,
+  Baustand war und ist M17-2 `11ee62b`)*:
   pollender `ich9-ahci`-Zugriff mit **Hash-Identitäts-Beweis** gegen den virtio-Pfad,
   USB-Tastatur über `qemu-xhci`; QEMU-abnehmbar. → [`docs/36`](36-m18-echte-block-eingabe.md).
 - **M19 — Anzeige-Laufzeit + IOMMU + echter Klang (M10-5/6 + M11-1)** *(geplant, nach M18)*:

@@ -191,7 +191,7 @@ dieselben Prüfer, die im Kernel laufen, laufen dann gegen *reale Maschinen*. Je
 (z. B. „BIOS X legt krumme Längefelder in Tabelle Y") wird zu einem dauerhaften
 Regressionstest.
 
-**Werkzeug:** `.share/toolchain/blech-sammler/sammle-blech.sh` — läuft auf jedem
+**Werkzeug:** `.share/ross/blech-sammler/sammle-blech.sh` — läuft auf jedem
 Linux-Live-System (gewählter Weg: **Kubuntu-Live-Stick**), installiert nichts, führt
 keinen Netzverkehr, schreibt nichts außerhalb seines Ausgabeordners. Gesammelt:
 
@@ -206,32 +206,76 @@ keinen Netzverkehr, schreibt nichts außerhalb seines Ausgabeordners. Gesammelt:
 - `fehlwege.txt` + `SHA256SUMS` — jeder Posten, der verschlossen blieb, steht mit
   **Grund** da (S-3); alles andere ist prüfsummen-sicherbar
 
-Ablage der Sammlungen: `.share/referenz/blech/<rechner>/`. Der Windows-only-Umweg
-(`GetSystemFirmwareTable` — ACPI ja, rohe Konfigräume nein) wurde erwogen und **nicht**
-gewählt: der Linux-Weg liefert in einem Lauf alles, und die Platte wird nicht angefasst.
+Ablage der Sammlungen: `.share/ross/blech-sammler/blech-<rechner>-<stempel>/`. Der
+Windows-only-Umweg (`GetSystemFirmwareTable` — ACPI ja, rohe Konfigräume nein) wurde
+erwogen und **nicht** gewählt: der Linux-Weg liefert in einem Lauf alles, und die
+Platte wird nicht angefasst.
 
-> **Status 2026-12-30 — erster Korpus eingetroffen:** **`wz`** (Build-Gast-Wirt,
-> i3-N305/Alder-Lake-N, Debian 13 + PVE-Kernel, UEFI): Ablage
-> `.share/ross/blech-sammler/blech-wz-20261230-0529/` — **DMAR vorhanden**
-> (IOMMU-Anlage für Durchreichung und M19), **82599ES `0x8086:0x10FB` rev 01**
-> (zwei SFP+-Ports, je BAR0 128 KiB MMIO — Gerät von `docs/41`), I226-V
-> `0x125C` (×2), Wi-Fi `0x272B`, NVMe-Controller MAXIO MAP1202 `0x1E4B:0x1202`
-> rev 01 (Datenträger „GIGASTONE PCIe SSD GEN3“);
-> `fehlwege.txt` leer, `SHA256SUMS` deckt jeden Posten. Weitere Maschinen
-> folgen. Die Korpus-Prüfungen von `rossinventar` gegen diese echten Bytes
-> stehen noch aus — das ist der erste Auftrag dieser Stufe.
+> **Status 2026-12-30 — Flotte komplett: fünf Korpora eingetroffen und ausgewertet**
+> (`wz`, `4970k`, `5900`/pve1, `5950x`, `Athlon64`). Die Messung übertrifft den Plan:
+> statt der zwei erwarteten Maschinen liegen fünf echte Profile vor — zwei Intel, drei
+> AMD, davon einer ohne UEFI.
+>
+> | Maschine | CPU / Board | Boot | IOMMU | Gemessener Gerätebestand — Kernbefunde |
+> |---|---|---|---|---|
+> | **wz** (`…0529`) | i3-N305, Alder-Lake-N-All-in-One | UEFI — Firmware **EDK2-basiert** (DMAR-OEM-Stempel `INTEL EDK2`) | **DMAR**, aber **kein** PCI-Gerät dazu (nur Tafel!) | 82599ES `8086:10FB`×2 (M22, `docs/41`), I226-V `125C`×2, MAXIO MAP1202 NVMe, xHCI `54ED`/`464E`; **kein SATA/AHCI** |
+> | **4970k** (`…1358`) | i7-4770K, C220 (Haswell) | UEFI | keiner (VT-d im BIOS aus) | AHCI `8086:8C02` **6 Ports** belegt (2 Festplatten, 1 ORICO, 2 DVD), xHCI `8C31` + EHCI `8C26`/`8C2D`, Killer E220x `1969:E091` |
+> | **pve1** (`…1613`) | Ryzen 9 5900X, AMD-500-Chipsatz | UEFI (Proxmox) | **IVRS**, AMD-Vi-Gerät `00:00.2` (Klasse 0806) | MAXIO MAP1602 NVMe, AHCI `1022:43EB` (Seagate 4 TiB), ASMedia `43EE` + Matisse `149C` xHCI, RTL8125 `10EC:8125` |
+> | **Artak** (`…1441`) | Ryzen 9 5950X | UEFI | **IVRS**, `00:00.2` | NVMe Samsung `144D:A80C` + Kingston `2646:5013`, AHCI ASM1061 `1B21:0612` (BAR5 nur **512 B**!) + FCH `1022:7901`×2, I211 `8086:1539`, Matisse xHCI |
+> | **Athlon64** (`…1412`) | Athlon X2 BE-2400, SB700 | **Legacy/BIOS — kein UEFI** | keiner (kein IVRS) | SB700 AHCI `1002:4391` + IDE `439C`; USB **nur OHCI** (prog-if 10); RTL8168 `10EC:8168`; ACPI-Landschaft exotisch (`OEMB`, `SRAT`) |
+>
+> **Folgen für Tafel und Meilensteine (alles gemessen, nichts gedeutet):**
+>
+> - **`ahci`-Zeile `nach_progif(0x01,0x06,0x01)`:** über die Flotte belegt — fünf
+>   Controller, vier Hersteller (Intel/AMD/ASMedia/ATI), immer Klasse 0106/prog-if 01,
+>   Registerblock in **allen** Fällen in **BAR5**, dessen Größe aber von 512 B bis
+>   128 KiB reicht ⇒ der Treiber muss die Größe aus dem BAR nehmen, nie annehmen.
+>   `wz` (unsere QEMU-Plattform) hat **keinen** AHCI-Controller — der
+>   Blech-Gegenbeweis zu M18-1 gehört an die **4970k**.
+> - **xHCI-Zeile `nach_progif(0x0c,0x03,0x30)`:** deckt alle sechs modernen Controller
+>   der Flotte (Intel `8C31`/`54ED`/`464E`, AMD `43EE`/`149C`). Alt-Geräte bleiben
+>   bewusst ungebunden: OHCI (prog-if 10) und EHCI (20) erreichen die **benannte
+>   Absage**, keinen Rückfall-Treiber. Die echten Tastaturen hängen als
+>   **Sammel-Empfänger** am Bus (MOSART `062A:4101`: Tastatur-Interface `:1.0`,
+>   Maus `:1.1`; ebenso Logitech `046D:C548`, Nordic `25A7:FA10`) — das
+>   Boot-Protokoll-Tastatur-Interface ist Interface 0; genau da muss M18-2 ansetzen.
+> - **`netz`:** gemessen außer `8086:10FB` (M22-1-Zeile geplant) noch `8086:125C`,
+>   `8086:1539`, `10EC:8125`, `10EC:8168`, `1969:E091` — dafür gibt es keinen Treiber,
+>   also gibt es **bewusst keine Zeile**; die Tafel bleibt so ehrlich wie vorher.
+> - **`nvme`:** die Klassen-Zeile (prog-if 02) deckt vier neue Controller
+>   (MAP1602, Samsung, Kingston) zusätzlich zum bekannten MAP1202 ohne jede Änderung.
+> - **M19 (IOMMU):** drei echte Kandidaten — `wz` mit **DMAR**, wo das Gerät auf dem
+>   PCI-Bus **unsichtbar** ist (M19 muss die Tafel lesen, nicht die Klasse suchen),
+>   `pve1` und `Artak` mit **IVRS** und sichtbarem 0806-Gerät. QEMUs `intel-iommu`
+>   deckt nur den Intel-Weg; der AMD-Weg ist nur auf dem Blech beweisbar.
+>
+> **Sammel-Lücken (berichtet; Änderung nur auf Befehl):**
+>
+> 1. `usb/` wird angelegt, bleibt aber **leer** — `lsusb -v` und HID-Deskriptoren
+>    fehlen; über echte Report-Deskriptoren (Kernbytes von M18-2) sagt der Korpus
+>    nichts.
+> 2. `/proc/bus/input/devices` wird nicht gesammelt — PS2-/i8042-Bestand unbekannt.
+> 3. `dmesg` verliert auf Dauerläufern den Boot-Teil (pve1: nur Zeitstempel ab ~38
+>    Tagen Laufzeit) — künftig `journalctl -k -b`.
+> 4. Der NAS-Transport wandelt `:` zu `_` in den `pci/…`-Ordnern; die vorher
+>    erzeugten `SHA256SUMS` decken jene Einträge nicht — vier Korpora sind damit
+>    **vollständig, aber unbescheinigt** (582/764 bis 815/1107 Zeilen prüfbar), nur
+>    `5950x` ist in sich konsistent (1129/1129 OK). Inhaltlich fehlen keine Dateien,
+>    nur der Unversehrtheits-Beweis. Künftig: Prüfliste **nach** dem Kopieren ins
+>    Ziel erzeugen.
+>
+> Die Korpus-Prüfungen von `rossinventar` gegen diese echten Bytes stehen weiter aus —
+> erster Auftrag dieser Stufe (insbesondere: RSDP-Suche und Tabellen-Prüfsummen gegen
+> die EDK2-Tafeln von `wz` und das `OEMB`-/`SRAT`-Ödland des `Athlon64`).
 
-**Maschinen-Rollen (Arbeitsteilung):**
+**Maschinen-Rollen (Arbeitsteilung, gemessen statt geplant):**
 
 | Maschine | Rolle |
 |---|---|
-| **Alter Intel-PC** (Win10; Live-Stick bootet in den RAM) | **Robustheit:** ACPI-Wüstenland — oft **nur RSDT, kein XSDT** (genau der M17-Pfad von heute), krumme Längen/Prüfsummen, Fremd-GUIDs anderer BIOS-Ämter; oft ein **echter COM-Port** für Ross' Seriellog. Ross-*booten* kann er nur, wenn die Firmware UEFI hat (`ls /sys/firmware/efi` sagt es). |
-| **AMD-Testrechner** (2 CCDs) | **Leistung/Zukunft:** Passthrough, IOMMU-Gruppen, CCD-Zuteilung, Tausch-Modus-Labor, später Diagnose-Stick. |
-
-Win10 auf dem Intel ist dafür ohne Bedeutung: Das Wertvolle ist die **Firmware**, und
-die liest das Live-System, ohne die Scheibe anzufassen. (Randnotiz: Win10 ist seit
-Okt 2025 ohne Support — der Sammler läuft offline und schreibt nur in seinen
-Ausgabeordner.)
+| **wz** | QEMU-Entwicklungsplattform (diese Maschine), M22-Silizium-Beweis per VFIO, M18-2-Echt-Beweis (xHCI) |
+| **4970k** | **M18-Vollzugriff am Blech**: AHCI-Festplatten + xHCI-Tastatur, UEFI |
+| **pve1 / Artak** | M19 AMD-Vi (IVRS); Artak zusätzlich künftiges I211-Netzziel |
+| **Athlon64** | **Negativ-Test**: kein UEFI ⇒ Ross bootet dort redlicherweise nicht; OHCI-only ⇒ benannte Absage; ACPI-Ödland (`OEMB`/`SRAT`) als Korpus-Dauertest |
 
 ## 6. Ross-Diagnose-Stick — Stufe 2: Ross' eigener Blick auf echtes Blech
 
