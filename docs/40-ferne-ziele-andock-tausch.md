@@ -302,7 +302,73 @@ erfüllt keine Fremd-Signaturkette), und wo die Serienkonsole am Consumer-Brett 
 ist, läuft der Report über den Bildschirm. Eingereiht gehört der Stick in die
 V2-/Blank-Metal-Spur (docs/25), nicht in M17-2.
 
-## 7. Reihenfolge (Roadmap-Fit)
+## 7. Fernes Ziel — Mobile-Linie und das Universal-Programm (ein Programm, zwei, drei Formfaktoren)
+
+**Kern des Ökosystems (Betreuer, 2026-12-30):** Programme werden nicht *pro Gerät*
+gebaut, sondern *pro Dienst*. Welchen Formfaktor ein Programm bedient, wählt der
+Entwickler und erklärt es im Manifest: **Desktop-Programm, Handheld-Programm oder
+adaptiv für beide** (das Tablett zählt als dritter). Ein Code, ein Programm — kein
+Portierungsaufwand, kein zweites Team. Hält dieser Satz nicht, lohnt kein
+Mobil-Ross: Ein kleines Ökosystem, dessen Programme je Gerät neu geschrieben werden
+müssen, ist genau das, was dritte Plattformen tötet.
+
+**Vier Bedingungen** (alles Wachstum von Bestehendem, keine Kernel-Arbeit):
+
+1. **Ein Dienst-ABI überall.** Ross-Programme sprechen Dienste an (Mappe, Journal,
+   Tisch, Mischer), nie Hardware. Ist das ABI auf PC und Handy identisch, ist ein
+   natives Ross-Programm **automatisch** universell — die Geräteunterschiede enden
+   unterhalb der Dienstebene. Darum darf die Mobile-Linie das ABI **kein einziges
+   Mal spalten**.
+2. **Formfaktor-Dienst statt Hardware-Schnüffelei** (§17, auch als Entwickler-Sitte).
+   Das Programm erkennt die Lage über **abstrahierte Fähigkeiten**, nie über
+   Hersteller-Kennungen: „Touch: 5-Punkt vorhanden · Zeiger: genau vorhanden ·
+   Schirm: 1236×1668 bei 87 mm · Tastatur hart: fehlt (virtuell: da) · Funk: ja".
+   Aus Fähigkeiten wählt es seinen Modus; bei Änderungen (Dock anlegen, Tastatur
+   anstecken) kommen Ereignisse über das Journal. Eigene Hardware-Schnüffelei ist
+   verboten — sie ist exakt der Weg, auf dem „write once, run anywhere" zu „write
+   once, debug everywhere" verkommt ( Javas Lehrstück).
+3. **Ein anpassungsfähiger Werkzeugkasten.** Die Plattform *ist* ihr UI-Werkzeug:
+   Apples Universal-Programme tragen genau **ein** UIKit unter sich (Catalyst); das
+   Web beweist seit 25 Jahren, dass Brechpunkte der universelle Anpass-Mechanismus
+   sind. Ross' Mergelebene muss Klein/Schirm, groß/Schirm, Touch-/Zeiger-Ziele als
+   *Regeln* liefern, damit Programme nur Inhalt und Struktur beitragen — nie
+   Anpassungs-Logik selbst. (UWP ist an genau diesem Punkt programmseitig gescheitert.)
+4. **Formfaktor-Bekenntnis im Manifest.** `rosspaket` erklärt `formfaktor:
+   desktop | handheld | adaptiv`; die Mappe zeigt pro Gerät die Passung und weist
+   unpassende Programme mit **namentlicher Absage** ab (fail-closed, S-3). Die freie
+   Wahl des Entwicklers wird so zu einem sichtbaren, prüfbaren Vertrag.
+
+**Warum Entwickler verzweifeln — und die Gegenmaße je Zeile.** Verzweiflung entsteht
+nicht aus Schwierigkeit, sondern aus **Unsicherheit, multipliziert mit Fragmentierung**:
+
+| Verzweiflung heute | Ross-Gegenmaß |
+|---|---|
+| gleicher Code, anderes Verhalten (API-Level, OEM-Eigenheiten, Distro-Hölle) | identisches Dienst-ABI auf jedem Gerät; Verhaltens-Unterschiede **nur** über benannte Fähigkeiten |
+| „läuft nur auf meiner Maschine" | reproduzierbare, hermetische Bauten (`rosspaket`-Disziplin: gleiche Eingabe → bitgleiches Ergebnis; Entwicklermaschine = CI = Gerät) |
+| stille Brüche bei Hardware- oder Versionswechsel | fail-closed: was fehlt, ist **benannt**; was benannt ist, ist debugbar (S-3) |
+| Bug blind ohne Beobachtbarkeit | Journal: jede Absage, jedes Recht, jedes Ereignis ist Beleg — Protokoll ist Architektur, nicht Nachrüstung |
+| API-Tretmühlen, erzwungene Umbauten | eingefrorenes Dienst-ABI; Abkündigung nur mit Name, Version, Datum (S-5) |
+| Gerätefarmen und Test-Hölle | **Fähigkeits-Profil in QEMU:** ein Harness-Lauf spielt dem Inventar das Profil von Handy/Tablet/PC ein — alle drei Formfaktoren sind vollständig prüfbar, ohne ein einziges gekauftes Gerät |
+
+**Fremde Programme** werden nicht automatisch adaptiv: Android-Apps bekommen auf dem
+Schreibtisch einen Fenster-Modus (Tastatur/Maus-Übersetzung), Schreibtisch-Programme
+auf dem Handy einen Touch-Modus — für alte Werkzeugkästen ein Kompromiss, nie eine
+Nachrüstung. Adaptivität ist die Qualität *nativer* Ross-Programme; die Dock-Schicht
+(§1) liefert Würde für den Rest.
+
+**Geschichts-Spiegel:** Microsoft baute genau dies („One Core" + Continuum: andocken
+→ Schreibtisch-Modus) — technisch geliebt, am apparmen Ökosystem gestorben. Apple
+erreicht es, weil **ein** Werkzeugkasten und ein ABI unter allem stehen. Die Lehre:
+Der Mechanismus ist gelöst; der Kampf ist das Ökosystem, und das Ökosystem beginnt
+mit Entwickler-Sitte, nicht mit Handy-Treibern.
+
+**Reihenfolge im fernen Ziel:** Erster Schritt der Mobile-Linie ist nicht der erste
+Treiber, sondern der fertige Vertrag — **Formfaktor-Dienst, Werkzeugkasten-Regeln,
+Manifest-Feld**, auf dem Desktop, zu einer Zeit ohne mobiles Gerät. Dann das
+Fähigkeits-Profil in QEMU. Dann ein Entwickler-Brett mit öffentlichem Handbuch
+(i.MX-/A64-Klasse — das mobile Gegenstück zu unserem QEMU-Weg). Dann das Telefon.
+
+## 8. Reihenfolge (Roadmap-Fit)
 
 1. **Jetzt, als M17-Begleiter:** Blech-Korpus — Sammler läuft (this folder), erste
    Korpus-Tests gegen Intel- und AMD-Bytes.
@@ -313,6 +379,10 @@ V2-/Blank-Metal-Spur (docs/25), nicht in M17-2.
    Reihen.
 4. **Dazwischen, sobald ein bootbarer Stick existiert:** der Ross-Diagnose-Stick als
    erster Echt-Blech-Beweis.
+5. **Nach der V2-Desktop-Linie:** die **Mobile-Linie** (§7) — zuerst der
+   Universal-Vertrag (Formfaktor-Dienst, Werkzeugkasten-Regeln, Manifest-Feld) auf
+   dem Desktop, dann QEMU-Fähigkeits-Profile, dann ein dokumentiertes
+   Entwickler-Brett, dann das Telefon. Die Mobile-Linie spaltet das Dienst-ABI nie.
 
 ## Ein-Satz-Fassung
 
@@ -324,3 +394,10 @@ mit `ross.api`-Übergabe laufen (Erst-Szenario: ein selbst gebauter schlanker
 Windows-Arbeitsplatz aus der ISO des Nutzers) — und der **Blech-Korpus** ist die kleine,
 schon heute baubare Vorarbeit, die Ross gegen echte Firmware-Bytes prüfen lässt, statt
 gegen QEMU-Erfindungen.*
+
+*Und das dritte ferne Land, das **Telefon**, hat seine Anfahrtsstraße: das
+**Universal-Programm** — ein Dienst-ABI auf allen Geräten, Formfaktor-Fähigkeiten
+statt Hardware-Schnüffelei, ein anpassungsfähiger Werkzeugkasten, das
+Formfaktor-Bekenntnis im Manifest; gebaut und gepflegt so einfach, dass der
+Entwickler bleibt statt zu verzweifeln — denn der Mechanismus ist gelöst, der Kampf
+ist das Ökosystem.*
