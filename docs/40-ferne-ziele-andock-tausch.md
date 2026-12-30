@@ -264,6 +264,16 @@ Platte wird nicht angefasst.
 >    nur der Unversehrtheits-Beweis. Künftig: Prüfliste **nach** dem Kopieren ins
 >    Ziel erzeugen.
 >
+> **Status 2026-12-30 (Abend) — Sammler gepatcht, Lücken 1–4 behoben:**
+> `pci/`-Ordner heißen jetzt kolonfrei (Probelauf: 420/420 `SHA256SUMS` deckungs-
+> gleich); `usb/` füllt sich mit `lsusb -v`, Interface-Klassen und -protokollen
+> aus dem Sysfs, HID-Geräten und Report-Deskriptoren aus dem debugfs (wo
+> erreichbar); `input-devices.txt`/`input-class.txt` erfassen den i8042-/evdev-
+> Bestand; Kernel-Log kommt primär aus `journalctl -k -b`, `dmesg` bleibt
+> Ringpuffer-Rückfall und meldet verlorenen Boot-Teil jetzt als Fehlweg. Die vier
+> alten Korpora bleiben, wie sie sind — vollständig, aber für `pci/` unbescheinigt;
+> erst ein Neu-Lauf (root, Live-Stick) bescheinigt sie neu.
+>
 > Die Korpus-Prüfungen von `rossinventar` gegen diese echten Bytes stehen weiter aus —
 > erster Auftrag dieser Stufe (insbesondere: RSDP-Suche und Tabellen-Prüfsummen gegen
 > die EDK2-Tafeln von `wz` und das `OEMB`-/`SRAT`-Ödland des `Athlon64`).
