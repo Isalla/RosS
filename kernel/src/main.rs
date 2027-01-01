@@ -588,6 +588,14 @@ mod efi {
                 false
             }
         };
+        // M18-1-Beweis: Ross' eigener AHCI-Weg liest ein und dieselbe Datei
+        // wie der UEFI-BlockIO-Pfad — nur identische SHA-256 lassen den
+        // Treiber durch (docs/36). Der Controller wird dafuer ab- und nach
+        // dem Beweis wieder angebunden; Fund, Fehlschlag und Abbruch werden
+        // benannt, der Boot kippt nie. Die Reihenfolge ist Pflicht: die
+        // Abmeldung entwertet alle BlockIO-Handles, die platten_suche
+        // gesammelt haette — also Beweis erst, Plattenbilder danach.
+        ahci::beweis(st.boot_services());
         // Realitaetsanschluss: die BlockIO-Geraete der Firmware durch die
         // echte rossblk-Ebene lesen — wer seine Platten nicht kennt, bootet
         // kein Systembild. Fund wie Nicht-Fund werden gemeldet; beides ist
@@ -3771,8 +3779,36 @@ mod efi {
         /// Stuecke ueber 16 MiB gibt der Leser nicht heraus (sie gehoeren
         /// nicht an den DMA-Pfad des Bootvorgangs). None heisst: keine
         /// Ross-Platte traegt die Datei vollstaendig.
-        pub fn datei_lesen(bs: &BootServices, pfad: &str) -> Option<Vec<u8>> {
+        /// Liest `pfad` auf **einer** Platte: GPT, Ross-Plan, Btrfs in Root A
+        /// oder B. Dieselbe Logik fuehrt der AHCI-Beweis (M18-1) — identischer
+        /// Stapel, getauscht wird nur das Backend; ein Treiberfehler muss den
+        /// Inhalt dann aendern, wenn er ihn ueberhaupt aendert.
+        pub fn datei_lesen_auf(dev: &dyn BlockDevice, pfad: &str) -> Option<Vec<u8>> {
             const MAX_GROESSE: u64 = 16 * 1024 * 1024;
+            let tabelle = gpt::parse(dev).ok()?;
+            let layout = plan::resolve(&tabelle).ok()?;
+            for part in [&layout.root_a, &layout.root_b] {
+                let fs = match Btrfs::oeffnen(dev, part.first_lba) {
+                    Ok(fs) => fs,
+                    Err(_) => continue,
+                };
+                let Ok(info) = fs.info(pfad) else {
+                    continue;
+                };
+                if info.groesse == 0 || info.groesse > MAX_GROESSE {
+                    continue;
+                }
+                let mut puffer = vec![0u8; info.groesse as usize];
+                if let Ok(n) = fs.lies_datei(pfad, &mut puffer) {
+                    if n == info.groesse as usize {
+                        return Some(puffer);
+                    }
+                }
+            }
+            None
+        }
+
+        pub fn datei_lesen(bs: &BootServices, pfad: &str) -> Option<Vec<u8>> {
             let handles = bs
                 .locate_handle_buffer(SearchType::from_proto::<BlockIO>())
                 .ok()?;
@@ -3783,32 +3819,11 @@ mod efi {
                 let Some(dev) = UefiDisk::new(&io) else {
                     continue;
                 };
-                let Ok(tabelle) = gpt::parse(&dev) else {
-                    continue;
-                };
-                let Ok(layout) = plan::resolve(&tabelle) else {
-                    continue;
-                };
-                for part in [&layout.root_a, &layout.root_b] {
+                if let Some(inhalt) = datei_lesen_auf(&dev as &dyn BlockDevice, pfad) {
                     // `&dyn BlockDevice` traegt das Trait (rossblk), der
                     // konkrete Zeiger nicht — dieselbe Umwandlung wie in
                     // `btrfs_wurzel`.
-                    let fs = match Btrfs::oeffnen(&dev as &dyn BlockDevice, part.first_lba) {
-                        Ok(fs) => fs,
-                        Err(_) => continue,
-                    };
-                    let Ok(info) = fs.info(pfad) else {
-                        continue;
-                    };
-                    if info.groesse == 0 || info.groesse > MAX_GROESSE {
-                        continue;
-                    }
-                    let mut puffer = vec![0u8; info.groesse as usize];
-                    if let Ok(n) = fs.lies_datei(pfad, &mut puffer) {
-                        if n == info.groesse as usize {
-                            return Some(puffer);
-                        }
-                    }
+                    return Some(inhalt);
                 }
             }
             None
@@ -8758,6 +8773,353 @@ mod efi {
                     );
                     false
                 }
+            }
+        }
+    }
+
+    /// Ross' eigener AHCI-Weg (M18-1): das Crate `rossahci` spricht den
+    /// SATA-Controller selbst — Register, Kommando-Listen, PRDT, DMA, ohne
+    /// die Firmware als Dolmetscher. Der Meilenstein-Beweis faedt beide
+    /// Pfade an dieselbe Platte: UEFI-BlockIO (Firmware-Treiber) und Ross'
+    /// AHCI lesen ein- und dieselbe Datei; nur derselbe SHA-256 laesst den
+    /// Treiber durch (docs/36 M18-1). Die Firmware wird dafuer ab- und nach
+    /// dem Beweis wieder angebunden — die dauerhafte Entthronung ist M18-3,
+    /// nicht dieser Schritt. Fund, Fehlschlag und Abbruch werden benannt;
+    /// der Boot kippt nie.
+    mod ahci {
+        use super::disks;
+        use super::nvme::PciIo;
+        use alloc::format;
+        use alloc::string::String;
+        use core::cell::RefCell;
+        use rossahci::{Fehler, Geraet, Steuerwerk, SEKTOR_GROESSE};
+        use rossblk::{gpt, BlockDevice, BlockError, Guid};
+        use uefi::proto::media::block::BlockIO;
+        use uefi::table::boot::{
+            AllocateType, BootServices, MemoryType, OpenProtocolAttributes, OpenProtocolParams,
+            SearchType,
+        };
+        use uefi::Handle;
+
+        /// Die Beweisdatei: 1,8 MiB Binaerdaten von der Btrfs-Root. Sie ist
+        /// grosser als jeder Einzelpuffer des Treibers (128 KiB), also zwingt
+        /// ihr Lesen das Chunker ueber viele READ-DMA-Commands — und ein
+        /// einzelner falscher Sektor aendert den SHA-256 sichtbar.
+        const DATEI: &str = "/login.wav";
+
+        /// Das `rossahci`-Geraet auf echtem Blech: Register durch PciIo-BAR 5
+        /// (ICH9 legt den AHCI-Registerblock in BAR5, 4 KiB Memory), RAM
+        /// direkt (bis ExitBootServices 1:1 identisch gemappt), die Wanduhr
+        /// aus dem TSC — dieselbe Bauform wie `netz::UefiGeraet`.
+        struct Blech<'a> {
+            pci: &'a PciIo,
+            bs: &'a BootServices,
+            /// TSC-Ticks je Millisekunde (Kalibrierung durch `netz`).
+            ticker: u64,
+        }
+
+        impl Geraet for Blech<'_> {
+            fn reg_lesen(&mut self, off: u32) -> u32 {
+                self.pci.bar_lesen(5, u64::from(off))
+            }
+
+            fn reg_schreiben(&mut self, off: u32, wert: u32) {
+                self.pci.bar_schreiben(5, u64::from(off), wert);
+            }
+
+            fn phys_lesen(&mut self, adr: u64, ziel: &mut [u8]) {
+                let quelle = unsafe { core::slice::from_raw_parts(adr as *const u8, ziel.len()) };
+                ziel.copy_from_slice(quelle);
+            }
+
+            fn phys_schreiben(&mut self, adr: u64, quelle: &[u8]) {
+                let ziel = unsafe { core::slice::from_raw_parts_mut(adr as *mut u8, quelle.len()) };
+                ziel.copy_from_slice(quelle);
+            }
+
+            fn seite_allozieren(&mut self) -> Result<u64, Fehler> {
+                self.bs
+                    .allocate_pages(AllocateType::AnyPages, MemoryType::LOADER_DATA, 1)
+                    .map(|adr| {
+                        unsafe { core::ptr::write_bytes(adr as *mut u8, 0, 4096) };
+                        adr
+                    })
+                    .map_err(|_| Fehler::KeineSeite)
+            }
+
+            fn millis(&mut self) -> u64 {
+                (unsafe { core::arch::x86_64::_rdtsc() }) / self.ticker.max(1)
+            }
+        }
+
+        /// Ross' Scheibe als `BlockDevice` — darueber laeuft der
+        /// unveraenderte Stapel (GPT, Ross-Plan, Btrfs) gegen Ross' eigenen
+        /// Treiber. Die `read_blocks`-Naht ist `&self`, der Treiber braucht
+        /// `&mut` — dasselbe Innehalbaren-Zellen-Muster wie `NvmePlatte`;
+        /// sequenzielle Nutzung, kein gleichzeitiger Alias.
+        struct AhciPlatte<'a> {
+            werk: RefCell<&'a mut Steuerwerk<'a, Blech<'a>>>,
+            kapazitaet: u64,
+        }
+
+        impl BlockDevice for AhciPlatte<'_> {
+            fn block_size(&self) -> usize {
+                SEKTOR_GROESSE
+            }
+
+            fn block_count(&self) -> u64 {
+                self.kapazitaet
+            }
+
+            fn read_blocks(&self, first_lba: u64, out: &mut [u8]) -> Result<(), BlockError> {
+                if out.is_empty() || !out.len().is_multiple_of(SEKTOR_GROESSE) {
+                    return Err(BlockError::BadLength);
+                }
+                if first_lba
+                    .checked_add((out.len() / SEKTOR_GROESSE) as u64)
+                    .ok_or(BlockError::OutOfRange)?
+                    > self.kapazitaet
+                {
+                    return Err(BlockError::OutOfRange);
+                }
+                self.werk
+                    .borrow_mut()
+                    .lies(first_lba, out)
+                    .map_err(|_| BlockError::Io)
+            }
+        }
+
+        /// Ross' Anspruch auf den Controller: `DisconnectController` wirft
+        /// OVMFs AhciDxe samt DiskIo/BlockIO vom Geraet, bevor die erste
+        /// Registerberuehrung geschieht — dieselbe Lektion wie bei USB:
+        /// ein Mitfahrer, der zurueckbleibt, schreibt in dieselben Ports.
+        /// Scheitert die Abmeldung, bleibt Ross fern (Beweis hinfallen
+        /// lassen ist billiger als ein Beweis gegen fremde Striche).
+        fn firmware_trennen(bs: &BootServices, handle: Handle) -> bool {
+            match bs.disconnect_controller(handle, None, None) {
+                Ok(()) => {
+                    uefi::println!(
+                        "AHCI: Firmware-Treiber von Ross' AHCI abgemeldet — kein Mitfahrer schreibt mehr in die Register."
+                    );
+                    true
+                }
+                Err(f) => {
+                    uefi::println!(
+                        "AHCI: Firmware-Treiber nicht abgemeldet — {f:?} — Ross faehrt den Beweis nicht gegen ihre Striche."
+                    );
+                    false
+                }
+            }
+        }
+
+        /// Gabe zurueck: nach dem Beweis (oder jeder Absage) bekommt die
+        /// Firmware ihren Treiber wieder — `ConnectController` rekursiv, die
+        /// BlockIO-Wege des restlichen Boots (Journal, Klange) sollen leben.
+        fn firmware_zuruck(bs: &BootServices, handle: Handle) {
+            match bs.connect_controller(handle, None, None, true) {
+                Ok(()) => uefi::println!(
+                    "AHCI: Firmware-Treiber zurueckangebunden — der BlockIO-Weg ist wieder offen."
+                ),
+                Err(f) => uefi::println!("AHCI: Firmware-Treiber nicht zurueckzubinden — {f:?}."),
+            }
+        }
+
+        /// SHA-256 als Hexfolge — das Protokoll vergleicht Zeichenfolgen,
+        /// keine Bytes, damit das Log den Beweis selbst tragen kann.
+        fn hex(hash: &[u8; 32]) -> String {
+            hash.iter().fold(String::new(), |mut a, b| {
+                a.push_str(&format!("{b:02x}"));
+                a
+            })
+        }
+
+        /// GPT-Platten-GUID als Hexfolge (roh, gemässrossblk-Speicherbild) —
+        /// nur fuer die Logzeile; verglichen wird das Bytefeld selbst.
+        fn guid_text(g: &Guid) -> String {
+            g.0.iter().fold(String::new(), |mut a, b| {
+                a.push_str(&format!("{b:02x}"));
+                a
+            })
+        }
+
+        /// Pfad 1: die Datei ueber den Firmware-BlockIO lesen und hashen,
+        /// zusammen mit der GPT-Platten-GUID der Fundplatte. Die GUID ist
+        /// der Anker, dass Pfad 2 auf derselben Scheibe liest — Kapazitaet
+        /// oder Name taugen dafuer nicht (zwei Bilder gleichen Zuschnitts
+        /// sind kapazitiv gleich, aber nie GUID-gleich; S-17 liesse aus
+        /// dem Rest nichts folgern). Kein Fund: `None`.
+        fn festigung_ueber_blockio(bs: &BootServices) -> Option<([u8; 32], Guid)> {
+            let handles = bs
+                .locate_handle_buffer(SearchType::from_proto::<BlockIO>())
+                .ok()?;
+            for &handle in handles.iter() {
+                let Ok(io) = bs.open_protocol_exclusive::<BlockIO>(handle) else {
+                    continue;
+                };
+                let Some(dev) = disks::UefiDisk::new(&io) else {
+                    continue;
+                };
+                let Some(inhalt) = disks::datei_lesen_auf(&dev as &dyn BlockDevice, DATEI) else {
+                    continue;
+                };
+                // Die Fundplatte ist nur beweiskraeftig, wenn sie eine
+                // GUID fuehrt — ohne Anker bleibt die Vergleichsscheibe
+                // unbestimmt, und ein ratselnder Beweis ist keiner.
+                let Ok(tabelle) = gpt::parse(&dev as &dyn BlockDevice) else {
+                    continue;
+                };
+                return Some((rosslib::sha::sha256(&inhalt), tabelle.disk_guid));
+            }
+            None
+        }
+
+        /// Der Beweislauf; jede Abbruchsstelle ist eine benannte Zeile.
+        pub fn beweis(bs: &BootServices) {
+            // 1. Der Firmware-Weg liest zuerst: ihr gehoert der Controller
+            //    noch, keine Register ist angefasst. Ohne Datei kein Band —
+            //    das ist ein benannter Grund, nicht heimliches Weglassen.
+            let Some((hash_fremd, guid_ziel)) = festigung_ueber_blockio(bs) else {
+                uefi::println!("AHCI-Beweis: keine Datei {DATEI} auf einem BlockIO-Laufwerk — Beweis entfaellt.");
+                return;
+            };
+            // 2. Ross' Controller suchen — Bindung durchs Inventar; die
+            //    Faehigkeits-Zeile 01h/06h/01h haelt den IDE-Kopf fern.
+            let handles = match bs.locate_handle_buffer(SearchType::from_proto::<PciIo>()) {
+                Ok(h) => h,
+                Err(_) => {
+                    uefi::println!(
+                        "AHCI-Beweis: PciIo-Protokoll nicht auffindbar — Beweis entfaellt."
+                    );
+                    return;
+                }
+            };
+            let mut sah_controller = false;
+            for &handle in handles.iter() {
+                // M2-14-Lektion: nur GetProtocol — Exclusive-Others haengen.
+                let Ok(protokoll) = (unsafe {
+                    bs.open_protocol::<PciIo>(
+                        OpenProtocolParams {
+                            handle,
+                            agent: bs.image_handle(),
+                            controller: None,
+                        },
+                        OpenProtocolAttributes::GetProtocol,
+                    )
+                }) else {
+                    continue;
+                };
+                match super::inventar::schleusse("ahci", &protokoll) {
+                    super::inventar::Durchlass::Los => {}
+                    super::inventar::Durchlass::Absage(grund) => {
+                        uefi::println!("AHCI-Suche: {grund}");
+                        continue;
+                    }
+                    super::inventar::Durchlass::Still => continue,
+                }
+                sah_controller = true;
+                let vid = protokoll
+                    .hersteller()
+                    .map(|(v, d)| format!("{v:04x}:{d:04x}"))
+                    .unwrap_or_else(|| "unbekannt".into());
+                // 3. Firmware abmelden, Busmaster wecken — ohne Busmaster
+                //    nimmt der Controller keine DMA-Listen an.
+                if !firmware_trennen(bs, handle) {
+                    continue;
+                }
+                if !protokoll.einschalten() {
+                    uefi::println!("AHCI: Busmaster nicht aktivierbar — uebersprungen.");
+                    firmware_zuruck(bs, handle);
+                    continue;
+                }
+                let ticker = super::netz::kalibriere_ticker(bs);
+                let mut blech = Blech {
+                    pci: &protokoll,
+                    bs,
+                    ticker,
+                };
+                match Steuerwerk::anschalten(&mut blech) {
+                    Ok(mut werk) => {
+                        let Some(scheibe) = werk.scheibe().cloned() else {
+                            uefi::println!("AHCI ({vid}): Treiber steht, aber ohne Scheibe — naechste Steuerung.");
+                            firmware_zuruck(bs, handle);
+                            continue;
+                        };
+                        uefi::println!(
+                            "AHCI-Controller ({vid}): Ross' AHCI steht — Port {}, Scheibe {:?}, {} Sektoren, Konformitaet {:x}.{:x}.",
+                            scheibe.port,
+                            scheibe.modell(),
+                            scheibe.kapazitaet,
+                            scheibe.fassung >> 16,
+                            scheibe.fassung & 0xffff
+                        );
+                        let platte = AhciPlatte {
+                            werk: RefCell::new(&mut werk),
+                            kapazitaet: scheibe.kapazitaet,
+                        };
+                        // 4. Anker pruefen: nur die GUID erklaert diese
+                        //    Scheibe zur Fundplatte. Eine andere Platte am
+                        //    Bus ist kein Fehler, nur nicht das Beweisstuick.
+                        let anker_gleich = match gpt::parse(&platte as &dyn BlockDevice) {
+                            Ok(t) if t.disk_guid == guid_ziel => true,
+                            Ok(t) => {
+                                uefi::println!(
+                                    "AHCI ({vid}): andere Platte (GUID {}) — weiter zur naechsten Steuerung.",
+                                    guid_text(&t.disk_guid)
+                                );
+                                false
+                            }
+                            Err(f) => {
+                                uefi::println!(
+                                    "AHCI ({vid}): keine GPT-Platte — {f:?} — weiter zur naechsten Steuerung."
+                                );
+                                false
+                            }
+                        };
+                        if !anker_gleich {
+                            firmware_zuruck(bs, handle);
+                            continue;
+                        }
+                        // 5. Pfad 2: derselbe Stapel, Ross' Backend.
+                        match disks::datei_lesen_auf(&platte as &dyn BlockDevice, DATEI) {
+                            Some(inhalt) => {
+                                let hash_eigen = rosslib::sha::sha256(&inhalt);
+                                drop(inhalt);
+                                if hash_eigen == hash_fremd {
+                                    uefi::println!(
+                                        "AHCI-Beweis: {DATEI} ueber BlockIO und Ross' AHCI — derselbe SHA-256 {}.",
+                                        hex(&hash_eigen)
+                                    );
+                                } else {
+                                    uefi::println!(
+                                        "AHCI-Beweis: SHA-256 verschieden — BlockIO {}, AHCI {} — der Treiber liefert falsche Bytes.",
+                                        hex(&hash_fremd),
+                                        hex(&hash_eigen)
+                                    );
+                                }
+                            }
+                            None => uefi::println!(
+                                "AHCI-Beweis: {DATEI} ueber Ross' AHCI nicht gelesen — der Treiberpfad bleibt unbewiesen."
+                            ),
+                        }
+                        // 6. Rueckgabe: die Firmware soll ihren Weg zurueckhaben.
+                        firmware_zuruck(bs, handle);
+                        return;
+                    }
+                    Err(f) => uefi::println!(
+                        "AHCI-Controller ({vid}): eigener Treiber gescheitert — {f:?}."
+                    ),
+                }
+                firmware_zuruck(bs, handle);
+            }
+            if sah_controller {
+                uefi::println!(
+                    "AHCI-Beweis: kein AHCI-Laufwerk traegt die Fundplatte (GUID {}) — Beweis entfaellt.",
+                    guid_text(&guid_ziel)
+                );
+            } else {
+                uefi::println!(
+                    "AHCI-Beweis: kein SATA-Controller (Klasse 01h/06h/Progif 01h) gefunden — Beweis entfaellt."
+                );
             }
         }
     }

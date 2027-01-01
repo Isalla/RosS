@@ -382,8 +382,8 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   Zuordnung ist über beide Läufe identisch; Crate 46 Prüfungen, Workspace 809 Tests)*:
   prüfsummengeprüfte ACPI-/PCI-Enumeration, Bindung nach Vendor/Device/Class,
   Gerätetausch-Beweis; alles in **QEMU (q35)** abnehmbar. → [`docs/35`](35-m17-geraete-enumeration.md).
-- **M18 — Echte Block-/Eingabegeräte: AHCI + USB-HID (M10-3/4)** *(in Arbeit —
-  M18-2 ✅ 2027-01-01, M18-1 offen; Vorgeschichte richtiggestellt: ein als
+- **M18 — Echte Block-/Eingabegeräte: AHCI + USB-HID (M10-3/4)** ✅ *(beide
+  Teile genommen 2027-01-01; Vorgeschichte richtiggestellt: ein als
   „M18 fertig" verbuchter Abschnitt im Gesprächskontext stellte sich als
   fehlerhaft heraus — Provider-Log, Git-Historie, GitHub und System-Protokolle
   zeigen einhellig, dass dieser Durchgang nie stattgefunden hat; kein
@@ -393,8 +393,12 @@ Komponenten) + Modul-/Programmverwaltung + Paketmanager + Audio/Netz/Display. Re
   `scripts/usbhid-qemu.sh` („BESTANDEN — 6 sichtbare und 14 maskierte
   Anschlaege"), mit Firmware-Abmeldung vor der Übernahme und kausalem
   Tipp-Nachweis (kein Anschlag gilt als getippt, ohne dass der Gast ihn
-  meldet). **M18-1** steht noch aus: pollender `ich9-ahci`-Zugriff mit
-  **Hash-Identitäts-Beweis** gegen den virtio-Pfad. Beides QEMU-abnehmbar.
+  meldet). **M18-1** ist genommen — pollender `ich9-ahci`-Zugriff (Crate
+  `rossahci`), bewiesen in `scripts/ahci-qemu.sh` durch **Hash-Identität**:
+  dieselbe Datei über Ross' AHCI und über den UEFI-BlockIO-Pfad gelesen,
+  derselbe SHA-256; leerer und fremder Port scheitern fail-closed mit
+  benanntem Fehler, die Fundplatte wird über die GPT-Platten-GUID
+  wiedererkannt. Beides QEMU-abnehmbar.
   → [`docs/36`](36-m18-echte-block-eingabe.md).
 - **M19 — Anzeige-Laufzeit + IOMMU + echter Klang (M10-5/6 + M11-1)** *(geplant, nach M18)*:
   Anzeige per PCI-BAR zur Laufzeit, DMA-Isolation-Nachweis via `intel-iommu`,

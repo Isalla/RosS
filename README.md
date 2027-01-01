@@ -12,7 +12,7 @@ AI assistant) is a **signed, installable module** (`.rpp`). Built for **x86_64 +
 UEFI**, secure by design (Secure Boot, ed25519 signatures, A/B updates with
 rollback) and accessible by design (keyboard, voice, screen reader, controller).
 
-> ⚠️ **Status: development — M0–M8 ✅ · M12–M17 ✅ (incl. M21) · current site: M18.**
+> ⚠️ **Status: development — M0–M8 ✅ · M12–M18 ✅ (incl. M21) · current site: M22.**
 > Ross' `ross-kernel.efi` (PE32+ EFI app) **boots in QEMU/UEFI** and drives real
 > PCI devices in polled mode: NVMe ([`rossnvme`](rossnvme)), Intel-HDA
 > ([`rosshda`](rosshda)) and e1000 ([`rossnet`](rossnet)) each on a single
@@ -24,16 +24,18 @@ rollback) and accessible by design (keyboard, voice, screen reader, controller).
 > journal on the state partition (M14), a purpose-bound anchor board with N-of-M
 > quorum — swaps only on a real keystroke — plus auditor certificates (M21), one
 > execution gate on the production path (M15), and a change-rate warden with a
-> honeypot field against ransomware (M16). **Current site M18**
-> ([docs/36](docs/36-m18-echte-block-eingabe.md)): USB keyboards through Ross'
-> own xHCI driver ([`rossusb`](rossusb), HID boot protocol, polled) are **proven**
-> — the login runs entirely over Ross' path with one named log line per
-> keystroke, the UEFI firmware driver disconnected before Ross takes the
-> controller and i8042/ConIn kept as fallback. Next there: polled AHCI/SATA
-> with a hash-identity proof against the virtio path. M19 (runtime display via
-> PCI BAR, IOMMU, real sound codec) completes the QEMU device track;
-> M22 ([docs/41](docs/41-m22-glasfaser-82599.md)) adds the 82599ES fiber driver
-> (datasheet-verified mock first, silicon via VFIO passthrough). Parked until
+> honeypot field against ransomware (M16). M18 ([docs/36](docs/36-m18-echte-block-eingabe.md))
+> is **done**: USB keyboards through Ross' own xHCI driver ([`rossusb`](rossusb),
+> HID boot protocol, polled) drive the login entirely over Ross' path (one named
+> log line per keystroke, the UEFI firmware driver disconnected before Ross takes
+> the controller, i8042/ConIn kept as fallback), and polled `ich9-ahci` block
+> access ([`rossahci`](rossahci)) proves itself with a **hash-identity proof** —
+> the same file read through Ross' driver yields the same SHA-256 as the UEFI
+> Block I/O path, while empty and foreign ports fail closed by name.
+> **Current site M22** ([docs/41](docs/41-m22-glasfaser-82599.md)): the 82599ES
+> fiber driver (datasheet-verified mock first, silicon via VFIO passthrough);
+> M19 (runtime display via PCI BAR, IOMMU, real sound codec) completes the QEMU
+> device track. Parked until
 > real hardware: AMD-V (M9), Vulkan fullscreen, bare-metal boot.
 > Architecture spec: [`docs/00-zielbild-en.md`](docs/00-zielbild-en.md)
 > (also [in German](docs/00-zielbild-de.md)); security model (V1–V7, S-packets):
@@ -90,7 +92,7 @@ rollback) and accessible by design (keyboard, voice, screen reader, controller).
 | **M15** ✅ | Execution gate on the production path: signature → board (duty-bound) → purpose, every refusal named and journalled; rotation & revocation proven across three boots |
 | **M16** ✅ | Ransomware defense: change-rate warden on Ross' own file store (`rossmappe`, reversible auto-block, storm-proven) + honeypot field (stages, never blocks legitimate paths) + pattern report |
 | **M17** ✅ | Device foundation (`rossinventar`): checksum-guarded ACPI/PCI enumeration, driver binding by vendor/device/class, device-swap proof in q35 |
-| **M18** 🔨 *(current)* | Real block & input devices: USB keyboard through Ross' own xHCI driver (`rossusb`, HID boot protocol, polled) — **proven at the login under QEMU** (one named log line per keystroke, firmware driver disconnected, hard descriptor caps); polled `ich9-ahci` with a hash-identity proof against the virtio path is next — board: [docs/36](docs/36-m18-echte-block-eingabe.md) |
+| **M18** ✅ | Real block & input devices: USB keyboard through Ross' own xHCI driver (`rossusb`, HID boot protocol, polled) and polled `ich9-ahci` block access (`rossahci`) — both **proven under QEMU**: the login runs entirely over Ross' keyboard path (one named log line per keystroke, firmware driver disconnected, hard descriptor caps), and one file read through Ross' AHCI yields the **same SHA-256 as the UEFI BlockIO path**, with empty and foreign ports failing closed by name — board: [docs/36](docs/36-m18-echte-block-eingabe.md) |
 | **M19** | Runtime display via PCI BAR, IOMMU DMA isolation, real `intel-hda` backend on the same mixer |
 | **M22** 🔨 *(opened)* | Fiber: 82599ES (ixgbe) as a second network kernel (`rossnet`) — datasheet-verified mock first, silicon acceptance via VFIO passthrough — board: [docs/41](docs/41-m22-glasfaser-82599.md) |
 | **M20** *(far goal)* | Desktop session: persistent event loop, pointer path, overlapping live windows, killable app processes in their own address space |
