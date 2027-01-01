@@ -446,7 +446,7 @@ mod prüfe {
     }
 
     #[test]
-    fn wurzel_waehlt_die_Echte_Tafel() {
+    fn wurzel_waehlt_die_echte_tafel() {
         // Fassung 2 mit XSDT -> XSDT; Fassung 0/1 oder XSDT Null -> RSDT.
         let r = |f: u8, x: Option<u64>, z: u32| crate::akpi::Rsdp {
             fassung: f,
