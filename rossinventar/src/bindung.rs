@@ -182,10 +182,15 @@ pub fn faehigkeits_tafel() -> Vec<TreiberKap> {
         TreiberKap::nach_progif("ahci", 0x01, 0x06, 0x01),
         // HD Audio likewise klassengetrieben (04h/03h/00h).
         TreiberKap::nach_progif("ton", 0x04, 0x03, 0x00),
-        // Ross' Netz-Treiber spricht e1000-Register — nur dieser Chip ist
+        // Ross' Netz-Treiber spricht e1000-Register — dieser Chip ist
         // erwiesen. Andere 02h/00h-Geräte (virtio-net 1AF4:1000 …) binden
         // zwar als `netz`, bleiben aber ohne Treiber-Hand.
         TreiberKap::nach_ids("netz", 0x8086, 0x100E),
+        // 82599ES (M22-1): Ross' zweiter Netz-Kern `rossnet::neun_zehn`
+        // spricht ixgbe-Register (15 Goldproben am datenblatt-treuen Mock,
+        // docs/41). Die Zeile steht erst mit lebendem Code — Dispatch in
+        // `netz::besuche_netz`. Silizium-Abnahme per VFIO folgt (M22-2/3).
+        TreiberKap::nach_ids("netz", 0x8086, 0x10FB),
         // Bildwerk-Ausgang: QEMU `secondary-vga`/`bochs-display` 1234:1111.
         TreiberKap::nach_ids("bildwerk", 0x1234, 0x1111),
         // USB: Ross' eigener xHCI-Treiber (M18-2, Crate `rossusb`) spricht
@@ -687,6 +692,22 @@ mod prüfe {
         assert!(
             !kann_treiben("netz", &virtio),
             "Gerätetausch: virtio-net bindet, bleibt aber ohne Treiber-Hand"
+        );
+    }
+
+    #[test]
+    fn netz_faehigkeit_kennt_e1000_und_82599() {
+        // M22-1: zwei Kerne, zwei benannte Chips. Der 82599ES fährt Ross'
+        // zweiten Kern (`neun_zehn`) — Bindung wie beim e1000 nach Klasse,
+        // Fähigkeit nach exakter Vendor:Device-Zeile. Andere ixgbe-Köpfe
+        // (z. B. 82598: 8086:151D) bleiben ohne Zeile benannte Absage.
+        assert!(
+            kann_treiben("netz", &kopf(0x8086, 0x10FB, 0x020000)),
+            "82599ES fährt Ross' zweiten Netz-Kern"
+        );
+        assert!(
+            !kann_treiben("netz", &kopf(0x8086, 0x151D, 0x020000)),
+            "fremder ixgbe-Kopf ohne eigene Zeile bleibt ohne Treiber-Hand"
         );
     }
 

@@ -7638,11 +7638,18 @@ mod efi {
 
         /// Ein Controllerbesuch: Treiber hoch, Visitenkarte, dann der
         /// Austausch-Beweis (ARP-Anfrage -> Antwort des Gateways).
+        /// M22-1: Welcher Kern welches Blech spricht, entscheidet die
+        /// genannte Kennung — der 82599ES fährt `rossnet::neun_zehn`
+        /// (ixgbe-Register), niemals der e1000-Kern (§17: kein Raten).
         fn besuche_netz(bs: &BootServices, pci: &PciIo, ticker: u64) {
-            let vid = pci
-                .hersteller()
+            let ids = pci.hersteller();
+            let vid = ids
                 .map(|(v, d)| format!("{v:04x}:{d:04x}"))
                 .unwrap_or_else(|| "unbekannt".into());
+            if ids == Some((0x8086, 0x10FB)) {
+                besuch_neun_zehn(bs, pci, ticker, &vid);
+                return;
+            }
             let mut geraet = UefiGeraet { pci, bs, ticker };
             let mut steuer = match Steuerwerk::anschalten(&mut geraet) {
                 Ok(s) => s,
@@ -7659,6 +7666,39 @@ mod efi {
             austausch_nachweis(&mut steuer, &vid);
             steuer.abschalten();
             uefi::println!("Netz ({vid}): Werke gestellt.");
+        }
+
+        /// 82599ES-Besuch (M22-1, docs/41): der zweite Kern — Reset am
+        /// echten Silizium, Visitenkarte aus `RAL(0)/RAH(0)`, Link-Stand.
+        /// Ohne Link ist jede Bahn eine **benannte Absage**, kein
+        /// Abbruch (§17: Ross glaubt kein Medium hinein). Der Paket-
+        /// austausch über diese Bahn ist M22-3; hier gilt: Bindung,
+        /// BAR0 erreicht, Reset quittiert, MAC gelesen.
+        fn besuch_neun_zehn(bs: &BootServices, pci: &PciIo, ticker: u64, vid: &str) {
+            let geraet = UefiGeraet { pci, bs, ticker };
+            let mut werk = rossnet::neun_zehn::Steuerwerk::neues(geraet);
+            if let Err(f) = werk.anschalten() {
+                uefi::println!("Netz ({vid}): 82599-Kern gescheitert — {f:?}.");
+                return;
+            }
+            let m = werk.mac();
+            uefi::println!(
+                "Netz ({vid}): 82599-Kern steht — MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} aus RAL, Reset quittiert.",
+                m[0], m[1], m[2], m[3], m[4], m[5]
+            );
+            if werk.link_schau() {
+                uefi::println!(
+                    "Netz ({vid}): Link oben — die Bahn waere bereit (Paket-Beweis: M22-3)."
+                );
+            } else {
+                uefi::println!(
+                    "Netz ({vid}): kein Link — benannte Absage: kein Glas-Partner am Port."
+                );
+            }
+            match werk.abschalten() {
+                Ok(()) => uefi::println!("Netz ({vid}): Werke gestellt."),
+                Err(f) => uefi::println!("Netz ({vid}): 82599-Abschaltung meldet {f:?}."),
+            }
         }
 
         /// Austausch-Beweis: wer hat 10.0.2.2? (QEMUs User-Mode-Netz
@@ -7870,6 +7910,15 @@ mod efi {
             name: &str,
             stoff: &[u8],
         ) {
+            // M22-1: der e1000-Kern trägt ARP/HTTP/Dienst — auf ixgbe-
+            // Registern darf er nie laufen (benannte Absage statt
+            // Blindgriff, §17). M22-4 dockt den 10G-Kern an.
+            if pci.hersteller() == Some((0x8086, 0x10FB)) {
+                uefi::println!(
+                    "KI-Dienst ({vid}): 82599-Bahn trägt noch keinen Dienst — Absage benannt (M22-4)."
+                );
+                return;
+            }
             let mut geraet = UefiGeraet { pci, bs, ticker };
             let mut steuer = match Steuerwerk::anschalten(&mut geraet) {
                 Ok(s) => s,
@@ -8282,6 +8331,16 @@ mod efi {
         /// dekodieren, auf den Schirm heben und die Pixel zuruecklesen.
         /// Jeder Fehlschlag benennt sich; der Boot kippt nie.
         fn cloud_besuch(bs: &BootServices, pci: &PciIo, ticker: u64, vid: &str) {
+            // M22-1: Die Dienst-Bahn (ARP/UDP/HTTP) läuft auf dem
+            // e1000-Kern. Der 82599-Kern spricht ixgbe-Register und trägt
+            // den Dienst noch nicht — eigene, benannte Absage statt
+            // Blindgriff in ein fremdes Raster (§17). M22-4 dockt an.
+            if pci.hersteller() == Some((0x8086, 0x10FB)) {
+                uefi::println!(
+                    "Cloud ({vid}): 82599-Bahn trägt noch keinen Dienst — Absage benannt (M22-4)."
+                );
+                return;
+            }
             let mut geraet = UefiGeraet { pci, bs, ticker };
             let mut steuer = match Steuerwerk::anschalten(&mut geraet) {
                 Ok(s) => s,

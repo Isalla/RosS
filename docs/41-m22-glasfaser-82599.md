@@ -85,14 +85,17 @@ DD/EOP-Rückmeldepaar, das Ross' Poll-Betrieb braucht.
 | Paket | Ergebnis | Abnahme |
 |---|---|---|
 | **M22-0** Host-Kern | `rossnet::neun_zehn` (ixgbe-Logik, `no_std`): Register-Offset-Tabelle, Reset-/Init-Folge, Ring-Anlage (eine TX-/RX-Schlange zuerst, **Advanced-Deskriptoren** 16 B), Link-Prüfung — **jede Zahl dreifach verifiziert** (Linux `ixgbe` ≡ DPDK `ixgbe` ≡ FreeBSD `if_ixgbe`, s. Abschnitt Beweislage), an der Mock-Naht gepinnt wie bei e1000/NVMe/AHCI. MAC-Quelle ist `RAL(0)`/`RAH(0)` mit `AV`-Prüfung (fail-closed bei `AV = 0`); das `EERD`-Bitbangen des EEPROMs ist bewusst ein Folgepaket | **genommen (host-seitig, 2027-01-01):** 15 Goldproben gegen den datenblatt-treuen Host-Mock (`rossnet/tests/neun_zehn_mock.rs`) — Init-Reihenfolge (`TE` vor Ring-Freigaben, `RXCTRL.RXEN` zuletzt), Reset-Art nach Link (`RST`/`LNK_RST`), Descriptor-Bits und -Lagen, **Link-Absage benannt** (fail-closed ohne PHY), MAC ohne `AV` bricht, Grenzen/Kappen geprüft; `cargo test` + clippy + fmt grün |
-| **M22-1** Naht + Bindung | `ahci`-Muster wiederholt: Fähigkeits-Zeile `netz nach_ids(0x8086, 0x10FB)` **erst mit lebendem Code**; PciIo-MMIO-Adapter (BAR0, 128-KiB-Kappe); Start über `schleusse("netz", …)` | QEMU-Standardläufe bleiben GRÜN (andere Netze binden weiter); erlaubter Fall ohne Blech: fremdes/leeres Gerät ⇒ benannte Absage |
+| **M22-1** Naht + Bindung | `ahci`-Muster wiederholt: Fähigkeits-Zeile `netz nach_ids(0x8086, 0x10FB)` **erst mit lebendem Code**; kein neuer MMIO-Adapter nötig — `netz::UefiGeraet` erfüllt `Geraet` schon, der 82599-Zweig in `besuche_netz` ruft `neun_zehn::Steuerwerk::neues(geraet)`; die Dienst-Bahnen (`ki_besuch`, `cloud_besuch`) sagen dem 82599 **benannt ab** (M22-4 dockt an) | **genommen (2027-01-01):** QEMU-Standardlauf `scripts/boot-qemu.sh` GRÜN (0 Fehlschläge, e1000-Bahn unverändert: MAC aus EEPROM, ARP-Antwort, UDP-Rahmen mit DD); Geräte-Tausch `tausch-qemu.sh` GRÜN (beide Netze binden in beiden Slot-Lagen als `netz`, virtio-net bleibt benannte Absage, Zuordnungsmenge identisch). **Ehrliche Randnotiz:** QEMU emuliert keinen 82599 — der 10FB-Zweig lief in diesen Läufen nie an, bewiesen ist hier nur „andere Netze binden weiter". Außerdem braucht `tausch-qemu.sh` echtes KVM; auf devki fehlt `artak` die Gruppe `kvm`, darum fuhr der Tauschbeweis als TCG-Nachfahrt (`.tmp/ross/m22/tausch-tcg.sh`, identische Beweisschritte). Silizium-Beweis folgt mit M22-2 |
 | **M22-2** vfio-Inbetriebnahme | Harness `scripts/glasfaser-qemu.sh`: `-device vfio-pci,…`; Inventar zeigt die Karte, Treiber erreicht BAR0, **MAC-RAL gelesen**, Reset-Folge am echten Silizium nachgewiesen; Vorbereitungs-Schritt in der VM: Gerät an `vfio-pci` binden (Sonst belegt es der Gast-Linux-Treiber `ixgbe`) | Seriellog: Bindungszeile, MAC-Wert, Reset quittiert; kein Link ⇒ benannte Absage, kein Abort |
 | **M22-3** Pakete über Glas | RX/TX-Ring am echten Port; Link-Up gegen Linkpartner (der zweite Port derselben Karte per Kurzhantel/DAC, oder Switch); Datagramm sendet und holt antwortendes Paket | Beweis im Log: MAC-Filter, Link-Status, gesendetes/empfangenes Paket mit Längen-Deckel; Abnahme durch den Autor am Blech |
 | **M22-4** Netz-Dienst am 10G | der Netzdienst (M4) fährt wahlweise auf `net10g` — eine Zeile im Journal nennt den Treiber beim Namen | `net status` zeigt `net10g`; Regression: e1000/virtio-Pfade unverändert GRÜN |
 
 **Reihenfolge:** M22-0 braucht kein Blech — **host-seitig genommen
-(2027-01-01)**, 15 Goldproben grün. Es folgt M22-1 (Naht + Bindung im Kernel).
-M22-2/3 kommen nach dem nächsten Neustart des Build-Gastes (Durchreichung).
+(2027-01-01)**, 15 Goldproben grün. M22-1 (Naht + Bindung im Kernel) ist
+**genommen (2027-01-01)**: Fähigkeits-Zeile und Dispatch zusammen committet,
+Standard- und Tauschlauf GRÜN. M22-2/3 kommen nach dem nächsten Neustart des
+Build-Gastes (Durchreichung) — erst dort zählt ein Wort über den 82599 als
+Silizium-Beweis.
 **Tor (§13):** Registerzahlen nur aus verifizierter Quelle; jeder Pfad ohne
 Medium/Link ist eine benannte Absage; Bus-Master wird nie ungeprüft gesetzt.
 
