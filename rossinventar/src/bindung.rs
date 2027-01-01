@@ -175,6 +175,11 @@ pub fn faehigkeits_tafel() -> Vec<TreiberKap> {
         // NVMe ist klassengetrieben (MMIO, Progif 02h = PCI Memory Block);
         // Ross' Code fährt damit herstellerunabhängig.
         TreiberKap::nach_progif("nvme", 0x01, 0x08, 0x02),
+        // SATA/AHCI ist klassengetrieben (MMIO, Progif 01h = AHCI); Ross'
+        // Code aus `rossahci` fährt damit herstellerunabhängig (M18-1).
+        // Der ICH9-IDE-Kopf (01h/01h/…) bindet nie als `ahci` — die
+        // Kombination aus Bindungs- und Fähigkeits-Zeile hält ihn fern.
+        TreiberKap::nach_progif("ahci", 0x01, 0x06, 0x01),
         // HD Audio likewise klassengetrieben (04h/03h/00h).
         TreiberKap::nach_progif("ton", 0x04, 0x03, 0x00),
         // Ross' Netz-Treiber spricht e1000-Register — nur dieser Chip ist

@@ -1,0 +1,6 @@
+[package]
+name = "rossahci"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ross AHCI (M18-1): gepollter SATA-Blocktreiber fuer den ich9-ahci — reine no_std-Logik auf einer Geraet-Naht, host-geprueft gegen einen QEMU-getreuen Mock."

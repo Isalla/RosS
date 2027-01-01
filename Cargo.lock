@@ -72,6 +72,7 @@ version = "0.0.0"
 name = "ross-kernel"
 version = "0.0.0"
 dependencies = [
+ "rossahci",
  "rossai",
  "rossanker",
  "rossaudio",
@@ -114,6 +115,10 @@ dependencies = [
  "rossrecovery",
  "uefi",
 ]
+
+[[package]]
+name = "rossahci"
+version = "0.0.0"
 
 [[package]]
 name = "rossai"

@@ -48,6 +48,7 @@ rossrecovery = { path = "../rossrecovery" }
 [target.'cfg(target_os = "uefi")'.dependencies]
 uefi = { version = "0.30", optional = true, features = ["panic_handler", "global_allocator"] }
 rossnvme = { path = "../rossnvme" }
+rossahci = { path = "../rossahci" }
 rosshda = { path = "../rosshda" }
 rossnet = { path = "../rossnet" }
 rossusb = { path = "../rossusb" }
