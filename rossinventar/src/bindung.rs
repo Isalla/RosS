@@ -183,6 +183,11 @@ pub fn faehigkeits_tafel() -> Vec<TreiberKap> {
         TreiberKap::nach_ids("netz", 0x8086, 0x100E),
         // Bildwerk-Ausgang: QEMU `secondary-vga`/`bochs-display` 1234:1111.
         TreiberKap::nach_ids("bildwerk", 0x1234, 0x1111),
+        // USB: Ross' eigener xHCI-Treiber (M18-2, Crate `rossusb`) spricht
+        // das xHCI-Raster — erwiesen ist Progif 30h (xHCI). UHCI/OHCI/EHCI
+        // (00h/10h/20h) binden zwar als `usb`, bleiben aber ohne Treiber-
+        // hand: benannte Absage, nie ein Blindgriff in ein fremdes Raster.
+        TreiberKap::nach_progif("usb", 0x0c, 0x03, 0x30),
     ]
 }
 
@@ -687,6 +692,26 @@ mod prüfe {
         assert!(kann_treiben("ton", &kopf(0x10DE, 0x0001, 0x040300)));
         // Falsche Klasse => keine Fähigkeit, trotz gleichen Namens.
         assert!(!kann_treiben("nvme", &kopf(0x144D, 0xA808, 0x010601)));
+    }
+
+    #[test]
+    fn usb_faehigkeit_kennt_nur_xhci() {
+        // M18-2: alle USB-Controller binden als `usb`, doch Ross' gebauter
+        // Code ist ein xHCI-Code — nur Progif 30h fährt, der Rest bleibt
+        // benannte Absage (OhneHand), nie ein Blindgriff ins OHCI/EHCI-Raster.
+        let tafel = treiber_tafel();
+        let xhci = kopf(0x1B36, 0x000D, 0x0C0330); // qemu-xhci (QEMU 10, 0Ch/03h/30h)
+        let ehci = kopf(0x8086, 0x293A, 0x0C0320); // ich9-usb-ehci
+        let uhci = kopf(0x8086, 0x7061, 0x0C0300); // ich9-usb-uhci
+        assert_eq!(binden(&xhci, &tafel), Some("usb"));
+        assert_eq!(binden(&ehci, &tafel), Some("usb"));
+        assert_eq!(binden(&uhci, &tafel), Some("usb"));
+        assert!(
+            kann_treiben("usb", &xhci),
+            "xHCI fährt Ross' eigenen Treiber"
+        );
+        assert!(!kann_treiben("usb", &ehci), "EHCI bleibt ohne Treiber-Hand");
+        assert!(!kann_treiben("usb", &uhci), "UHCI bleibt ohne Treiber-Hand");
     }
 
     #[test]

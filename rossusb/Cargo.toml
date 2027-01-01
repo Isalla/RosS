@@ -1,0 +1,6 @@
+[package]
+name = "rossusb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ross USB-Geraet (M18-2): xHCI-Host-Controller (gepollt) + HID-Boot-Tastatur — Tastatureingabe ueber Ross' eigenen Treiberpfad, no_std, host-geprueft gegen einen QEMU-getreuen Mock."

@@ -95,6 +95,7 @@ dependencies = [
  "rossrecovery",
  "rossshell",
  "rossspiele",
+ "rossusb",
  "rossvideo",
  "rosszram",
  "uefi",
@@ -275,6 +276,10 @@ dependencies = [
  "rosslib",
  "rossmod",
 ]
+
+[[package]]
+name = "rossusb"
+version = "0.0.0"
 
 [[package]]
 name = "rossvideo"

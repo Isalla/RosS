@@ -452,6 +452,18 @@ mod efi {
         pub fn taste_warten(st: &mut SystemTable<Boot>, budget_ms: u64) -> Option<char> {
             let mut verstrichen: u64 = 0;
             while verstrichen < budget_ms {
+                // Ross' eigene USB-Tastatur (M18-2): gebunden ist sie
+                // maßgeblich — dann wird ConIn nicht gelesen, keine
+                // Vermischung. Endet ihr Pfad, meldet `usbhid` das benannt
+                // und die nächsten Runden fragen den ConIn-Fallback.
+                if super::usbhid::bereit() {
+                    if let Some(c) = super::usbhid::taste(false) {
+                        return Some(c);
+                    }
+                    st.boot_services().stall(10_000);
+                    verstrichen += 10;
+                    continue;
+                }
                 // Die Taste zuerst als Wert (Key ist Copy) — danach ist `st`
                 // wieder frei für den Stall.
                 let taste = match st.stdin().read_key() {
@@ -616,6 +628,12 @@ mod efi {
         // EEPROM-MAC, Ringe, ARP-Austausch mit dem Gateway. Fund wie
         // Fehlschlag werden benannt; der Boot kippt nicht.
         netz::netz_suche(st.boot_services(), &sperren);
+        // Ross' eigener Eingabeweg (M18-2): xHCI-Controller per PciIo
+        // suchen, dann spricht der rossusb-Treiber Controller und
+        // HID-Tastatur selbst — HCRST, Ringe, Port-Reset, Boot-Protokoll.
+        // Gebunden ist USB maßgeblich; i8042/ConIn bleibt der Fallback.
+        // Fund wie Fehlschlag werden benannt; der Boot kippt nicht.
+        usbhid::usb_suche(st.boot_services(), &sperren);
         // M16-0/M16-1: Ross' eigene Mappe kommt in Dienst — auf demselben
         // Schreibpfad, den das Journal merkt (NVMe mit Ross-Layout; ohne ihn
         // bleibt sie benannt außer Dienst). Der Wächter wird bei jeder Öffnung
@@ -7542,7 +7560,7 @@ mod efi {
         }
 
         /// Takt der Wanduhr: 10 ms BootServices-Stall gegen den TSC.
-        fn kalibriere_ticker(bs: &BootServices) -> u64 {
+        pub(super) fn kalibriere_ticker(bs: &BootServices) -> u64 {
             let t0 = unsafe { core::arch::x86_64::_rdtsc() };
             bs.stall(10_000);
             let t1 = unsafe { core::arch::x86_64::_rdtsc() };
@@ -8432,6 +8450,318 @@ mod efi {
         }
     }
 
+    // — Ross' eigene USB-Tastatur (M18-2) —
+
+    /// Andockstelle von Ross' eigenem xHCI-Treiber (Crate `rossusb`).
+    /// Dieselbe Architektur wie `mod netz`/`mod nvme`: Roh-Bindung über die
+    /// Schleuse, Geraet-Naht, dann reine no_std-Logik — HCRST, Ringe,
+    /// Port-Reset und die Boot-Protokoll-Kette liegen in `rossusb`, nicht
+    /// hier. Die Schleuse entscheidet (docs/35): nur xHCI (Progif 30h) hat
+    /// eine erwiesene Treiber-Hand; UHCI/OHCI/EHCI bleiben benannte Absage.
+    ///
+    /// Gebunden ist dieser Weg **maßgeblich** für die Eingabe: wer auf der
+    /// USB-Tastatur tippt, bekommt Antwort aus Ross' eigenem Treiber — mit
+    /// benannter Logzeile je Anschlag. ConIn (der i8042-Pfad der Firmware)
+    /// bleibt ausschließlich Fallback: solange das Werk gebunden ist, wird
+    /// ConIn nicht gelesen; endet der Pfad (Gerät weg, Endpunktfehler), wird
+    /// das benannt und die Konsole fällt auf den Fallback zurück — der
+    /// USB-Pfad versucht nichts nach. Eine Vermischung der Pfade gibt es in
+    /// keine Richtung (§17).
+    mod usbhid {
+        use super::nvme::PciIo;
+        use alloc::boxed::Box;
+        use alloc::format;
+        use rossusb::{Fehler, Geraet, Steuerwerk};
+        use uefi::table::boot::{
+            AllocateType, BootServices, MemoryType, OpenProtocolAttributes, OpenProtocolParams,
+            SearchType,
+        };
+        use uefi::Handle;
+
+        /// Ross' Anspruch auf den Controller anmelden, **bevor** er die
+        /// Register anfasst: `DisconnectController` wirft OVMFs XhciDxe
+        /// samt seiner Kinder (UsbBus, HID) vom Gerät.
+        ///
+        /// Warum das sein muss und nicht blof eine Schutzfrist: Ross
+        /// verlasst Boot-Services nie ("Kein Exit"), also lebt der
+        /// Firmware-Treiber die ganze Laufzeit weiter. Bei jedem Takt —
+        /// und jeder Takt ist schon ein `println!` ber ConOut — schreibt
+        /// XhciDxe sein *eigenes* ERDP in den Controller. QEMU prft bei
+        /// JEDEM Ereignis die Ringgrenzen gegen diesen Zeiger: ein
+        /// einziger solcher Stich wirft Ross' Zeiger aus dem Ring, und
+        /// das nachste Anschlag-Ereignis wird still verworfen und setzt
+        /// HCE (im Probelauf 6018 Stiche gegenber Ross' eigenem Ping —
+        /// keinen Wettlauf, den Ross hier gewinnen kann). Abmeldung ist
+        /// der vorgesehene Weg; Ross' Ping und Erholung (rossusb) bleiben
+        /// als Netz unter dem Netz stehen, weil echtes Blech sich nicht
+        /// an QEMUs Prfregel halten muss.
+        ///
+        /// Scheitert die Abmeldung, ist das eine benannte Warnung, kein
+        /// Abbruch: Ross' Erholung trgt den Wettlauf dann allein, und
+        /// der ConIn-Fallback bleibt sogar am Leben. Ross offnet PciIo
+        /// nur mit GetProtocol — das PciIo-Protokoll liefert PciBusDxe am
+        /// Eltern-Handle, es berlebt die Abmeldung.
+        fn firmware_trennen(bs: &BootServices, handle: Handle) {
+            match bs.disconnect_controller(handle, None, None) {
+                Ok(()) => uefi::println!(
+                    "USB: Firmware-Treiber von Ross' xHCI abgemeldet — kein Mitfahrer schreibt mehr in die Register."
+                ),
+                Err(f) => uefi::println!(
+                    "USB: Firmware-Treiber nicht abgemeldet — {f:?} — Ross fhrt den Controller gegen seine Striche."
+                ),
+            }
+        }
+
+        /// Gabe zurck: scheitert Ross' Bindung, bekommt die Firmware ihren
+        /// Treiber wieder (`ConnectController`, rekursiv). Ross will ihr
+        /// nie den ConIn-Fallback wegnehmen — die Abmeldung gilt nur fr
+        /// den Controller, den Ross auch wirklich fhrt.
+        fn firmware_zuruck(bs: &BootServices, handle: Handle) {
+            match bs.connect_controller(handle, None, None, true) {
+                Ok(()) => uefi::println!(
+                    "USB: Firmware-Treiber zurckangebunden — der ConIn-Weg ist wieder offen."
+                ),
+                Err(f) => uefi::println!("USB: Firmware-Treiber nicht zurckzubinden — {f:?}."),
+            }
+        }
+
+        /// Das `rossusb`-Geraet auf echtem Blech: Register durch PciIo-BAR 0
+        /// (xHCIs BAR0 ist 64 Bit — fuer `bar_basis` waere er tabu; das
+        /// Protokoll rechnet die Basis selbst), RAM direkt (bis
+        /// ExitBootServices 1:1 identisch gemappt), die Wanduhr aus dem TSC.
+        pub struct UefiGeraet<'a> {
+            pci: &'a PciIo,
+            bs: &'a BootServices,
+            /// TSC-Ticks je Millisekunde (Kalibrierung in usb_suche).
+            ticker: u64,
+        }
+
+        impl Geraet for UefiGeraet<'_> {
+            fn reg_lesen(&self, off: u32) -> u32 {
+                self.pci.reg_lesen(u64::from(off))
+            }
+
+            fn reg_schreiben(&mut self, off: u32, wert: u32) {
+                self.pci.reg_schreiben(u64::from(off), wert);
+            }
+
+            fn phys_lesen(&self, adr: u64) -> u64 {
+                // volatile: was der Controller ein-DMA't, darf ein Poll-Loop
+                // nicht in ein Register cachen — der Treiber liest dasselbe
+                // Wort mehrfach, bis das Ereignis eintrifft.
+                unsafe { (adr as *const u64).read_volatile() }
+            }
+
+            fn phys_schreiben(&mut self, adr: u64, wert: u64) {
+                unsafe { (adr as *mut u64).write_volatile(wert) };
+            }
+
+            fn seite_allozieren(&mut self) -> Result<u64, Fehler> {
+                let adr = self
+                    .bs
+                    .allocate_pages(AllocateType::AnyPages, MemoryType::LOADER_DATA, 1)
+                    .map_err(|_| Fehler::KeineSeite)?;
+                unsafe { core::ptr::write_bytes(adr as *mut u8, 0, 4096) };
+                Ok(adr)
+            }
+
+            fn millis(&self) -> u64 {
+                // Der TSC laeuft unter QEMU wie auf echtem Blech mit; die
+                // Kalibrierung in usb_suche gibt die Waehrung.
+                (unsafe { core::arch::x86_64::_rdtsc() }) / self.ticker.max(1)
+            }
+        }
+
+        /// Das gebundene Tastaturwerk — dieselbe 'static-Kappe wie die
+        /// NVMe-Scheibe und ROSS_TON (M14-2): Boot-Services und PciIo gelten
+        /// bis ExitBootServices, und Ross verlaesst sie nie („Kein Exit").
+        static mut WERK: Option<*mut Steuerwerk<'static, UefiGeraet<'static>>> = None;
+
+        /// Der Controller, den Ross der Firmware abgenommen hat (Handle +
+        /// Boot-Services): endet Ross' eigener Weg, gibt `taste` ihn ueber
+        /// dieses Merkur zurueck, damit der ConIn-Fallback kein leeres
+        /// Versprechen bleibt, sondern ein wiederangebundener Weg.
+        static mut EIGENTUM: Option<(Handle, &'static BootServices)> = None;
+
+        fn zugriff() -> Option<&'static mut Steuerwerk<'static, UefiGeraet<'static>>> {
+            unsafe { WERK.map(|p| &mut *p) }
+        }
+
+        /// Ist Ross' eigene Tastatur gebunden? Nur dann ist der USB-Pfad
+        /// maßgeblich und ConIn mundtot.
+        #[must_use]
+        pub fn bereit() -> bool {
+            // Roh-Lese statt shared Referenz (static_mut_refs-Kappe).
+            unsafe { core::ptr::addr_of!(WERK).read().is_some() }
+        }
+
+        /// Pollt einen Anschlag auf dem USB-Pfad — der Buchstabe der
+        /// Druckflanke oder `None` (Loslassflanke, blinder Modifikator,
+        /// nichts da). Jeder Druck wird benannt; `maskiert` (Kennwortfeld)
+        /// nennt nur den Anschlag, nie die Taste — bewiesen ist der Pfad
+        /// zeile fuer Zeile, das Kennwort bleibt privat. Endet der Pfad,
+        /// endet er benannt und die Konsole faellt auf den ConIn-Fallback.
+        pub fn taste(maskiert: bool) -> Option<char> {
+            let werk = zugriff()?;
+            // Eine Heilung im Poll ist sonst ein stilles `Ok(None)` — die
+            // Konsole nennt sie als Ereignis (mit Anlaufzahl), damit der
+            // verlorene Anschlag sichtbar ist und nicht verschwindet.
+            let vorher = werk.wiederaufbauzaehler();
+            let erg = werk.abfrage();
+            if werk.wiederaufbauzaehler() != vorher {
+                uefi::println!(
+                    "USB-Tastatur: Erholung Nr. {} — ein Anschlag ging verloren, der Weg lebt.",
+                    werk.wiederaufbauzaehler()
+                );
+            }
+            match erg {
+                Ok(Some(t)) => {
+                    if !t.drueckt {
+                        return None;
+                    }
+                    if maskiert {
+                        uefi::println!("USB-Tastatur: Anschlag ueber Ross' xHCI (maskiert).");
+                    } else {
+                        match t.text() {
+                            Some(c) => uefi::println!(
+                                "USB-Tastatur: '{c}' ueber Ross' xHCI (Usage {:#04x}).",
+                                t.benutzung
+                            ),
+                            None => uefi::println!(
+                                "USB-Tastatur: '{}' ueber Ross' xHCI (kein Zeichen).",
+                                t.name
+                            ),
+                        }
+                    }
+                    t.text()
+                }
+                Ok(None) => None,
+                Err(f) => {
+                    uefi::println!(
+                        "USB-Tastatur: Ross' Pfad endet — {f:?} — Konsole faellt auf ConIn zurueck."
+                    );
+                    unsafe { WERK = None };
+                    // Wort halten: die Firmware bekommt den Controller
+                    // zurueck — ohne ihren Treiber wuerde niemand mehr die
+                    // Tastatur pollern, der ConIn-Satz waere ein leeres
+                    // Versprechen.
+                    let eigentum = unsafe { EIGENTUM };
+                    if let Some((handle, bs)) = eigentum {
+                        unsafe { EIGENTUM = None };
+                        firmware_zuruck(bs, handle);
+                    }
+                    None
+                }
+            }
+        }
+
+        /// Suche nach xHCI-Controllern; Fund wie Fehlschlag benannt. Die
+        /// Sperrliste (§9) spricht zuerst, dann die Schleuse (docs/35):
+        /// vorfaehrt nur, was das Inventar als `usb` bindet **und** was
+        /// Ross' Treiber-Hand kann (xHCI, Progif 30h).
+        pub fn usb_suche(bs: &BootServices, sperren: &rossrecovery::Sperren) {
+            if sperren.ist_gesperrt("usb.xhci") {
+                uefi::println!("USB: usb.xhci steht auf der Sperrliste — Treiber bleibt zu (§9).");
+                return;
+            }
+            let handles = match bs.locate_handle_buffer(SearchType::from_proto::<PciIo>()) {
+                Ok(h) => h,
+                Err(_) => {
+                    uefi::println!("USB-Suche: PciIo-Protokoll nicht auffindbar.");
+                    return;
+                }
+            };
+            let ticker = super::netz::kalibriere_ticker(bs);
+            let mut gebunden = false;
+            for &handle in handles.iter() {
+                // M2-14-Lektion: nur GetProtocol — der Exclusive-Open
+                // haengt auf manchen Firmware-Handles.
+                let Ok(protokoll) = (unsafe {
+                    bs.open_protocol::<PciIo>(
+                        OpenProtocolParams {
+                            handle,
+                            agent: bs.image_handle(),
+                            controller: None,
+                        },
+                        OpenProtocolAttributes::GetProtocol,
+                    )
+                }) else {
+                    continue;
+                };
+                match super::inventar::schleusse("usb", &protokoll) {
+                    super::inventar::Durchlass::Los => {}
+                    super::inventar::Durchlass::Absage(grund) => {
+                        uefi::println!("USB-Suche: {grund}");
+                        continue;
+                    }
+                    super::inventar::Durchlass::Still => continue,
+                }
+                firmware_trennen(bs, handle);
+                if !protokoll.einschalten() {
+                    uefi::println!("USB: Busmaster nicht aktivierbar — uebersprungen.");
+                    firmware_zuruck(bs, handle);
+                    continue;
+                }
+                if besuche_usb(bs, &protokoll, ticker) {
+                    gebunden = true;
+                    // Ab jetzt haelt Ross das Wort — und das Eigentum: endet
+                    // sein Pfad, loest `taste` dieses Merkur ein und gibt
+                    // den Controller an die Firmware zurueck.
+                    unsafe {
+                        EIGENTUM = Some((
+                            handle,
+                            core::mem::transmute::<&BootServices, &'static BootServices>(bs),
+                        ))
+                    };
+                    break;
+                }
+                // Ross fährt diesen Controller nicht — dann soll es die
+                // Firmware wieder tun dürfen: der ConIn-Fallback ist ein
+                // Versprechen, kein Rest.
+                firmware_zuruck(bs, handle);
+            }
+            if !gebunden {
+                uefi::println!(
+                    "USB-Suche: keine Tastatur an Ross' xHCI — Eingabe bleibt auf dem ConIn-Fallback."
+                );
+            }
+        }
+
+        /// Ein Controllerbesuch: der Treiber laeuft die volle Boot-Protokoll-
+        /// Kette gegen das echte Blech. Erfolg heisst: das Werk wird geleakt
+        /// und ist ab jetzt maßgeblich; Misserfolg bleibt die benannte Absage.
+        fn besuche_usb(bs: &BootServices, pci: &PciIo, ticker: u64) -> bool {
+            let vid = pci
+                .hersteller()
+                .map(|(v, d)| format!("{v:04x}:{d:04x}"))
+                .unwrap_or_else(|| "unbekannt".into());
+            let geraet: &'static mut UefiGeraet<'static> = unsafe {
+                core::mem::transmute::<&mut UefiGeraet<'_>, &'static mut UefiGeraet<'static>>(
+                    Box::leak(Box::new(UefiGeraet { pci, bs, ticker })),
+                )
+            };
+            match Steuerwerk::anschalten(geraet) {
+                Ok(werk) => {
+                    let kennung = werk.kennung();
+                    let werk: &'static mut Steuerwerk<'static, UefiGeraet<'static>> =
+                        Box::leak(Box::new(werk));
+                    unsafe { WERK = Some(werk as *mut _) };
+                    uefi::println!(
+                        "USB-Tastatur ({vid}): Ross' xHCI steht — HID-Boot-Protokoll an Schnittstelle {}, Paket {} Byte; Eingabe ist maßgeblich.",
+                        kennung.schnittstelle, kennung.paketgroesse
+                    );
+                    true
+                }
+                Err(f) => {
+                    uefi::println!(
+                        "USB-Tastatur ({vid}): eigener Treiber gescheitert — {f:?} — ConIn-Fallback bleibt."
+                    );
+                    false
+                }
+            }
+        }
+    }
+
     // — Ross zweiter Ausgang (M5-1b) —
 
     /// Andockung des Bochs-VBE-Bildwerks. Die Geraetekunde liegt in
@@ -8943,13 +9273,22 @@ mod efi {
             let mut ergebnis: Option<(String, Role)> = None;
             let mut verstrichen: u64 = 0;
             while verstrichen < BUDGET_MS {
-                // Die Taste zuerst, als Wert (Key ist Copy) — danach ist die
-                // Leihgabe an `st` zurueck und die Karte darf sie haben.
-                let taste = match st.stdin().read_key() {
-                    Ok(Some(ev)) => Some(ev),
-                    _ => None,
+                // Ross' eigene USB-Tastatur (M18-2): gebunden ist sie
+                // maßgeblich — sie wird zuerst gefragt und nennt jeden
+                // Anschlag; im Kennwortfeld nennt sie nur den Anschlag,
+                // nie das Zeichen. ConIn liefert, solange keine
+                // USB-Tastatur gebunden ist — keine Vermischung, der
+                // Fallback bleibt. Die Taste kommt als Wert, danach ist
+                // die Leihgabe an `st` zurueck und die Karte darf sie haben.
+                let c = match super::usbhid::taste(maschine.feld() == Feld::Kennwort) {
+                    Some(c) => Some(c),
+                    None if super::usbhid::bereit() => None,
+                    None => match st.stdin().read_key() {
+                        Ok(Some(ev)) => druckbares_zeichen(ev),
+                        _ => None,
+                    },
                 };
-                if let Some(c) = taste.and_then(druckbares_zeichen) {
+                if let Some(c) = c {
                     if aufloesung.is_none() {
                         echo_konsole(&maschine, c);
                     }
@@ -9613,7 +9952,13 @@ mod efi {
                     "Paket: Konsent-Karte — {zeige}. Antwort j oder n.",
                     zeige = angebot.anzeige()
                 );
-                taste_warten(st)
+                // Ross' eigene USB-Tastatur (M18-2): gebunden ist sie
+                // maßgeblich — auch die Karte fragt zuerst ihren Pfad.
+                if super::usbhid::bereit() {
+                    usb_konsent(st)
+                } else {
+                    taste_warten(st)
+                }
             } else {
                 uefi::println!(
                     "Paket (Konsole): {zeige} — die Konsole antwortet mit dem Befehl (§18).",
@@ -9702,6 +10047,27 @@ mod efi {
         /// rechnet, ist kein Budget. `j` oder `n` antwortet, alles andere
         /// verschluckt die Karte (die Tastatur gehoert dem Dialog); ohne
         /// Antwort im Budget `None` — Schweigen ist kein Ja.
+        /// Ross' eigene USB-Tastatur (M18-2): dieselbe Karten-Regeln wie
+        /// `taste_warten`, nur auf dem eigenen xHCI-Pfad — `j` oder `n`
+        /// antwortet, alles andere verschluckt die Karte, und ohne Antwort
+        /// im Budget bleibt Schweigen kein Ja. ConIn wird nicht gelesen,
+        /// solange das Werk gebunden ist — keine Vermischung der Pfade.
+        fn usb_konsent(st: &mut SystemTable<Boot>) -> Option<Antwort> {
+            let mut verstrichen: u64 = 0;
+            while verstrichen < BUDGET_MS {
+                if let Some(c) = super::usbhid::taste(false) {
+                    match c {
+                        'j' | 'J' => return Some(Antwort::Ja),
+                        'n' | 'N' => return Some(Antwort::Nein),
+                        _ => {}
+                    }
+                }
+                st.boot_services().stall(POLL);
+                verstrichen += SCHRITT_MS;
+            }
+            None
+        }
+
         fn taste_warten(st: &mut SystemTable<Boot>) -> Option<Antwort> {
             // SAFETY: Timer-Ereignis ohne Benachrichtigungsfunktion — die
             //Parameter-Kombination (EventType::TIMER, CALLBACK, keine Funktion)
