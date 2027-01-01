@@ -94,7 +94,7 @@ rollback) and accessible by design (keyboard, voice, screen reader, controller).
 | **M17** ✅ | Device foundation (`rossinventar`): checksum-guarded ACPI/PCI enumeration, driver binding by vendor/device/class, device-swap proof in q35 |
 | **M18** ✅ | Real block & input devices: USB keyboard through Ross' own xHCI driver (`rossusb`, HID boot protocol, polled) and polled `ich9-ahci` block access (`rossahci`) — both **proven under QEMU**: the login runs entirely over Ross' keyboard path (one named log line per keystroke, firmware driver disconnected, hard descriptor caps), and one file read through Ross' AHCI yields the **same SHA-256 as the UEFI BlockIO path**, with empty and foreign ports failing closed by name — board: [docs/36](docs/36-m18-echte-block-eingabe.md) |
 | **M19** | Runtime display via PCI BAR, IOMMU DMA isolation, real `intel-hda` backend on the same mixer |
-| **M22** 🔨 *(opened)* | Fiber: 82599ES (ixgbe) as a second network kernel (`rossnet`) — datasheet-verified mock first, silicon acceptance via VFIO passthrough — board: [docs/41](docs/41-m22-glasfaser-82599.md) |
+| **M22** 🔨 *(opened)* | Fiber: 82599ES (ixgbe) as a second network kernel (`rossnet::neun_zehn`) — M22-0 host kernel **taken** (15 gold probes against a datasheet-faithful mock, triple-verified via Linux ≡ DPDK ≡ FreeBSD); silicon acceptance via VFIO passthrough pending — board: [docs/41](docs/41-m22-glasfaser-82599.md) |
 | **M20** *(far goal)* | Desktop session: persistent event loop, pointer path, overlapping live windows, killable app processes in their own address space |
 | **M9 / V2** ⏸ *(parked)* | AMD-V/SVM backend for `rosshyp`; native Vulkan gaming and bare-metal boot — need the real machine |
 
