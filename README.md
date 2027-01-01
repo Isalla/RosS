@@ -12,51 +12,34 @@ AI assistant) is a **signed, installable module** (`.rpp`). Built for **x86_64 +
 UEFI**, secure by design (Secure Boot, ed25519 signatures, A/B updates with
 rollback) and accessible by design (keyboard, voice, screen reader, controller).
 
-> ⚠️ **Status: early development (milestone M2)** — the `ross-kernel.efi`
-> (PE32+ EFI app) **boots in QEMU/UEFI**; the module mechanism (`.rpp`,
-> signature chain, lifecycle, broker/IPC, identities), the A/B update machine
-> with anti-rollback, the audio mixer core, and the block layer with a strict
-> GPT parser plus Ross partition plan (root A/B, scratch) are implemented and
-> host-tested in [`rossmod`](rossmod)/[`rossaudio`](rossaudio)/[`rossblk`](rossblk);
-> the storage self-test runs visibly at boot (banner `STORAGE OK`) and the
-> disk search finds the Ross test disk on real firmware BlockIO (QEMU
-> acceptance: `Ross-Layout …`) while naming foreign partitions
-> (Windows/NTFS, Linux/ext, ESP/FAT) from type GUID and superblock magic
-> alone — nothing on them is ever read. Memory saving per §7 is next in
-> tree: LZ77 + a budgeted, LRU-evicting zRAM pool + scratch slots that
-> re-open cleared on every boot
-> ([`rosszram`](rosszram), banner `…+zram+scratch`). Since M2-7
-> [`rossbtrfs`](rossbtrfs) reads Btrfs images safely — SINGLE profile only,
-> CRC32C only, checksum before any field word, proven against a golden image
-> built by an independent second implementation. Device drivers (disk,
-> sound, net), the Btrfs root and the GUI toolkit build on top in M2. Since
-> M2-8 the GUI foundation stands: an a11y tree in AccessKit vocabulary with
-> enforced ground rules (one action space for all four input paths, a checked
-> tree instead of half-truths) and string keys instead of hardcoded text
-> ([`rossgui`](rossgui), §21). And since M2-9
-> [`rossnvme`](rossnvme) speaks NVMe as pure no_std logic — NVM profile
-> gates, PRP caps, MDTS limits, TRIM via Dataset Management, bounded poll
-> loops — proven against a scripted controller as an independent second
-> implementation. Since M2-10 the kernel docks it directly (raw PciIo
-> binding, own IO ring past the firmware), M2-11 mounts the Btrfs root from
-> both slot partitions on real media and M2-12 writes through Ross' own
-> ring (scratch fire probe). Since M2-13 the signed A/B update path runs on
-> that media end to end: a persistent boot-state record
-> ([`rossblk::zustand`](rossblk/src/zustand.rs), second implementation
-> `scripts/mkstate.py`), a depot partition carrying one `.rpp` package
-> ([`rossmod::depot`](rossmod/src/depot.rs), built independently by
-> `scripts/mkupdate.py`, golden-image test), staging to the inactive slot,
-> and prove/confirm/rollback with an anti-rollback floor — accepted by a
-> three-boot `boot-qemu.sh` run on state-preserving media.
+> ⚠️ **Status: development — M0–M8 ✅ · M12–M17 ✅ (incl. M21) · current site: M18.**
+> Ross' `ross-kernel.efi` (PE32+ EFI app) **boots in QEMU/UEFI** and drives real
+> PCI devices in polled mode: NVMe ([`rossnvme`](rossnvme)), Intel-HDA
+> ([`rosshda`](rosshda)) and e1000 ([`rossnet`](rossnet)) each on a single
+> `Geraet` seam, host-proven against QEMU-faithful mocks; the device foundation
+> is checksum-guarded ACPI/PCI enumeration with ID-based driver binding
+> ([`rossinventar`](rossinventar), M17, [docs/35](docs/35-m17-geraete-enumeration.md)).
+> The trust chain is now **real crypto**: hand-implemented SHA-256/512 + Ed25519
+> in `rosslib` (M13, no third-party crates), an append-only hash-chained event
+> journal on the state partition (M14), a purpose-bound anchor board with N-of-M
+> quorum — swaps only on a real keystroke — plus auditor certificates (M21), one
+> execution gate on the production path (M15), and a change-rate warden with a
+> honeypot field against ransomware (M16). **Current site M18**
+> ([docs/36](docs/36-m18-echte-block-eingabe.md)): USB keyboards through Ross'
+> own xHCI driver ([`rossusb`](rossusb), HID boot protocol, polled) are **proven**
+> — the login runs entirely over Ross' path with one named log line per
+> keystroke, the UEFI firmware driver disconnected before Ross takes the
+> controller and i8042/ConIn kept as fallback. Next there: polled AHCI/SATA
+> with a hash-identity proof against the virtio path. M19 (runtime display via
+> PCI BAR, IOMMU, real sound codec) completes the QEMU device track;
+> M22 ([docs/41](docs/41-m22-glasfaser-82599.md)) adds the 82599ES fiber driver
+> (datasheet-verified mock first, silicon via VFIO passthrough). Parked until
+> real hardware: AMD-V (M9), Vulkan fullscreen, bare-metal boot.
 > Architecture spec: [`docs/00-zielbild-en.md`](docs/00-zielbild-en.md)
-> (also available [in German](docs/00-zielbild-de.md)); mechanism details:
-> [`docs/01-module-mechanism.md`](docs/01-module-mechanism.md),
-> [`docs/02-updates-and-audio.md`](docs/02-updates-and-audio.md),
-> [`docs/03-block-and-gpt.md`](docs/03-block-and-gpt.md),
-> [`docs/04-zram-and-scratch.md`](docs/04-zram-and-scratch.md),
-> [`docs/05-btrfs-lesen.md`](docs/05-btrfs-lesen.md),
-> [`docs/06-gui-grundfundament.md`](docs/06-gui-grundfundament.md),
-> [`docs/07-nvme-logic.md`](docs/07-nvme-logic.md).
+> (also [in German](docs/00-zielbild-de.md)); security model (V1–V7, S-packets):
+> [`docs/23`](docs/23-sicherheits-modell.md); mechanism details: docs/01–19;
+> milestone boards: docs/20–26 (M4–M8) and docs/29–41 (M12–M22);
+> toolchain: [`docs/TOOLCHAIN.md`](docs/TOOLCHAIN.md).
 
 ## What makes Ross different
 
@@ -67,8 +50,13 @@ rollback) and accessible by design (keyboard, voice, screen reader, controller).
   folder without admin rights; a game can then be shared read-only with other
   users — binaries stored once, saves and settings strictly per user.
 - **Security as a chain, not a patch.** UEFI Secure Boot → bootloader verifies
-  kernel → kernel verifies modules (ed25519 + BLAKE3), anti-rollback, A/B
-  slots with automatic rollback to the last known-good state.
+  kernel → kernel verifies modules (real ed25519 + SHA-256, anti-rollback, A/B
+  slots with automatic rollback to the last known-good state); every rejected
+  path stays provable in the append-only event journal.
+- **Nothing guessed, ever.** Foreign partitions are named by type GUID and
+  superblock magic alone (never read), execution requires a declared purpose
+  and a sponsoring anchor on the board, unknown syscalls and devices are
+  refused **by name** (§17 — the project's highest law).
 - **Gaming first-class.** Dedicated gaming module (Vulkan, launcher); full-screen
   Windows/Linux guests via GPU passthrough in V1, native game runtime planned
   for V2. 64-bit only (x64+) — no legacy 32-bit kernel.
@@ -88,23 +76,59 @@ rollback) and accessible by design (keyboard, voice, screen reader, controller).
 |---|---|
 | **M0** ✅ | Bootloader (UEFI+CSM, A/B slots, OS detection) + minimal UEFI kernel, bootable in QEMU |
 | **M1** ✅ | Module mechanism (`.rpp`, signatures, lifecycle, IPC, rollback) + identities |
-| **M2** 🔨 | Btrfs + read-only root + zRAM + audio/network + signed A/B updates |
-| **M3** | Desktop shell, Explorer, settings, installer, rescue system |
-| **M4** | AI module (`ai.inference`) + voice control / screen reader |
-| **M5–M7** | GPU compute (Vulkan, multihead) → guests via passthrough → gaming module |
+| **M2** ✅ | Btrfs + read-only root + zRAM + audio/network + signed A/B updates — proven against NVMe, intel-hda and e1000 under QEMU |
+| **M3** ✅ | Desktop shell, Explorer, settings, installer, rescue system + package intake with §17 consent and §9 blocklist — proven on the GOP card, console and real media under QEMU |
+| **M4** ✅ | Own inference core (`rossai`: GGUF reader, quantization, BPE, collector, speaker) + AI service on the own stack — proven on a real GGUF image, real POST, host answer under QEMU |
+| **M5** ✅ | GPU compute: own Bochs/VBE driver (`rossgpu`), compute rail (`rossai::geraet`, bit-equal to the CPU path), multihead in the compositor, AI at the device |
+| **M6** ✅ | Full-screen guests: own VMX hypervisor (`rosshyp`, zero `unsafe`), guest framebuffer window, guest audio via virtio-sound emulation, cloud module; audited gate (docs/23) |
+| **M7** ✅ | Gaming module + launcher — games with sound hard-proven (`game.raider`: 389 frames, 0 underruns, 440 Hz probe externally measured), one persistent mixer for guest and native sound |
+| **M8** ✅ | Operational stability under virtualization: repeatable boots as a guest (matrix, clean degradation) + robust hypervisor (guest crash isolated, KVM-nested probe); suite `scripts/m8-virtualisierung.sh` as a standing gate |
+| **M12** ✅ | File purpose + start entry in the signed manifest (ABI `ross/2`), fail-closed, served as a runtime file catalog (`was_ist`) — an intake program accepts its tree by purpose and refuses non-entry files |
+| **M13** ✅ | Real crypto root: hand-implemented SHA-256/512 (FIPS 180-4) + Ed25519 (RFC 8032) in `rosslib`, gold-tested, docked into the existing traits — the trust chain becomes real |
+| **M14** ✅ | Append-only event journal chained with SHA-256 on the state partition; first feeders wired; authority export only on explicit user command |
+| **M21** ✅ | Anchor board (purpose-bound anchors, N-of-M quorum, revocation), persisted state with anti-rollback floor, swaps only on a real keystroke, auditor certificates for foreign packages; open point: time source |
+| **M15** ✅ | Execution gate on the production path: signature → board (duty-bound) → purpose, every refusal named and journalled; rotation & revocation proven across three boots |
+| **M16** ✅ | Ransomware defense: change-rate warden on Ross' own file store (`rossmappe`, reversible auto-block, storm-proven) + honeypot field (stages, never blocks legitimate paths) + pattern report |
+| **M17** ✅ | Device foundation (`rossinventar`): checksum-guarded ACPI/PCI enumeration, driver binding by vendor/device/class, device-swap proof in q35 |
+| **M18** 🔨 *(current)* | Real block & input devices: USB keyboard through Ross' own xHCI driver (`rossusb`, HID boot protocol, polled) — **proven at the login under QEMU** (one named log line per keystroke, firmware driver disconnected, hard descriptor caps); polled `ich9-ahci` with a hash-identity proof against the virtio path is next — board: [docs/36](docs/36-m18-echte-block-eingabe.md) |
+| **M19** | Runtime display via PCI BAR, IOMMU DMA isolation, real `intel-hda` backend on the same mixer |
+| **M22** 🔨 *(opened)* | Fiber: 82599ES (ixgbe) as a second network kernel (`rossnet`) — datasheet-verified mock first, silicon acceptance via VFIO passthrough — board: [docs/41](docs/41-m22-glasfaser-82599.md) |
+| **M20** *(far goal)* | Desktop session: persistent event loop, pointer path, overlapping live windows, killable app processes in their own address space |
+| **M9 / V2** ⏸ *(parked)* | AMD-V/SVM backend for `rosshyp`; native Vulkan gaming and bare-metal boot — need the real machine |
 
-Details and all architectural decisions: [`docs/00-zielbild-en.md`](docs/00-zielbild-en.md).
+Details and all architectural decisions: [`docs/00-zielbild-en.md`](docs/00-zielbild-en.md). The security model — what Ross is vaccinated against by design — is in [`docs/23`](docs/23-sicherheits-modell.md).
 
 ## Repository layout
 
 ```
-rosslib/   protected classes, install scopes, A/B slot logic (no_std, tested)
-rossmod/   module mechanism: manifest, .rpp, lifecycle, broker/IPC, updates
-rossaudio/ audio core: mixer with latency path, §22 docking rules
-rossblk/   block layer: BlockDevice, strict GPT, Ross partition plan
-kernel/    kernel skeleton (host-testable logic; UEFI entry to follow)
-boot/      bootloader logic: OS detection by signature, slot selection
-docs/      goal/spec document, toolchain notes, references
+rosslib/      protection classes, install scopes, A/B slots, the real crypto core
+rossmod/      module mechanism: manifest, .rpp, lifecycle, broker/IPC, updates
+rossaudio/    mixer with latency path (§22 docking rules)
+rossblk/      block layer: BlockDevice, strict GPT, Ross partition plan, state records
+rosszram/     memory saving: LZ77 + budgeted LRU zRAM pool + scratch slots
+rossbtrfs/    read-only Btrfs reader: CRC32C before any field word
+rossgui/      a11y tree (AccessKit vocabulary), i18n string keys, one action space
+rossnvme/ rosshda/ rossnet/ rossusb/   device kernels on one `Geraet` seam:
+              NVMe, Intel-HDA, e1000, xHCI+HID — polled, mock-proven, no_std
+rossgpu/      display device kernel: Bochs-VBE/std-VGA, mode, double buffer, EDID
+rossdisplay/  compositor: own 5×7 font, RGBA surface, window stack with focus
+rossshell/    desktop domain: targets, app grid, shortcuts, Explorer, settings
+rossmedia/ rossvideo/   WAV player, JPEG-subset frame decoder — synced to one counter
+rossspiele/   gaming module: game contract, catalog, `game.raider`
+rossai/ rossmodell/     inference core (GGUF, BPE, speaker), model store
+ross-orakel/  machine-readable counter-check (V1): decoder, symbolic pass, VMCS rules
+rosshyp/      VMX hypervisor core (guest fullscreen, M8 isolation proofs)
+rosspaket/    package management: publisher anchors, offers, consent, §18 CLI twin
+rossinstall/ rossrecovery/ rossrescue/  installer, rescue tool logic, standalone rescue .efi
+rossjournal/  append-only, hash-chained event journal (S-3)
+rossanker/    anchor board + auditor certificates (S-10)
+rossmappe/    Ross' own writable file store with change-rate warden (S-2)
+rossinventar/ checksum-guarded ACPI/PCI enumeration + driver binding (M17)
+kernel/       Ross kernel (freestanding, UEFI-only; host-testable core logic)
+boot/         bootloader: OS detection by signature, A/B slot choice
+docs/         goal/spec (00), security model (23), per-milestone boards (29–41)
+scripts/      QEMU acceptance runs per milestone (e.g. `gervat-qemu.sh`,
+              `sturm-qemu.sh`, `wechsel-qemu.sh`, `m8-virtualisierung.sh`)
 ```
 
 ## Build & test (host, offline, zero dependencies)
@@ -119,7 +143,9 @@ step is environment-specific, any standard Rust install works identically.)
 
 Building the real bootable UEFI image requires the isolated toolchain under
 `.tools/` (kept separate so the shared system toolchain is never touched) — see
-[`docs/TOOLCHAIN.md`](docs/TOOLCHAIN.md).
+[`docs/TOOLCHAIN.md`](docs/TOOLCHAIN.md). Every milestone has its own QEMU
+acceptance script under `scripts/`; the standing stability gate is
+`scripts/m8-virtualisierung.sh` (needs `/dev/kvm` for the nested part).
 
 ## Contributing
 
